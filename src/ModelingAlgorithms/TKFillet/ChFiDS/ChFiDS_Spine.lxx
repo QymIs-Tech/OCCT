@@ -100,6 +100,23 @@ inline bool ChFiDS_Spine::IsTangencyExtremity(const bool IsFirst) const
 
 //=================================================================================================
 
+inline void ChFiDS_Spine::SetStoppedExtremity(const bool IsStopped, const bool IsFirst)
+{
+  if (IsFirst)
+    firststopped = IsStopped;
+  else
+    laststopped = IsStopped;
+}
+
+//=================================================================================================
+
+inline bool ChFiDS_Spine::IsStoppedExtremity(const bool IsFirst) const
+{
+  return IsFirst ? firststopped : laststopped;
+}
+
+//=================================================================================================
+
 inline int ChFiDS_Spine::NbEdges() const
 {
   return spine.Length();

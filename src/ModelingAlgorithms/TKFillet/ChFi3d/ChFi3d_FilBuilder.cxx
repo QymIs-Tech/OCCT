@@ -198,6 +198,7 @@ void ChFi3d_FilBuilder::Add(const TopoDS_Edge& E)
 {
   TopoDS_Face dummy;
 
+  const TopoDS_Edge aStart = AskEdge(E);
   if (!Contains(E) && myEFMap.Contains(E))
   {
     occ::handle<ChFiDS_Stripe> Stripe  = new ChFiDS_Stripe();
@@ -205,7 +206,7 @@ void ChFi3d_FilBuilder::Add(const TopoDS_Edge& E)
     Sp                                 = new ChFiDS_FilSpine(tolesp);
     occ::handle<ChFiDS_FilSpine> Spine = occ::down_cast<ChFiDS_FilSpine>(Sp);
 
-    TopoDS_Edge E_wnt = E;
+    TopoDS_Edge E_wnt = aStart;
     E_wnt.Orientation(TopAbs_FORWARD);
     Spine->SetEdges(E_wnt);
     if (PerformElement(Spine, -1, dummy))
@@ -2446,9 +2447,9 @@ void ChFi3d_FilBuilder::ExtentOneCorner(const TopoDS_Vertex& V, const occ::handl
   occ::handle<ChFiDS_Spine> Spine = S->Spine();
   ChFi3d_IndexOfSurfData(V, S, Sens);
   double dU = Spine->LastParameter(Spine->NbEdges());
-  if (Spine->IsTangencyExtremity((Sens == 1)))
+  if (Spine->IsTangencyExtremity((Sens == 1)) || Spine->IsStoppedExtremity((Sens == 1)))
   {
-    return; // No extension in the queue
+    return; // No extension in the queue; a stopped end ends at its vertex
   }
 
   if (Spine->Status((Sens == 1)) == ChFiDS_FreeBoundary)

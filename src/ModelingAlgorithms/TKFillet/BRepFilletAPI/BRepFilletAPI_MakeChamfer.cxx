@@ -33,6 +33,13 @@ BRepFilletAPI_MakeChamfer::BRepFilletAPI_MakeChamfer(const TopoDS_Shape& S)
 
 //=================================================================================================
 
+void BRepFilletAPI_MakeChamfer::SetTangentPropagation(const bool theToPropagate)
+{
+  myBuilder.SetTangentPropagation(theToPropagate);
+}
+
+//=================================================================================================
+
 void BRepFilletAPI_MakeChamfer::Add(const TopoDS_Edge& E)
 {
   myBuilder.Add(E);

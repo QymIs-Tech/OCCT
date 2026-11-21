@@ -14,6 +14,7 @@
 // Alternatively, this file may be used under the terms of Open CASCADE
 // commercial license or contractual agreement.
 
+#include <BRepAdaptor_Curve.hxx>
 #include <Adaptor2d_Curve2d.hxx>
 #include <AppBlend_Approx.hxx>
 #include <Blend_CurvPointFuncInv.hxx>
@@ -529,6 +530,77 @@ TopoDS_Shape ChFi3d_Builder::BadShape() const
 
 //=================================================================================================
 
+void ChFi3d_Builder::SetTangentPropagation(const bool theToPropagate)
+{
+  myTangentPropagation = theToPropagate;
+}
+
+//=================================================================================================
+
+bool ChFi3d_Builder::TangentPropagation() const
+{
+  return myTangentPropagation;
+}
+
+//=================================================================================================
+
+TopoDS_Edge ChFi3d_Builder::AskEdge(const TopoDS_Edge& E)
+{
+  NCollection_List<TopoDS_Shape> aTaken;
+  myAskedEdges.Add(E);
+  if (myTangentPropagation || !myEFMap.Contains(E))
+  {
+    return E;
+  }
+  TopoDS_Vertex aV[2];
+  TopExp::Vertices(E, aV[0], aV[1]);
+  for (bool isFound = true; isFound;)
+  {
+    isFound = false;
+    for (NCollection_List<occ::handle<ChFiDS_Stripe>>::Iterator itel(myListStripe); itel.More() && !isFound;
+         itel.Next())
+    {
+      const occ::handle<ChFiDS_Spine>& aSp = itel.Value()->Spine();
+      for (int j = 1; j <= aSp->NbEdges() && !isFound; j++)
+      {
+        const TopoDS_Edge& anEs = aSp->Edges(j);
+        for (int k = 0; k < 2 && !isFound; k++)
+        {
+          TopoDS_Vertex aVs1, aVs2;
+          TopExp::Vertices(anEs, aVs1, aVs2);
+          if ((aV[k].IsSame(aVs1) || aV[k].IsSame(aVs2)) && FaceTangency(anEs, E, aV[k]))
+          {
+            isFound = true;
+          }
+        }
+      }
+      if (isFound)
+      {
+        for (int j = 1; j <= aSp->NbEdges(); j++)
+        {
+          aTaken.Append(aSp->Edges(j));
+        }
+        myListStripe.Remove(itel);
+      }
+    }
+  }
+  // a spine begun on an arc and stopped there did not walk (stand of 22.11 on a box with a rounded corner: the arc
+  // then the straight edge failed with "Path failed", the straight edge then the arc built, whichever was asked first)
+  if (BRepAdaptor_Curve(E).GetType() != GeomAbs_Line)
+  {
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(aTaken); anIt.More(); anIt.Next())
+    {
+      if (BRepAdaptor_Curve(TopoDS::Edge(anIt.Value())).GetType() == GeomAbs_Line)
+      {
+        return TopoDS::Edge(anIt.Value());
+      }
+    }
+  }
+  return E;
+}
+
+//=================================================================================================
+
 TCollection_AsciiString ChFi3d_Builder::FaultyVertexMessage(const int IV) const
 {
   int k = 0;
@@ -772,7 +844,8 @@ void ChFi3d_Builder::PerformExtremity(const occ::handle<ChFiDS_Spine>& Spine)
       Spine->SetTangencyExtremity(true, (ii == 1));
     }
 
-    if (sst == ChFiDS_BreakPoint)
+    // a stopped end (the tangent chain not followed) is not refined into a corner of three edges
+    if (sst == ChFiDS_BreakPoint && !Spine->IsStoppedExtremity(ii == 1))
     {
       int                                                    aLocNbG1Connections = 0;
       NCollection_List<TopoDS_Shape>::Iterator               It; //,Jt;
@@ -1007,8 +1080,10 @@ bool ChFi3d_Builder::PerformElement(const occ::handle<ChFiDS_Spine>& Spine,
   { // Downstream progression
     FVEc = VStart;
     TopAbs_Orientation Or1;
+    bool aStopped = false;
     while (!Fini)
     {
+      aStopped   = false;
       CurSt      = ChFiDS_FreeBoundary;
       Wl         = BRep_Tool::Parameter(LVEc, Ec);
       degeneOnEc = TangentOnVertex(LVEc, Ec, myEFMap, ta);
@@ -1040,7 +1115,13 @@ bool ChFi3d_Builder::PerformElement(const occ::handle<ChFiDS_Spine>& Spine,
           double av1v2    = V1.Angle(V2);
           bool   rev      = (Or1 != curor);
           bool   OnAjoute = false;
-          if (FaceTangency(Ec, Ev, FVEv))
+          // Propagation off: a tangent neighbour joins only when it was asked; otherwise the spine stops here
+          const bool aTangent = FaceTangency(Ec, Ev, FVEv);
+          if (aTangent && !myTangentPropagation && !myAskedEdges.Contains(Ev))
+          {
+            aStopped = true;
+          }
+          else if (aTangent)
           {
             // there is no need of tolerance
             // to make a decision (PRO9486) the regularity is enough.
@@ -1108,6 +1189,7 @@ bool ChFi3d_Builder::PerformElement(const occ::handle<ChFiDS_Spine>& Spine,
       Fini = Fini || (Nb == Spine->NbEdges());
     }
     Spine->SetLastStatus(CurSt);
+    Spine->SetStoppedExtremity(aStopped && CurSt != ChFiDS_Closed, false);
     if (CurSt == ChFiDS_Closed)
     {
       Spine->SetFirstStatus(CurSt);
@@ -1119,8 +1201,10 @@ bool ChFi3d_Builder::PerformElement(const occ::handle<ChFiDS_Spine>& Spine,
       FirstFace = TopoDS::Face(myEdgeFirstFace(Ec));
       curor     = Ec.Orientation();
       FVEc      = VStart;
+      aStopped = false;
       while (!Fini)
       {
+        aStopped   = false;
         CurSt      = ChFiDS_FreeBoundary;
         Wl         = BRep_Tool::Parameter(FVEc, Ec);
         degeneOnEc = TangentOnVertex(FVEc, Ec, myEFMap, ta);
@@ -1151,7 +1235,13 @@ bool ChFi3d_Builder::PerformElement(const occ::handle<ChFiDS_Spine>& Spine,
             double av1v2    = V1.Angle(V2);
             bool   rev      = (Or1 != curor);
             bool   OnAjoute = false;
-            if (FaceTangency(Ec, Ev, LVEv))
+            // Propagation off: a tangent neighbour joins only when it was asked; otherwise the spine stops here
+            const bool aTangent = FaceTangency(Ec, Ev, LVEv);
+            if (aTangent && !myTangentPropagation && !myAskedEdges.Contains(Ev))
+            {
+              aStopped = true;
+            }
+            else if (aTangent)
             {
               OnAjoute = ((!rev && av1v2 < M_PI / 2) || (rev && av1v2 > M_PI / 2));
               if (OnAjoute && (degeneOnEc || TangentOnVertex(FVEc, Ev, myEFMap, ta)))
@@ -1201,6 +1291,7 @@ bool ChFi3d_Builder::PerformElement(const occ::handle<ChFiDS_Spine>& Spine,
         Fini = Fini || (Nb == Spine->NbEdges());
       }
       Spine->SetFirstStatus(CurSt);
+      Spine->SetStoppedExtremity(aStopped, true);
     }
   }
   return true;

@@ -211,6 +211,13 @@ public:
 
   void SetTangencyExtremity(const bool IsTangency, const bool IsFirst);
 
+  //! Marks an end of the spine as stopped where the tangent chain would have gone on: the neighbour edge there is
+  //! tangent, and was not asked while the propagation along tangent edges is off.
+  void SetStoppedExtremity(const bool IsStopped, const bool IsFirst);
+
+  //! Whether an end of the spine is stopped where the tangent chain would have gone on.
+  bool IsStoppedExtremity(const bool IsFirst) const;
+
   Standard_EXPORT double Absc(const TopoDS_Vertex& V) const;
 
   Standard_EXPORT TopoDS_Vertex FirstVertex() const;
@@ -282,6 +289,8 @@ private:
   bool                                     lastprolon;
   bool                                     firstistgt;
   bool                                     lastistgt;
+  bool                                     firststopped = false;
+  bool                                     laststopped  = false;
   double                                   firsttgtpar;
   double                                   lasttgtpar;
   bool                                     hasfirsttgt;

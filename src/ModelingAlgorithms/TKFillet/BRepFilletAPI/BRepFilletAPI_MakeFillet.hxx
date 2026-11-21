@@ -22,6 +22,8 @@
 #include <Standard_Handle.hxx>
 
 #include <ChFi3d_FilBuilder.hxx>
+#include <gp_XY.hxx>
+#include <NCollection_DataMap.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <NCollection_Map.hxx>
@@ -362,6 +364,11 @@ public:
   //! returns the vertex where the computation failed
   Standard_EXPORT TopoDS_Vertex FaultyVertex(const int IV) const;
 
+  //! Sets whether an edge added takes along the edges tangent to it (on by default). Off, only the edges added are
+  //! filleted: tangent edges added join one contour, each keeping the radius it was added with, and a contour stops
+  //! where its neighbour is tangent and not added. Set before the first edge is added.
+  Standard_EXPORT void SetTangentPropagation(const bool theToPropagate);
+
   //! returns the words of the failure at the IV'th faulty vertex (the message of the exception that stopped the
   //! corner there); empty when the computation said nothing
   Standard_EXPORT TCollection_AsciiString FaultyVertexMessage(const int IV) const;
@@ -388,8 +395,13 @@ public:
   Standard_EXPORT ChFiDS_ErrorStatus StripeStatus(const int IC) const;
 
 private:
-  ChFi3d_FilBuilder                                      myBuilder;
-  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> myMap;
+  //! The radii every edge added was asked with set again on the contour IC: a contour that took in edges added
+  //! before (the propagation along tangent edges off) is built anew from the last edge added.
+  void SetAskedRadii(const int IC);
+
+  ChFi3d_FilBuilder                                              myBuilder;
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>         myMap;
+  NCollection_DataMap<TopoDS_Shape, gp_XY, TopTools_ShapeMapHasher> myAskedRadii;
 };
 
 #endif // _BRepFilletAPI_MakeFillet_HeaderFile

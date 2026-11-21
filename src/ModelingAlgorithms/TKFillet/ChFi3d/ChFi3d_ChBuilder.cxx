@@ -202,6 +202,7 @@ void ChFi3d_ChBuilder::Add(const TopoDS_Edge& E)
 {
   TopoDS_Face dummy;
 
+  const TopoDS_Edge aStart = AskEdge(E);
   if (!Contains(E) && myEFMap.Contains(E))
   {
     occ::handle<ChFiDS_Stripe> Stripe    = new ChFiDS_Stripe();
@@ -209,7 +210,7 @@ void ChFi3d_ChBuilder::Add(const TopoDS_Edge& E)
     Sp                                   = new ChFiDS_ChamfSpine(tolesp);
     occ::handle<ChFiDS_ChamfSpine> Spine = occ::down_cast<ChFiDS_ChamfSpine>(Sp);
 
-    TopoDS_Edge E_wnt = E;
+    TopoDS_Edge E_wnt = aStart;
     E_wnt.Orientation(TopAbs_FORWARD);
     Spine->SetEdges(E_wnt);
     if (PerformElement(Spine, -1, dummy))
@@ -231,12 +232,13 @@ void ChFi3d_ChBuilder::Add(const TopoDS_Edge& E)
 
 void ChFi3d_ChBuilder::Add(const double Dis, const TopoDS_Edge& E)
 {
+  const TopoDS_Edge aStart = AskEdge(E);
   if (!Contains(E) && myEFMap.Contains(E))
   {
 
     TopoDS_Face dummy;
 
-    TopoDS_Edge E_wnt = E;
+    TopoDS_Edge E_wnt = aStart;
     E_wnt.Orientation(TopAbs_FORWARD);
 
     occ::handle<ChFiDS_Stripe> Stripe    = new ChFiDS_Stripe();
@@ -328,10 +330,11 @@ void ChFi3d_ChBuilder::Add(const double       Dis1,
                            const TopoDS_Edge& E,
                            const TopoDS_Face& F)
 {
+  const TopoDS_Edge aStart = AskEdge(E);
   if (!Contains(E) && myEFMap.Contains(E))
   {
 
-    TopoDS_Edge E_wnt = E;
+    TopoDS_Edge E_wnt = E; // the face F given borders E: the contour is begun on it
     E_wnt.Orientation(TopAbs_FORWARD);
 
     occ::handle<ChFiDS_Stripe> Stripe    = new ChFiDS_Stripe();
@@ -447,10 +450,11 @@ void ChFi3d_ChBuilder::AddDA(const double       Dis1,
                              const TopoDS_Edge& E,
                              const TopoDS_Face& F)
 {
+  const TopoDS_Edge aStart = AskEdge(E);
   if (!Contains(E) && myEFMap.Contains(E))
   {
 
-    TopoDS_Edge E_wnt = E;
+    TopoDS_Edge E_wnt = E; // the face F given borders E: the contour is begun on it
     E_wnt.Orientation(TopAbs_FORWARD);
 
     occ::handle<ChFiDS_Stripe> Stripe    = new ChFiDS_Stripe();
@@ -1956,9 +1960,9 @@ void ChFi3d_ChBuilder::ExtentOneCorner(const TopoDS_Vertex& V, const occ::handle
   double                    Coeff = 0.5;
   occ::handle<ChFiDS_Spine> Spine = S->Spine();
   ChFi3d_IndexOfSurfData(V, S, Sens);
-  if (Spine->IsTangencyExtremity((Sens == 1)))
+  if (Spine->IsTangencyExtremity((Sens == 1)) || Spine->IsStoppedExtremity((Sens == 1)))
   {
-    return; // No extension on queue
+    return; // No extension on queue; a stopped end ends at its vertex
   }
   double dU = Spine->LastParameter(Spine->NbEdges());
   if (Sens == 1)

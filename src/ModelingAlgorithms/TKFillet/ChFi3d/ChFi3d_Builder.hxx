@@ -32,6 +32,7 @@
 #include <TopoDS_Shape.hxx>
 #include <Standard_Integer.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
+#include <NCollection_Map.hxx>
 #include <NCollection_DataMap.hxx>
 #include <TopAbs_Orientation.hxx>
 #include <TopAbs_State.hxx>
@@ -160,6 +161,20 @@ public:
 
   //! Returns the IV'th vertex on which the calculation has failed.
   Standard_EXPORT TopoDS_Vertex FaultyVertex(const int IV) const;
+
+  //! Records `E` as asked, and, with the propagation along tangent edges off, removes the contours of asked edges
+  //! tangent to it at a common vertex, so the contour built anew takes them in one spine. Returns the edge to begin
+  //! that contour on: `E`, or a straight edge of the contours taken in when `E` is not straight (a spine begun on an
+  //! arc and stopped there does not walk).
+  Standard_EXPORT TopoDS_Edge AskEdge(const TopoDS_Edge& E);
+
+  //! Sets whether an edge asked takes along the edges tangent to it (on by default, the behaviour of every version
+  //! before). Off, only the edges asked are blended: a chain of tangent edges asked joins into one contour, and a
+  //! contour stops where its neighbour is tangent and not asked. Set before the first edge is added.
+  Standard_EXPORT void SetTangentPropagation(const bool theToPropagate);
+
+  //! Whether an edge asked takes along the edges tangent to it.
+  Standard_EXPORT bool TangentPropagation() const;
 
   //! Returns the words of the failure at the IV'th faulty vertex; empty when the computation said nothing.
   Standard_EXPORT TCollection_AsciiString FaultyVertexMessage(const int IV) const;
@@ -764,6 +779,8 @@ protected:
   NCollection_List<occ::handle<ChFiDS_Stripe>>                                      badstripes;
   NCollection_List<TopoDS_Shape>                                                    badvertices;
   NCollection_List<TCollection_AsciiString>                                         badvertexmessages;
+  bool                                                                              myTangentPropagation = true;
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>                            myAskedEdges;
   NCollection_DataMap<TopoDS_Shape, NCollection_List<int>, TopTools_ShapeMapHasher> myEVIMap;
   NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher>          myEdgeFirstFace;
   bool                                                                              done;

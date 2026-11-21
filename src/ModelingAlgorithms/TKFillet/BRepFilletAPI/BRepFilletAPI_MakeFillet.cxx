@@ -67,12 +67,40 @@ void BRepFilletAPI_MakeFillet::Add(const TopoDS_Edge& E)
 void BRepFilletAPI_MakeFillet::Add(const double Radius, const TopoDS_Edge& E)
 {
   // myBuilder.Add(Radius,E);
+  myAskedRadii.Bind(E, gp_XY(Radius, Radius));
   myBuilder.Add(E);
   int IinC;
   int IC = myBuilder.Contains(E, IinC);
   if (IC)
   {
-    SetRadius(Radius, IC, IinC);
+    SetAskedRadii(IC);
+  }
+}
+
+//=================================================================================================
+
+void BRepFilletAPI_MakeFillet::SetTangentPropagation(const bool theToPropagate)
+{
+  myBuilder.SetTangentPropagation(theToPropagate);
+}
+
+//=================================================================================================
+
+void BRepFilletAPI_MakeFillet::SetAskedRadii(const int IC)
+{
+  for (int j = 1; j <= myBuilder.Value(IC)->NbEdges(); j++)
+  {
+    if (const gp_XY* aR = myAskedRadii.Seek(myBuilder.Value(IC)->Edges(j)))
+    {
+      if (aR->X() == aR->Y())
+      {
+        SetRadius(aR->X(), IC, j);
+      }
+      else
+      {
+        SetRadius(aR->X(), aR->Y(), IC, j);
+      }
+    }
   }
 }
 
@@ -80,12 +108,13 @@ void BRepFilletAPI_MakeFillet::Add(const double Radius, const TopoDS_Edge& E)
 
 void BRepFilletAPI_MakeFillet::Add(const double R1, const double R2, const TopoDS_Edge& E)
 {
+  myAskedRadii.Bind(E, gp_XY(R1, R2));
   myBuilder.Add(E);
   int IinC;
   int IC = myBuilder.Contains(E, IinC);
   if (IC)
   {
-    SetRadius(R1, R2, IC, IinC);
+    SetAskedRadii(IC);
   }
 }
 
