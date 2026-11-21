@@ -161,6 +161,12 @@ public:
   //! Returns the IV'th vertex on which the calculation has failed.
   Standard_EXPORT TopoDS_Vertex FaultyVertex(const int IV) const;
 
+  //! Returns the words of the failure at the IV'th faulty vertex; empty when the computation said nothing.
+  Standard_EXPORT TCollection_AsciiString FaultyVertexMessage(const int IV) const;
+
+  //! Returns the words of the failure of the stripe IC; empty when it did not fail or said nothing.
+  Standard_EXPORT TCollection_AsciiString StripeMessage(const int IC) const;
+
   //! returns True if a partial result has been calculated
   Standard_EXPORT bool HasResult() const;
 
@@ -757,6 +763,7 @@ protected:
   NCollection_List<ChFiDS_Regul>                                                    myRegul;
   NCollection_List<occ::handle<ChFiDS_Stripe>>                                      badstripes;
   NCollection_List<TopoDS_Shape>                                                    badvertices;
+  NCollection_List<TCollection_AsciiString>                                         badvertexmessages;
   NCollection_DataMap<TopoDS_Shape, NCollection_List<int>, TopTools_ShapeMapHasher> myEVIMap;
   NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher>          myEdgeFirstFace;
   bool                                                                              done;

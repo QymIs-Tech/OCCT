@@ -529,6 +529,36 @@ TopoDS_Shape ChFi3d_Builder::BadShape() const
 
 //=================================================================================================
 
+TCollection_AsciiString ChFi3d_Builder::FaultyVertexMessage(const int IV) const
+{
+  int k = 0;
+  for (NCollection_List<TCollection_AsciiString>::Iterator it(badvertexmessages); it.More(); it.Next())
+  {
+    if (++k == IV)
+    {
+      return it.Value();
+    }
+  }
+  return TCollection_AsciiString();
+}
+
+//=================================================================================================
+
+TCollection_AsciiString ChFi3d_Builder::StripeMessage(const int IC) const
+{
+  int k = 0;
+  for (NCollection_List<occ::handle<ChFiDS_Stripe>>::Iterator it(myListStripe); it.More(); it.Next())
+  {
+    if (++k == IC)
+    {
+      return it.Value()->Spine()->ErrorMessage();
+    }
+  }
+  return TCollection_AsciiString();
+}
+
+//=================================================================================================
+
 ChFiDS_ErrorStatus ChFi3d_Builder::StripeStatus(const int IC) const
 {
   NCollection_List<occ::handle<ChFiDS_Stripe>>::Iterator itel;

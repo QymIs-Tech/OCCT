@@ -23,6 +23,7 @@
 #include <GeomAbs_CurveType.hxx>
 #include <ChFiDS_ChamfMode.hxx>
 #include <ChFiDS_ErrorStatus.hxx>
+#include <TCollection_AsciiString.hxx>
 #include <ChFiDS_ElSpine.hxx>
 #include <NCollection_List.hxx>
 #include <ChFiDS_State.hxx>
@@ -241,6 +242,12 @@ public:
 
   Standard_EXPORT ChFiDS_ErrorStatus ErrorStatus() const;
 
+  //! Sets the words of the failure of the computation of this spine (the message of the exception that stopped it).
+  Standard_EXPORT void SetErrorMessage(const TCollection_AsciiString& theMessage);
+
+  //! Returns the words of the failure of the computation of this spine; empty when it did not fail or said nothing.
+  Standard_EXPORT const TCollection_AsciiString& ErrorMessage() const;
+
   //! Return the mode of chamfers used
   Standard_EXPORT ChFiDS_ChamfMode Mode() const;
 
@@ -286,6 +293,7 @@ private:
   double                                   valref;
   bool                                     hasref;
   ChFiDS_ErrorStatus                       errorstate;
+  TCollection_AsciiString                  errormessage;
 };
 
 #include <ChFiDS_Spine.lxx>

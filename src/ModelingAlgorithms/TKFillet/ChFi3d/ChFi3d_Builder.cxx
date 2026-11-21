@@ -277,7 +277,7 @@ void ChFi3d_Builder::Compute()
 #ifdef OCCT_DEBUG
       std::cout << "EXCEPTION Stripe compute " << anException << std::endl;
 #endif
-      (void)anException;
+      itel.Value()->Spine()->SetErrorMessage(anException.what());
       badstripes.Append(itel.Value());
       done = true;
       if (itel.Value()->Spine()->ErrorStatus() == ChFiDS_Ok)
@@ -314,14 +314,15 @@ void ChFi3d_Builder::Compute()
 #ifdef OCCT_DEBUG
         std::cout << "EXCEPTION Corner compute " << anException << std::endl;
 #endif
-        (void)anException;
         badvertices.Append(myVDataMap.FindKey(j));
+        badvertexmessages.Append(TCollection_AsciiString(anException.what()));
         hasresult = false;
         done      = true;
       }
       if (!done)
       {
         badvertices.Append(myVDataMap.FindKey(j));
+        badvertexmessages.Append(TCollection_AsciiString());
       }
       done = true;
     }
@@ -379,7 +380,7 @@ void ChFi3d_Builder::Compute()
 #ifdef OCCT_DEBUG
           std::cout << "EXCEPTION Fillets compute " << anException << std::endl;
 #endif
-          (void)anException;
+          itel.Value()->Spine()->SetErrorMessage(anException.what());
           badstripes.Append(itel.Value());
           hasresult = false;
           done      = false;
@@ -929,6 +930,7 @@ void ChFi3d_Builder::Reset()
   myEVIMap.Clear();
   badstripes.Clear();
   badvertices.Clear();
+  badvertexmessages.Clear();
 
   NCollection_List<occ::handle<ChFiDS_Stripe>>::Iterator itel;
   for (itel.Initialize(myListStripe); itel.More();)

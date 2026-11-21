@@ -543,3 +543,17 @@ ChFiDS_ErrorStatus BRepFilletAPI_MakeFillet::StripeStatus(const int IC) const
 {
   return myBuilder.StripeStatus(IC);
 }
+
+//=================================================================================================
+
+TCollection_AsciiString BRepFilletAPI_MakeFillet::FaultyVertexMessage(const int IV) const
+{
+  return myBuilder.FaultyVertexMessage(IV);
+}
+
+//=================================================================================================
+
+TCollection_AsciiString BRepFilletAPI_MakeFillet::StripeMessage(const int IC) const
+{
+  return myBuilder.StripeMessage(IC);
+}

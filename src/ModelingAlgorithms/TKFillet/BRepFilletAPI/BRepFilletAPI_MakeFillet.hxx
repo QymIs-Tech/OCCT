@@ -362,6 +362,14 @@ public:
   //! returns the vertex where the computation failed
   Standard_EXPORT TopoDS_Vertex FaultyVertex(const int IV) const;
 
+  //! returns the words of the failure at the IV'th faulty vertex (the message of the exception that stopped the
+  //! corner there); empty when the computation said nothing
+  Standard_EXPORT TCollection_AsciiString FaultyVertexMessage(const int IV) const;
+
+  //! returns the words of the failure of the contour IC (the message of the exception that stopped it); empty when
+  //! it did not fail or said nothing
+  Standard_EXPORT TCollection_AsciiString StripeMessage(const int IC) const;
+
   //! returns true if a part of the result has been computed
   //! if the filling in a corner failed a shape with a hole is returned
   Standard_EXPORT bool HasResult() const;

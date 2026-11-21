@@ -930,3 +930,17 @@ ChFiDS_ErrorStatus ChFiDS_Spine::ErrorStatus() const
 {
   return errorstate;
 }
+
+//=================================================================================================
+
+void ChFiDS_Spine::SetErrorMessage(const TCollection_AsciiString& theMessage)
+{
+  errormessage = theMessage;
+}
+
+//=================================================================================================
+
+const TCollection_AsciiString& ChFiDS_Spine::ErrorMessage() const
+{
+  return errormessage;
+}
