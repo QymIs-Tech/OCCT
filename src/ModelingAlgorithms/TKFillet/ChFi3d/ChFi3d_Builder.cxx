@@ -277,7 +277,10 @@ void ChFi3d_Builder::Compute()
 #ifdef OCCT_DEBUG
       std::cout << "EXCEPTION Stripe compute " << anException << std::endl;
 #endif
-      itel.Value()->Spine()->SetErrorMessage(anException.what());
+      if (!itel.Value()->Spine().IsNull())
+      {
+        itel.Value()->Spine()->SetErrorMessage(anException.what());
+      }
       badstripes.Append(itel.Value());
       done = true;
       if (itel.Value()->Spine()->ErrorStatus() == ChFiDS_Ok)
@@ -380,7 +383,11 @@ void ChFi3d_Builder::Compute()
 #ifdef OCCT_DEBUG
           std::cout << "EXCEPTION Fillets compute " << anException << std::endl;
 #endif
-          itel.Value()->Spine()->SetErrorMessage(anException.what());
+          // The stripes met here may carry no spine any more: the words are kept only beside a live one.
+          if (!itel.Value()->Spine().IsNull())
+          {
+            itel.Value()->Spine()->SetErrorMessage(anException.what());
+          }
           badstripes.Append(itel.Value());
           hasresult = false;
           done      = false;

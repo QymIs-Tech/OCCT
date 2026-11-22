@@ -621,7 +621,7 @@ TCollection_AsciiString ChFi3d_Builder::StripeMessage(const int IC) const
   int k = 0;
   for (NCollection_List<occ::handle<ChFiDS_Stripe>>::Iterator it(myListStripe); it.More(); it.Next())
   {
-    if (++k == IC)
+    if (++k == IC && !it.Value()->Spine().IsNull())
     {
       return it.Value()->Spine()->ErrorMessage();
     }
