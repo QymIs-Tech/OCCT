@@ -18,6 +18,7 @@
 #define _BlendFunc_HeaderFile
 
 #include <Adaptor3d_Surface.hxx>
+#include <BlendFunc_SectionFamily.hxx>
 #include <BlendFunc_SectionShape.hxx>
 #include <Convert_ParameterisationType.hxx>
 #include <NCollection_Array1.hxx>
@@ -53,6 +54,47 @@ public:
                                                 const double                       AngleMin,
                                                 const double                       AngleMax,
                                                 NCollection_Array1<double>&        Weigths);
+
+  //! The shape of a section of the family `Family` other than the circle: its poles, knots and
+  //! degree (one span: 3 poles of degree 2 for a conic, 5 of degree 4 for a curvature-continuous
+  //! section) and the conversion of the arc it is laid over.
+  Standard_EXPORT static void FamilyShape(const BlendFunc_SectionFamily& Family,
+                                          int&                           NbPoles,
+                                          int&                           NbKnots,
+                                          int&                           Degree,
+                                          Convert_ParameterisationType&  TypeConv);
+
+  //! The multiplicities of the one span of a section of the family `Family`.
+  Standard_EXPORT static void FamilyMults(const BlendFunc_SectionFamily& Family,
+                                          NCollection_Array1<int>&       TMults);
+
+  //! The smallest weights of a section of the family `Family`, the faces at most `AngleMax` apart.
+  Standard_EXPORT static void FamilyMinimalWeights(const BlendFunc_SectionFamily& Family,
+                                                   const double                   AngleMax,
+                                                   NCollection_Array1<double>&    Weights);
+
+  //! The arc of one span in `Poles` and `Weights` (and their first and second derivatives where
+  //! given, both of an order) as the span a section family is laid over.
+  Standard_EXPORT static BlendFunc_CircleSpan CircleSpanOf(
+    const NCollection_Array1<gp_Pnt>& Poles,
+    const NCollection_Array1<double>& Weights,
+    const NCollection_Array1<gp_Vec>* DPoles,
+    const NCollection_Array1<double>* DWeights,
+    const NCollection_Array1<gp_Vec>* D2Poles,
+    const NCollection_Array1<double>* D2Weights);
+
+  //! The poles and weights of the section of the family `Family` laid over the arc `Arc`, and their
+  //! derivatives to the order of `Arc`: a conic keeps the poles of the arc with its own middle
+  //! weight; a curvature-continuous section puts a pole a share `Leg` of each tangent from its
+  //! contact point and weights its middle so its shoulder is the arc's.
+  Standard_EXPORT static void FamilySection(const BlendFunc_SectionFamily& Family,
+                                            const BlendFunc_CircleSpan&    Arc,
+                                            NCollection_Array1<gp_Pnt>&    Poles,
+                                            NCollection_Array1<double>&    Weights,
+                                            NCollection_Array1<gp_Vec>*    DPoles,
+                                            NCollection_Array1<double>*    DWeights,
+                                            NCollection_Array1<gp_Vec>*    D2Poles,
+                                            NCollection_Array1<double>*    D2Weights);
 
   //! Used to obtain the next level of continuity.
   Standard_EXPORT static GeomAbs_Shape NextShape(const GeomAbs_Shape S);

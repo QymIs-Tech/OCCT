@@ -57,6 +57,7 @@ void ChFiDS_FilSpine::Reset(const bool AllData)
   if (AllData)
   {
     parandrad.Clear();
+    section = BlendFunc_SectionFamily();
   }
   else // Complete parandrad
   {
@@ -1009,4 +1010,18 @@ double ChFiDS_FilSpine::MaxRadFromSeqAndLaws() const
   }
 
   return MaxRad;
+}
+
+//=================================================================================================
+
+void ChFiDS_FilSpine::SetSection(const BlendFunc_SectionFamily& Family)
+{
+  section = Family;
+}
+
+//=================================================================================================
+
+const BlendFunc_SectionFamily& ChFiDS_FilSpine::Section() const
+{
+  return section;
 }

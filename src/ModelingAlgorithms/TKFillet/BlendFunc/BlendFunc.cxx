@@ -20,6 +20,8 @@
 
 #include <BlendFunc.hxx>
 
+#include <cmath>
+
 #include <Adaptor3d_Surface.hxx>
 #include <CSLib.hxx>
 #include <CSLib_NormalStatus.hxx>
@@ -130,6 +132,165 @@ void BlendFunc::GetMinimalWeights(const BlendFunc_SectionShape       SShape,
       }
     }
     break;
+  }
+}
+
+//=================================================================================================
+
+namespace
+{
+//! The middle weight of a curvature-continuous section over an arc of middle weight `ArcWeight`
+//! with its second pole a share `Leg` of the tangent: the shoulder of the rational quartic,
+//! (8 Leg + 6 w) / (10 + 6 w), set to that of the arc, ArcWeight / (1 + ArcWeight).
+double QuarticWeight(const double Leg, const double ArcWeight)
+{
+  return ((10.0 - 8.0 * Leg) * ArcWeight - 8.0 * Leg) / 6.0;
+}
+
+//! How the middle weight of a curvature-continuous section follows that of its arc.
+double QuarticSlope(const double Leg)
+{
+  return (10.0 - 8.0 * Leg) / 6.0;
+}
+
+//! The pole a share `Leg` of the way from `From` to `To`.
+gp_Pnt Between(const gp_Pnt& From, const gp_Pnt& To, const double Leg)
+{
+  return gp_Pnt(From.XYZ() + Leg * (To.XYZ() - From.XYZ()));
+}
+
+//! The derivative of the pole a share `Leg` of the way from `From` to `To`.
+gp_Vec BetweenD(const gp_Vec& From, const gp_Vec& To, const double Leg)
+{
+  return (1.0 - Leg) * From + Leg * To;
+}
+} // namespace
+
+void BlendFunc::FamilyShape(const BlendFunc_SectionFamily& Family,
+                            int&                           NbPoles,
+                            int&                           NbKnots,
+                            int&                           Degree,
+                            Convert_ParameterisationType&  TypeConv)
+{
+  NbPoles  = Family.Kind == BlendFunc_ConicSection ? 3 : 5;
+  NbKnots  = 2;
+  Degree   = NbPoles - 1;
+  TypeConv = Convert_TgtThetaOver2_1;
+}
+
+//=================================================================================================
+
+void BlendFunc::FamilyMults(const BlendFunc_SectionFamily& Family, NCollection_Array1<int>& TMults)
+{
+  const int ends         = Family.Kind == BlendFunc_ConicSection ? 3 : 5;
+  TMults(TMults.Lower()) = ends;
+  TMults(TMults.Upper()) = ends;
+}
+
+//=================================================================================================
+
+void BlendFunc::FamilyMinimalWeights(const BlendFunc_SectionFamily& Family,
+                                     const double                   AngleMax,
+                                     NCollection_Array1<double>&    Weights)
+{
+  Weights.Init(1.0);
+  if (Family.Kind == BlendFunc_ConicSection)
+    Weights(Weights.Lower() + 1) = Family.Rho / (1.0 - Family.Rho);
+  else
+    Weights(Weights.Lower() + 2) = QuarticWeight(Family.Leg, std::cos(0.5 * AngleMax));
+}
+
+//=================================================================================================
+
+BlendFunc_CircleSpan BlendFunc::CircleSpanOf(const NCollection_Array1<gp_Pnt>& Poles,
+                                             const NCollection_Array1<double>& Weights,
+                                             const NCollection_Array1<gp_Vec>* DPoles,
+                                             const NCollection_Array1<double>* DWeights,
+                                             const NCollection_Array1<gp_Vec>* D2Poles,
+                                             const NCollection_Array1<double>* D2Weights)
+{
+  BlendFunc_CircleSpan arc;
+  const int            l = Poles.Lower();
+  for (int i = 0; i < 3; i++)
+    arc.Poles[i] = Poles(l + i);
+  arc.Weight = Weights(l + 1);
+  if (DPoles != nullptr && DWeights != nullptr)
+  {
+    for (int i = 0; i < 3; i++)
+      arc.DPoles[i] = (*DPoles)(l + i);
+    arc.DWeight = (*DWeights)(l + 1);
+    arc.Order   = 1;
+  }
+  if (arc.Order == 1 && D2Poles != nullptr && D2Weights != nullptr)
+  {
+    for (int i = 0; i < 3; i++)
+      arc.D2Poles[i] = (*D2Poles)(l + i);
+    arc.D2Weight = (*D2Weights)(l + 1);
+    arc.Order    = 2;
+  }
+  return arc;
+}
+
+//=================================================================================================
+
+void BlendFunc::FamilySection(const BlendFunc_SectionFamily& Family,
+                              const BlendFunc_CircleSpan&    Arc,
+                              NCollection_Array1<gp_Pnt>&    Poles,
+                              NCollection_Array1<double>&    Weights,
+                              NCollection_Array1<gp_Vec>*    DPoles,
+                              NCollection_Array1<double>*    DWeights,
+                              NCollection_Array1<gp_Vec>*    D2Poles,
+                              NCollection_Array1<double>*    D2Weights)
+{
+  const int  l      = Poles.Lower();
+  const bool first  = Arc.Order >= 1 && DPoles != nullptr && DWeights != nullptr;
+  const bool second = Arc.Order >= 2 && D2Poles != nullptr && D2Weights != nullptr;
+  if (Family.Kind == BlendFunc_ConicSection)
+  {
+    for (int i = 0; i < 3; i++)
+    {
+      Poles(l + i)   = Arc.Poles[i];
+      Weights(l + i) = i == 1 ? Family.Rho / (1.0 - Family.Rho) : 1.0;
+      if (first)
+      {
+        (*DPoles)(l + i)   = Arc.DPoles[i];
+        (*DWeights)(l + i) = 0.0;
+      }
+      if (second)
+      {
+        (*D2Poles)(l + i)   = Arc.D2Poles[i];
+        (*D2Weights)(l + i) = 0.0;
+      }
+    }
+    return;
+  }
+  const double a = Family.Leg;
+  Poles(l)       = Arc.Poles[0];
+  Poles(l + 1)   = Between(Arc.Poles[0], Arc.Poles[1], a);
+  Poles(l + 2)   = Arc.Poles[1];
+  Poles(l + 3)   = Between(Arc.Poles[2], Arc.Poles[1], a);
+  Poles(l + 4)   = Arc.Poles[2];
+  Weights.Init(1.0);
+  Weights(l + 2) = QuarticWeight(a, Arc.Weight);
+  if (first)
+  {
+    (*DPoles)(l)     = Arc.DPoles[0];
+    (*DPoles)(l + 1) = BetweenD(Arc.DPoles[0], Arc.DPoles[1], a);
+    (*DPoles)(l + 2) = Arc.DPoles[1];
+    (*DPoles)(l + 3) = BetweenD(Arc.DPoles[2], Arc.DPoles[1], a);
+    (*DPoles)(l + 4) = Arc.DPoles[2];
+    DWeights->Init(0.0);
+    (*DWeights)(l + 2) = QuarticSlope(a) * Arc.DWeight;
+  }
+  if (second)
+  {
+    (*D2Poles)(l)     = Arc.D2Poles[0];
+    (*D2Poles)(l + 1) = BetweenD(Arc.D2Poles[0], Arc.D2Poles[1], a);
+    (*D2Poles)(l + 2) = Arc.D2Poles[1];
+    (*D2Poles)(l + 3) = BetweenD(Arc.D2Poles[2], Arc.D2Poles[1], a);
+    (*D2Poles)(l + 4) = Arc.D2Poles[2];
+    D2Weights->Init(0.0);
+    (*D2Weights)(l + 2) = QuarticSlope(a) * Arc.D2Weight;
   }
 }
 

@@ -34,6 +34,7 @@ set(OCCT_BlendFunc_FILES
   BlendFunc_Ruled.hxx
   BlendFunc_RuledInv.cxx
   BlendFunc_RuledInv.hxx
+  BlendFunc_SectionFamily.hxx
   BlendFunc_SectionShape.hxx
   BlendFunc_Tensor.cxx
   BlendFunc_Tensor.hxx

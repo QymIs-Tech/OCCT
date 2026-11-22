@@ -1,0 +1,64 @@
+// Copyright (c) 2026 QymCAD
+//
+// This file is part of Open CASCADE Technology software library.
+//
+// This library is free software; you can redistribute it and/or modify it under
+// the terms of the GNU Lesser General Public License version 2.1 as published
+// by the Free Software Foundation, with special exception defined in the file
+// OCCT_LGPL_EXCEPTION.txt. Consult the file LICENSE_LGPL_21.txt included in OCCT
+// distribution for complete text of the license and disclaimer of any warranty.
+
+#ifndef _BlendFunc_SectionFamily_HeaderFile
+#define _BlendFunc_SectionFamily_HeaderFile
+
+#include <gp_Pnt.hxx>
+#include <gp_Vec.hxx>
+
+//! The curve a fillet's section is across it, between the lines it touches its two faces along: the
+//! arc of the ball rolled at its radius, or another curve between the same two contact points and
+//! tangent to the faces there.
+enum BlendFunc_SectionKind
+{
+  //! The arc of a circle of the radius (the kernel's own section).
+  BlendFunc_CircleSection,
+  //! A conic of shoulder Rho: the rational quadratic of the contact points and the meeting of the
+  //! tangents, weights 1, Rho / (1 - Rho), 1 (Rho = 0.4142 at 90 deg is the circle).
+  BlendFunc_ConicSection,
+  //! A curve of curvature zero at both contact points, continuous in curvature with planar faces:
+  //! the rational quartic with three poles on each tangent, its shoulder that of the circle.
+  BlendFunc_CurvatureContinuousSection
+};
+
+//! The section family of a fillet and its parameter.
+struct BlendFunc_SectionFamily
+{
+  //! The curve of the section.
+  BlendFunc_SectionKind Kind = BlendFunc_CircleSection;
+  //! The shoulder of a conic, in (0, 1): where the section crosses the line from the middle of its
+  //! chord to the meeting of the tangents, as a share of that line.
+  double Rho = 0.0;
+  //! The share of each tangent from its contact point to the meeting of the tangents the second
+  //! pole of a curvature-continuous section stands at (0.15: the end curvature is zero for any
+  //! share, the largest across stays within 1.08 .. 1.45 / R from 30 to 150 deg).
+  double Leg = 0.15;
+
+  //! Whether the section is the kernel's own arc.
+  bool IsCircle() const { return Kind == BlendFunc_CircleSection; }
+};
+
+//! The section of a fillet as the arc of one span (`GeomFill::GetCircle` with
+//! `Convert_TgtThetaOver2_1`): its three poles - the contact points and the meeting of the
+//! tangents - the weight of the middle one, and their first and second derivatives along the
+//! spine where they are asked (Order 0, 1 or 2).
+struct BlendFunc_CircleSpan
+{
+  gp_Pnt Poles[3];
+  gp_Vec DPoles[3];
+  gp_Vec D2Poles[3];
+  double Weight   = 1.0;
+  double DWeight  = 0.0;
+  double D2Weight = 0.0;
+  int    Order    = 0;
+};
+
+#endif // _BlendFunc_SectionFamily_HeaderFile

@@ -19,6 +19,7 @@
 
 #include <BRepAdaptor_Surface.hxx>
 #include <BlendFunc_SectionShape.hxx>
+#include <BlendFunc_SectionFamily.hxx>
 #include <ChFi3d_Builder.hxx>
 #include <ChFi3d_FilletShape.hxx>
 #include <ChFiDS_Stripe.hxx>
@@ -73,6 +74,12 @@ public:
 
   //! Returns true the contour is flagged as edge constant.
   Standard_EXPORT bool IsConstant(const int IC);
+
+  //! Sets the curve of the sections of the fillet along the contour of index IC: the arc of its
+  //! radius by default, a conic or a curvature-continuous curve between the same contact points.
+  //! A section other than the arc is laid on the stripes between two faces; a stripe running onto
+  //! an edge is not built with it (Standard_ConstructionError), and its corners are filled.
+  Standard_EXPORT void SetSection(const BlendFunc_SectionFamily& Family, const int IC);
 
   //! Returns the vector if the contour is flagged as edge
   //! constant.

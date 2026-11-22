@@ -17,6 +17,7 @@
 #ifndef _ChFiDS_FilSpine_HeaderFile
 #define _ChFiDS_FilSpine_HeaderFile
 
+#include <BlendFunc_SectionFamily.hxx>
 #include <ChFiDS_Spine.hxx>
 #include <ChFiDS_ElSpine.hxx>
 #include <Law_Function.hxx>
@@ -97,6 +98,13 @@ public:
   //! built, so that each radius is laid at the parameter of the elspine of its point.
   Standard_EXPORT void UpdateLaws();
 
+  //! Sets the curve of the sections of the fillet along this spine: the arc of its radius by
+  //! default, a conic or a curvature-continuous curve between the same contact points.
+  Standard_EXPORT void SetSection(const BlendFunc_SectionFamily& Family);
+
+  //! The curve of the sections of the fillet along this spine.
+  Standard_EXPORT const BlendFunc_SectionFamily& Section() const;
+
   DEFINE_STANDARD_RTTIEXT(ChFiDS_FilSpine, ChFiDS_Spine)
 
 private:
@@ -106,6 +114,7 @@ private:
 
   NCollection_Sequence<gp_XY>                 parandrad;
   NCollection_List<occ::handle<Law_Function>> laws;
+  BlendFunc_SectionFamily                     section;
 };
 
 #endif // _ChFiDS_FilSpine_HeaderFile

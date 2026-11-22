@@ -255,6 +255,18 @@ bool ChFi3d_FilBuilder::IsConstant(const int IC)
 
 //=================================================================================================
 
+void ChFi3d_FilBuilder::SetSection(const BlendFunc_SectionFamily& Family, const int IC)
+{
+  if (IC <= NbElements())
+  {
+    occ::handle<ChFiDS_FilSpine> fsp = occ::down_cast<ChFiDS_FilSpine>(Value(IC));
+    if (!fsp.IsNull())
+      fsp->SetSection(Family);
+  }
+}
+
+//=================================================================================================
+
 double ChFi3d_FilBuilder::Radius(const int IC)
 {
   if (IC <= NbElements())
@@ -609,6 +621,7 @@ bool ChFi3d_FilBuilder::SimulSurf(occ::handle<ChFiDS_SurfData>&           Data,
     Func.Set(fsp->Radius(), Choix);
     FInv.Set(fsp->Radius(), Choix);
     Func.Set(myShape);
+    Func.Set(fsp->Section());
     done = SimulData(Data,
                      HGuide,
                      EmptyHGuide,
@@ -668,6 +681,7 @@ bool ChFi3d_FilBuilder::SimulSurf(occ::handle<ChFiDS_SurfData>&           Data,
     Func.Set(Choix);
     FInv.Set(Choix);
     Func.Set(myShape);
+    Func.Set(fsp->Section());
     done = SimulData(Data,
                      HGuide,
                      EmptyHGuide,
@@ -1521,6 +1535,7 @@ bool ChFi3d_FilBuilder::PerformFirstSection(const occ::handle<ChFiDS_Spine>&    
     BRepBlend_ConstRad Func(S1, S2, HGuide);
     Func.Set(fsp->Radius(), Choix);
     Func.Set(myShape);
+    Func.Set(fsp->Section());
     BRepBlend_Walking TheWalk(S1, S2, I1, I2, HGuide);
     return TheWalk.PerformFirstSection(Func, Par, SolDep, tolapp3d, TolGuide, Pos1, Pos2);
   }
@@ -1529,6 +1544,7 @@ bool ChFi3d_FilBuilder::PerformFirstSection(const occ::handle<ChFiDS_Spine>&    
     BRepBlend_EvolRad Func(S1, S2, HGuide, fsp->Law(HGuide));
     Func.Set(Choix);
     Func.Set(myShape);
+    Func.Set(fsp->Section());
     BRepBlend_Walking TheWalk(S1, S2, I1, I2, HGuide);
     return TheWalk.PerformFirstSection(Func, Par, SolDep, tolapp3d, TolGuide, Pos1, Pos2);
   }
@@ -1586,6 +1602,7 @@ bool ChFi3d_FilBuilder::PerformSurf(NCollection_Sequence<occ::handle<ChFiDS_Surf
     Func.Set(fsp->Radius(), Choix);
     FInv.Set(fsp->Radius(), Choix);
     Func.Set(myShape);
+    Func.Set(fsp->Section());
 
 #ifdef OCCT_DEBUG
     ChFi3d_InitChron(ch); // init perf ComputeData
@@ -1652,6 +1669,7 @@ bool ChFi3d_FilBuilder::PerformSurf(NCollection_Sequence<occ::handle<ChFiDS_Surf
     Func.Set(Choix);
     FInv.Set(Choix);
     Func.Set(myShape);
+    Func.Set(fsp->Section());
 
 #ifdef OCCT_DEBUG
     ChFi3d_InitChron(ch); // init perf ComputeData
@@ -1755,6 +1773,11 @@ void ChFi3d_FilBuilder::PerformSurf(NCollection_Sequence<occ::handle<ChFiDS_Surf
   double                      PFirst = First;
   bool                        maybesingular;
 
+  // a stripe running onto an edge is built with the arc of its radius only: its functions lay no
+  // other section
+  if (!fsp->Section().IsCircle())
+    throw Standard_ConstructionError(
+      "PerformSurf : a section other than the arc on a stripe running onto an edge");
   if (fsp->IsConstant())
   {
     BRepBlend_SurfRstConstRad func(HS2, HS1, PC1, HGuide);
@@ -1928,6 +1951,11 @@ void ChFi3d_FilBuilder::PerformSurf(NCollection_Sequence<occ::handle<ChFiDS_Surf
   double                      PFirst = First;
   bool                        maybesingular;
 
+  // a stripe running onto an edge is built with the arc of its radius only: its functions lay no
+  // other section
+  if (!fsp->Section().IsCircle())
+    throw Standard_ConstructionError(
+      "PerformSurf : a section other than the arc on a stripe running onto an edge");
   if (fsp->IsConstant())
   {
     BRepBlend_SurfRstConstRad func(HS1, HS2, PC2, HGuide);
@@ -2108,6 +2136,11 @@ void ChFi3d_FilBuilder::PerformSurf(NCollection_Sequence<occ::handle<ChFiDS_Surf
   double                      PFirst = First;
   bool                        maybesingular;
 
+  // a stripe running onto an edge is built with the arc of its radius only: its functions lay no
+  // other section
+  if (!fsp->Section().IsCircle())
+    throw Standard_ConstructionError(
+      "PerformSurf : a section other than the arc on a stripe running onto an edge");
   if (fsp->IsConstant())
   {
     BRepBlend_RstRstConstRad func(HS1, PC1, HS2, PC2, HGuide);

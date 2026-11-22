@@ -615,6 +615,12 @@ bool ChFi3d_KParticular(const occ::handle<ChFiDS_Spine>& Spine,
   {
     return !bRet;
   }
+  // the particular cases are the arc of the radius exactly (a cylinder, a torus, a cone): a conic
+  // or a curvature-continuous section is walked as on any faces
+  if (!fs.IsNull() && !fs->Section().IsCircle())
+  {
+    return !bRet;
+  }
   //
   bool                bIsPlane1, bIsPlane2;
   double              aPA;

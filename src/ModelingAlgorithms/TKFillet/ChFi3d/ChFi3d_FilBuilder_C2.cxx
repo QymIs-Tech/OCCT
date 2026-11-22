@@ -524,9 +524,14 @@ void ChFi3d_FilBuilder::PerformTwoCorner(const int Index)
     occ::handle<ChFiDS_SurfData> coin = new ChFiDS_SurfData();
     cornerset->Append(coin);
 
+    // a corner of a conic or curvature-continuous section is filled, not the torus of the arcs
+    occ::handle<ChFiDS_FilSpine> fs1 = occ::down_cast<ChFiDS_FilSpine>(st1->Spine());
+    occ::handle<ChFiDS_FilSpine> fs2 = occ::down_cast<ChFiDS_FilSpine>(st2->Spine());
+    const bool                   arcs =
+      (fs1.IsNull() || fs1->Section().IsCircle()) && (fs2.IsNull() || fs2->Section().IsCircle());
     if (SameSide)
     {
-      if (ToricRotule(BRFaCo, BRS1, BRS2, st1, st2))
+      if (arcs && ToricRotule(BRFaCo, BRS1, BRS2, st1, st2))
       {
         // Direct construction.
         // ---------------------

@@ -32,6 +32,7 @@
 #include <ChFiDS_ElSpine.hxx>
 #include <ChFiDS_Regul.hxx>
 #include <ChFiDS_Spine.hxx>
+#include <ChFiDS_FilSpine.hxx>
 #include <ChFiDS_Stripe.hxx>
 #include <ChFiKPart_ComputeData.hxx>
 #include <ElSLib.hxx>
@@ -683,6 +684,14 @@ void ChFi3d_FilBuilder::PerformThreeCorner(const int Jndex)
   if (ChFi3d_GetcontextFORCEFILLING())
     c1spheric = c1toric = 0;
 #endif
+  // a corner of a conic or curvature-continuous section is filled, not the torus or the ball of the
+  // arcs
+  for (ii = 0; ii <= 2; ii++)
+  {
+    occ::handle<ChFiDS_FilSpine> fs = occ::down_cast<ChFiDS_FilSpine>(CD[ii]->Spine());
+    if (!fs.IsNull() && !fs->Section().IsCircle())
+      c1spheric = c1toric = false;
+  }
 
 #ifdef OCCT_DEBUG
   ChFi3d_ResultChron(ch, t_t3cornerinit); // result perf initialisations

@@ -23,6 +23,7 @@
 #include <gp_Vec2d.hxx>
 #include <math_Matrix.hxx>
 #include <BlendFunc_Tensor.hxx>
+#include <BlendFunc_SectionFamily.hxx>
 #include <BlendFunc_SectionShape.hxx>
 #include <Convert_ParameterisationType.hxx>
 #include <Blend_Function.hxx>
@@ -116,6 +117,10 @@ public:
   //! Sets the type of section generation for the
   //! approximations.
   Standard_EXPORT void Set(const BlendFunc_SectionShape TypeSection);
+
+  //! Sets the curve of the section: the arc of the radius by default, a conic or a
+  //! curvature-continuous curve between the same contact points.
+  Standard_EXPORT void Set(const BlendFunc_SectionFamily& Family);
 
   //! Useful for a quick and approximate visualization of the surface area.
   Standard_EXPORT void Section(const double Param,
@@ -273,6 +278,7 @@ private:
   double                         minang;
   double                         distmin;
   BlendFunc_SectionShape         mySShape;
+  BlendFunc_SectionFamily        mySFamily;
   Convert_ParameterisationType   myTConv;
 };
 

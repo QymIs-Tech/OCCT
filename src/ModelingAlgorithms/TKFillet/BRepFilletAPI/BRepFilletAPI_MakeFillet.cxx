@@ -93,6 +93,13 @@ void BRepFilletAPI_MakeFillet::SetCornerSetback(const double theDistance)
 
 //=================================================================================================
 
+void BRepFilletAPI_MakeFillet::SetSection(const BlendFunc_SectionFamily& theFamily, const int IC)
+{
+  myBuilder.SetSection(theFamily, IC);
+}
+
+//=================================================================================================
+
 void BRepFilletAPI_MakeFillet::SetAskedRadii(const int IC)
 {
   for (int j = 1; j <= myBuilder.Value(IC)->NbEdges(); j++)

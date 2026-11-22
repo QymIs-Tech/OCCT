@@ -17,6 +17,7 @@
 #ifndef _BRepFilletAPI_MakeFillet_HeaderFile
 #define _BRepFilletAPI_MakeFillet_HeaderFile
 
+#include <BlendFunc_SectionFamily.hxx>
 #include <Standard.hxx>
 #include <Standard_DefineAlloc.hxx>
 #include <Standard_Handle.hxx>
@@ -373,6 +374,12 @@ public:
   //! stops that far from the vertex and a patch fills the corner. Zero (by default) leaves the corner as the fillets
   //! meet there (a ball where the radii are equal).
   Standard_EXPORT void SetCornerSetback(const double theDistance);
+
+  //! Sets the curve of the sections of the fillet along the contour of index IC: the arc of its
+  //! radius by default; a conic of shoulder Rho (`BlendFunc_ConicSection`) or a curve of curvature
+  //! zero at both its contact points (`BlendFunc_CurvatureContinuousSection`) between the same
+  //! contact points, tangent to the faces there. Laid on the stripes between two faces.
+  Standard_EXPORT void SetSection(const BlendFunc_SectionFamily& theFamily, const int IC);
 
   //! returns the words of the failure at the IV'th faulty vertex (the message of the exception that stopped the
   //! corner there); empty when the computation said nothing
