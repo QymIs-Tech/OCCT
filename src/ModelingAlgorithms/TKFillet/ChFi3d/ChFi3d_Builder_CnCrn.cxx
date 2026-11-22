@@ -2209,8 +2209,17 @@ void ChFi3d_Builder::PerformMoreThreeCorner(const int Jndex, const int nconges)
       }
       Indices(nedge, ic, icplus, icmoins);
       const occ::handle<ChFiDS_Spine> sp = CD.Value(ic)->Spine();
-      const double w = (sens.Value(ic) == 1) ? sp->FirstParameter(1) + myCornerSetback
-                                             : sp->LastParameter(sp->NbEdges()) - myCornerSetback;
+      // the cut lies on the piece of the fillet beside the vertex: a setback past the edge at that end is refused,
+      // not laid on a piece it does not cut
+      const bool first = sens.Value(ic) == 1;
+      const double reach = first ? sp->LastParameter(1) - sp->FirstParameter(1)
+                                 : sp->LastParameter(sp->NbEdges()) - sp->FirstParameter(sp->NbEdges());
+      if (myCornerSetback >= reach)
+      {
+        throw Standard_ConstructionError("a corner set back past the edge beside it");
+      }
+      const double w = first ? sp->FirstParameter(1) + myCornerSetback
+                             : sp->LastParameter(sp->NbEdges()) - myCornerSetback;
       const int idx = ChFi3d_IndexOfSurfData(V1, CD.Value(ic), sense);
       i.SetValue(ic, icplus, idx);
       i.SetValue(ic, icmoins, idx);
