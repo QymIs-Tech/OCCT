@@ -30,6 +30,7 @@
 #include <ChFiDS_ElSpine.hxx>
 #include <ChFiDS_ErrorStatus.hxx>
 #include <ChFiDS_FilSpine.hxx>
+#include <BRep_Tool.hxx>
 #include <ChFiDS_FaceInterference.hxx>
 #include <ChFiDS_SurfData.hxx>
 #include <NCollection_Sequence.hxx>
@@ -3957,6 +3958,109 @@ void ChFi3d_Builder::PerformSetOfKGen(occ::handle<ChFiDS_Stripe>& Stripe, const 
   }
 }
 
+//=======================================================================
+// function : ChFi3d_EndStoppedAtPoint
+// purpose  : A STOPPED END RUN OUT TO A POINT. Where the spine stops though its tangent chain goes on, the faces go
+//            on past the vertex: the walking runs along the elspine carried 1 % past the spine and reads the law of
+//            the radius there past its last abscissa. A law brought to zero at the vertex makes the section a point
+//            on the vertex, but the stripe ends past it (on the tee of R5 rounded R2 to zero, spine 0..9.5505, stripe
+//            to 9.646, 2.3e-3 wide at its end), so the corner takes it for a full end and fails. The stripe is cut at
+//            the vertex where its section is a point there: what lies past is dropped, both common points become the
+//            vertex, and the end is singular.
+//=======================================================================
+
+static void ChFi3d_EndStoppedAtPoint(occ::handle<ChFiDS_Stripe>& Stripe,
+                                     TopOpeBRepDS_DataStructure& DStr,
+                                     const double                tolesp,
+                                     const double                tol3d)
+{
+  const occ::handle<ChFiDS_Spine>& sp = Stripe->Spine();
+  if (sp.IsNull() || sp->IsPeriodic() || Stripe->SetOfSurfData().IsNull())
+  {
+    return;
+  }
+  NCollection_Sequence<occ::handle<ChFiDS_SurfData>>& aSeq = Stripe->ChangeSetOfSurfData()->ChangeSequence();
+  for (int aSide = 0; aSide < 2; aSide++)
+  {
+    const bool isFirst = aSide == 0;
+    if (!sp->IsStoppedExtremity(isFirst) || aSeq.IsEmpty())
+    {
+      continue;
+    }
+    const double aEnd = isFirst ? sp->FirstParameter(1) : sp->LastParameter(sp->NbEdges());
+    // the piece that holds the vertex: the last reaching it, from the end it stops at
+    int aK = 0;
+    for (int k = 1; k <= aSeq.Length(); k++)
+    {
+      const int j = isFirst ? aSeq.Length() + 1 - k : k;
+      if (isFirst ? aSeq.Value(j)->FirstSpineParam() <= aEnd + tolesp
+                  : aSeq.Value(j)->LastSpineParam() >= aEnd - tolesp)
+      {
+        aK = j;
+        break;
+      }
+    }
+    if (aK == 0)
+    {
+      continue;
+    }
+    const occ::handle<ChFiDS_SurfData>& aSD   = aSeq.Value(aK);
+    const occ::handle<Geom_Surface>&    aSurf = DStr.Surface(aSD->Surf()).Surface();
+    double                              u0, u1, v0, v1;
+    aSurf->Bounds(u0, u1, v0, v1);
+    if (aEnd < v0 - tolesp || aEnd > v1 + tolesp)
+    {
+      continue;
+    }
+    const double aT = std::min(std::max(aEnd, v0), v1);
+    if (aSurf->Value(u0, aT).Distance(aSurf->Value(u1, aT)) > tol3d)
+    {
+      continue;
+    }
+    // the section is a point at the vertex: the stripe ends there
+    if (isFirst)
+    {
+      for (int k = 1; k < aK; k++)
+      {
+        aSeq.Remove(1);
+      }
+    }
+    else
+    {
+      while (aSeq.Length() > aK)
+      {
+        aSeq.Remove(aSeq.Length());
+      }
+    }
+    const occ::handle<ChFiDS_SurfData>& aEndSD = isFirst ? aSeq.First() : aSeq.Last();
+    if (isFirst)
+    {
+      aEndSD->FirstSpineParam(aT);
+      aEndSD->ChangeInterferenceOnS1().SetFirstParameter(aT);
+      aEndSD->ChangeInterferenceOnS2().SetFirstParameter(aT);
+    }
+    else
+    {
+      aEndSD->LastSpineParam(aT);
+      aEndSD->ChangeInterferenceOnS1().SetLastParameter(aT);
+      aEndSD->ChangeInterferenceOnS2().SetLastParameter(aT);
+    }
+    const TopoDS_Vertex aVtx = isFirst ? sp->FirstVertex() : sp->LastVertex();
+    const gp_Pnt        aPV  = BRep_Tool::Pnt(aVtx);
+    const double        aGap =
+      std::max(aPV.Distance(aSurf->Value(u0, aT)), aPV.Distance(aSurf->Value(u1, aT)));
+    for (int aOnS = 1; aOnS <= 2; aOnS++)
+    {
+      ChFiDS_CommonPoint& aCV = aEndSD->ChangeVertex(isFirst, aOnS);
+      aCV.Reset();
+      aCV.SetVertex(aVtx);
+      aCV.SetPoint(aPV);
+      aCV.SetParameter(aT);
+      aCV.SetTolerance(std::max(aGap, BRep_Tool::Tolerance(aVtx)));
+    }
+  }
+}
+
 //=================================================================================================
 
 void ChFi3d_Builder::PerformSetOfSurf(occ::handle<ChFiDS_Stripe>& Stripe, const bool Simul)
@@ -3975,6 +4079,7 @@ void ChFi3d_Builder::PerformSetOfSurf(occ::handle<ChFiDS_Stripe>& Stripe, const 
 
   if (!Simul)
   {
+    ChFi3d_EndStoppedAtPoint(Stripe, DStr, tolesp, tolapp3d);
     ChFi3d_MakeExtremities(Stripe, DStr, myEFMap, tolapp3d, tol2d);
   }
 }

@@ -3432,6 +3432,11 @@ void ChFi3d_Builder::PerformMoreThreeCorner(const int Jndex, const int nconges)
           {
             indice = indpoint(icplus, 0);
           }
+          // two edges at a stopped end leave a projection with no point (indpoint unset): refused, not stored as 0
+          if (indice == 0)
+          {
+            throw Standard_ConstructionError("a corner with no point on the edge between two faces");
+          }
           Indice.SetValue(n3d, indice);
           int Iarc1 = DStr.AddShape(TopoDS::Edge(Ecom.Value(nb)));
           Interfp1  = ChFi3d_FilPointInDS(orvt, Iarc1, indice, parcom.Value(nb));
