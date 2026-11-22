@@ -821,6 +821,8 @@ void BRepBlend_SurfRstConstRad::Section(const Blend_Point&            P,
     nplan.Reverse();
   }
 
+  BlendFunc_SectionContacts contacts0;
+  contacts0.First = {surf.get(), u1, v1, 0.0, 0.0, 0.0, 0.0};
   BlendFunc::SectionOf(mySFamily,
                        myTConv,
                        ns,
@@ -831,7 +833,8 @@ void BRepBlend_SurfRstConstRad::Section(const Blend_Point&            P,
                        std::abs(ray),
                        Center,
                        Poles,
-                       Weights);
+                       Weights,
+                       &contacts0);
 }
 
 //=================================================================================================
@@ -1024,6 +1027,8 @@ bool BRepBlend_SurfRstConstRad::Section(const Blend_Point&            P,
   }
   if (!istgt)
   {
+    BlendFunc_SectionContacts contacts;
+    contacts.First = {surf.get(), sol(1), sol(2), secmember(1), secmember(2), 0.0, 0.0};
     return BlendFunc::SectionOf(mySFamily,
                                 myTConv,
                                 ns,
@@ -1043,10 +1048,13 @@ bool BRepBlend_SurfRstConstRad::Section(const Blend_Point&            P,
                                 Poles,
                                 DPoles,
                                 Weights,
-                                DWeights);
+                                DWeights,
+                                &contacts);
   }
   else
   {
+    BlendFunc_SectionContacts contacts0;
+    contacts0.First = {surf.get(), sol(1), sol(2), 0.0, 0.0, 0.0, 0.0};
     BlendFunc::SectionOf(mySFamily,
                          myTConv,
                          ns,
@@ -1057,7 +1065,8 @@ bool BRepBlend_SurfRstConstRad::Section(const Blend_Point&            P,
                          std::abs(ray),
                          Center,
                          Poles,
-                         Weights);
+                         Weights,
+                         &contacts0);
     return false;
   }
 }
