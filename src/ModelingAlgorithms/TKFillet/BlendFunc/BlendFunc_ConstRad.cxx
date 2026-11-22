@@ -1898,8 +1898,8 @@ bool BlendFunc_ConstRad::Section(const Blend_Point&            P,
     {
       DPoles(low)    = tg1;
       DPoles(upp)    = tg2;
-      DPoles(low)    = dtg1;
-      DPoles(upp)    = dtg2;
+      D2Poles(low)   = dtg1;
+      D2Poles(upp)   = dtg2;
       DWeights(low)  = 0.0;
       DWeights(upp)  = 0.0;
       D2Weights(low) = 0.0;
