@@ -18,6 +18,9 @@
 #include <ChFiDS_ElSpine.hxx>
 #include <NCollection_List.hxx>
 #include <ElCLib.hxx>
+#include <algorithm>
+#include <GeomAbs_CurveType.hxx>
+#include <gp_Vec.hxx>
 #include <gp_XY.hxx>
 #include <Law_Composite.hxx>
 #include <Law_Constant.hxx>
@@ -380,7 +383,80 @@ void ChFiDS_FilSpine::AppendLaw(const occ::handle<ChFiDS_ElSpine>& Els)
   laws.Append(l);
 }
 
+//=================================================================================================
+
+void ChFiDS_FilSpine::UpdateLaws()
+{
+  NCollection_List<occ::handle<ChFiDS_ElSpine>>::Iterator It(elspines);
+  NCollection_List<occ::handle<Law_Function>>::Iterator   Itl(laws);
+  for (; It.More() && Itl.More(); It.Next(), Itl.Next())
+  {
+    Itl.ChangeValue() = ComputeLaw(It.Value());
+  }
+}
+
+//=================================================================================================
+
+// A radius is laid at an abscissa W of the spine, but the walker reads the law at the parameter
+// of the ElSpine. ChFi3d_PerformElSpine joins the edges into one BSpline and spreads its knots
+// linearly over the abscissa range, so that parameter is not the arc length: on an obround of
+// R10 arcs and 30 mm straights cut at 30 deg the point ElSpine(W) stands up to 1.40 mm along the
+// edge from Spine(W), a law of 33 nodes an edge (1.06 mm apart) lands on the neighbour node and
+// a rounding by a chord corrected pass after pass drifts to -9.6 .. +7.8 % in 5 passes. W is
+// turned into the parameter of the ElSpine's point nearest Spine(W) by Newton steps on
+// (C(u) - P).C'(u) started at u = W, which keeps the order of the nodes and the period; the same
+// chord then holds -0.23 .. +0.20 % from the third pass. Before the ElSpine has its curve, or for
+// W outside a bounded ElSpine, W is kept.
+static double ElSpineParameter(ChFiDS_Spine& theSpine, const ChFiDS_ElSpine& theEls, const double theW)
+{
+  // The foot is at most a few mm from the start; 20 steps bound a stall.
+  constexpr int aMaxSteps = 20;
+  if (theEls.GetType() == GeomAbs_OtherCurve)
+  {
+    return theW;
+  }
+  const double aFirst     = theEls.FirstParameter();
+  const double aLast      = theEls.LastParameter();
+  const bool   isPeriodic = theEls.IsPeriodic();
+  if (!isPeriodic && (theW < aFirst - Precision::PConfusion() || theW > aLast + Precision::PConfusion()))
+  {
+    return theW;
+  }
+  const gp_Pnt aTarget = theSpine.Value(theW);
+  double       aU      = isPeriodic ? theW : std::clamp(theW, aFirst, aLast);
+  for (int aStep = 0; aStep < aMaxSteps; ++aStep)
+  {
+    gp_Pnt aP;
+    gp_Vec aD1, aD2;
+    theEls.D2(aU, aP, aD1, aD2);
+    const gp_Vec aGap(aTarget, aP);
+    const double aSlope = aD1.SquareMagnitude() + aGap.Dot(aD2);
+    if (aSlope <= gp::Resolution())
+    {
+      break;
+    }
+    const double aPrev = aU;
+    aU -= aGap.Dot(aD1) / aSlope;
+    if (!isPeriodic)
+    {
+      aU = std::clamp(aU, aFirst, aLast);
+    }
+    if (std::abs(aU - aPrev) < Precision::PConfusion())
+    {
+      break;
+    }
+  }
+  // A step that lands farther than the start is no foot of the point: the abscissa stays.
+  if (theEls.Value(aU).SquareDistance(aTarget) > theEls.Value(theW).SquareDistance(aTarget))
+  {
+    return theW;
+  }
+  return aU;
+}
+
 static void mklaw(NCollection_List<occ::handle<Law_Function>>& res,
+                  ChFiDS_Spine&                                spine,
+                  const ChFiDS_ElSpine&                        els,
                   const NCollection_Sequence<gp_XY>&           pr,
                   const double                                 curdeb,
                   const double                                 curfin,
@@ -405,6 +481,7 @@ static void mklaw(NCollection_List<occ::handle<Law_Function>>& res,
       {
         wcur = ElCLib::InPeriod(wcur, deb, fin);
       }
+      wcur = ElSpineParameter(spine, els, wcur);
       if (curdeb - tol3d <= wcur && wcur <= curfin + tol3d)
       {
         if (wcur - curdeb < tol3d)
@@ -583,8 +660,10 @@ occ::handle<Law_Composite> ChFiDS_FilSpine::ComputeLaw(const occ::handle<ChFiDS_
     {
       if (IsConstant(k))
       { // yes  !
-        spinedeb = deb = curdeb = FirstParameter(k);
-        spinefin = fin = deb + Period();
+        spinedeb = FirstParameter(k);
+        spinefin = spinedeb + Period();
+        deb = curdeb = ElSpineParameter(*this, *Els, spinedeb);
+        fin          = deb + Period();
         for (int l = 1; l <= len; l++)
         {
           ind(l) = ((k + l - 2) % len) + 1;
@@ -593,11 +672,11 @@ occ::handle<Law_Composite> ChFiDS_FilSpine::ComputeLaw(const occ::handle<ChFiDS_
         icur++;
         if (len == 1)
         {
-          curfin = LastParameter(k); // because InPeriod will make 0.!!!
+          curfin = ElSpineParameter(*this, *Els, LastParameter(k)); // because InPeriod will make 0.!!!
         }
         else
         {
-          curfin = ElCLib::InPeriod(LastParameter(k), spinedeb, spinefin);
+          curfin = ElSpineParameter(*this, *Els, ElCLib::InPeriod(LastParameter(k), spinedeb, spinefin));
         }
         occ::handle<Law_Constant> curloi = new Law_Constant();
         curloi->Set(Rdeb, curdeb, curfin);
@@ -615,9 +694,9 @@ occ::handle<Law_Composite> ChFiDS_FilSpine::ComputeLaw(const occ::handle<ChFiDS_
       int nbp = parandrad.Length();
       if (nbp > 1)
       {
-        deb = parandrad.First().X();
+        deb = ElSpineParameter(*this, *Els, parandrad.First().X());
         fin = deb + Period();
-        if (parandrad.Last().X() - fin < -tol3d)
+        if (ElSpineParameter(*this, *Els, parandrad.Last().X()) - fin < -tol3d)
         {
           nbp++;
         }
@@ -629,7 +708,7 @@ occ::handle<Law_Composite> ChFiDS_FilSpine::ComputeLaw(const occ::handle<ChFiDS_
       NCollection_Array1<gp_Pnt2d> pr(1, nbp);
       for (int l = 1; l < nbp; l++)
       {
-        pr(l).SetXY(parandrad(l));
+        pr(l).SetCoord(ElSpineParameter(*this, *Els, parandrad(l).X()), parandrad(l).Y());
       }
       pr(nbp).SetCoord(fin, pr(1).Y());
       occ::handle<Law_Interpol> curloi = new Law_Interpol();
@@ -646,7 +725,7 @@ occ::handle<Law_Composite> ChFiDS_FilSpine::ComputeLaw(const occ::handle<ChFiDS_
       Rdeb   = Radius(ind(1));
       curfin = LastParameter(ind(1));
       curfin = ElCLib::InPeriod(curfin, spinedeb + tol3d, spinefin + tol3d);
-      curfin = std::min(fin, curfin);
+      curfin = std::min(fin, ElSpineParameter(*this, *Els, curfin));
       occ::handle<Law_Constant> curloi = new Law_Constant();
       curloi->Set(Rdeb, curdeb, curfin);
       list.Append(curloi);
@@ -700,7 +779,7 @@ occ::handle<Law_Composite> ChFiDS_FilSpine::ComputeLaw(const occ::handle<ChFiDS_
     if (IsConstant(ind(1)))
     {
       Rdeb                             = Radius(ind(1));
-      curfin                           = std::min(fin, LastParameter(ind(1)));
+      curfin = std::min(fin, ElSpineParameter(*this, *Els, LastParameter(ind(1))));
       occ::handle<Law_Constant> curloi = new Law_Constant();
       curloi->Set(Rdeb, curdeb, curfin);
       list.Append(curloi);
@@ -769,7 +848,7 @@ occ::handle<Law_Composite> ChFiDS_FilSpine::ComputeLaw(const occ::handle<ChFiDS_
       if (lawencours)
       {
         NCollection_List<occ::handle<Law_Function>> temp;
-        mklaw(temp, parandrad, curdeb, curfin, Rdeb, Rcur, IsPeriodic(), spinedeb, spinefin, tol3d);
+        mklaw(temp, *this, *Els, parandrad, curdeb, curfin, Rdeb, Rcur, IsPeriodic(), spinedeb, spinefin, tol3d);
         list.Append(temp);
         lawencours = false;
         curdeb     = curfin;
@@ -790,13 +869,17 @@ occ::handle<Law_Composite> ChFiDS_FilSpine::ComputeLaw(const occ::handle<ChFiDS_
           }
           else
           {
-            curfin = std::min(fin, curfin);
+            curfin = std::min(fin, ElSpineParameter(*this, *Els, curfin));
           }
         }
         else
         {
-          curfin = std::min(fin, curfin);
+          curfin = std::min(fin, ElSpineParameter(*this, *Els, curfin));
         }
+      }
+      else
+      {
+        curfin = ElSpineParameter(*this, *Els, curfin);
       }
       if ((curfin - curdeb) > tol3d)
       {
@@ -814,7 +897,7 @@ occ::handle<Law_Composite> ChFiDS_FilSpine::ComputeLaw(const occ::handle<ChFiDS_
       {
         curfin = ElCLib::InPeriod(curfin, spinedeb + tol3d, spinefin + tol3d);
       }
-      curfin     = std::min(fin, curfin);
+      curfin     = std::min(fin, ElSpineParameter(*this, *Els, curfin));
       lawencours = true;
       if (ind(icur) == ind(nbed))
       {
@@ -832,7 +915,7 @@ occ::handle<Law_Composite> ChFiDS_FilSpine::ComputeLaw(const occ::handle<ChFiDS_
           }
           else
           {
-            curfin = std::min(fin, curfin);
+            curfin = std::min(fin, ElSpineParameter(*this, *Els, curfin));
           }
         }
         // or if it is the end of spine with extension.
@@ -841,7 +924,7 @@ occ::handle<Law_Composite> ChFiDS_FilSpine::ComputeLaw(const occ::handle<ChFiDS_
           curfin = fin;
         }
         NCollection_List<occ::handle<Law_Function>> temp;
-        mklaw(temp, parandrad, curdeb, curfin, Rdeb, Rfin, IsPeriodic(), spinedeb, spinefin, tol3d);
+        mklaw(temp, *this, *Els, parandrad, curdeb, curfin, Rdeb, Rfin, IsPeriodic(), spinedeb, spinefin, tol3d);
         list.Append(temp);
       }
     }

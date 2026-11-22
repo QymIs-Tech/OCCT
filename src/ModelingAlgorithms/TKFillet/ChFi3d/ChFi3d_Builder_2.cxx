@@ -29,6 +29,7 @@
 #include <ChFiDS_CommonPoint.hxx>
 #include <ChFiDS_ElSpine.hxx>
 #include <ChFiDS_ErrorStatus.hxx>
+#include <ChFiDS_FilSpine.hxx>
 #include <ChFiDS_FaceInterference.hxx>
 #include <ChFiDS_SurfData.hxx>
 #include <NCollection_Sequence.hxx>
@@ -3339,6 +3340,13 @@ void ChFi3d_Builder::PerformSetOfKPart(occ::handle<ChFiDS_Stripe>& Stripe, const
   for (; ILES.More(); ILES.Next())
   {
     ChFi3d_PerformElSpine(ILES.ChangeValue(), Spine, myConti, tolesp);
+  }
+  // The laws were laid when each elspine was appended, before it had its curve; laid again now,
+  // the abscissa of every radius becomes the parameter of the elspine at the same point.
+  occ::handle<ChFiDS_FilSpine> aFilSpine = occ::down_cast<ChFiDS_FilSpine>(Spine);
+  if (!aFilSpine.IsNull())
+  {
+    aFilSpine->UpdateLaws();
   }
   if (Spine->Mode() == ChFiDS_ConstThroatWithPenetrationChamfer)
   {

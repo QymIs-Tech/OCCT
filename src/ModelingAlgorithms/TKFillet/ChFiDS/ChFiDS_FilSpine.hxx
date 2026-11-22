@@ -93,6 +93,10 @@ public:
   //! returns the maximum radius if the fillet is non-constant
   Standard_EXPORT double MaxRadFromSeqAndLaws() const;
 
+  //! Computes the law of every elspine again. Called once the curves of the elspines are
+  //! built, so that each radius is laid at the parameter of the elspine of its point.
+  Standard_EXPORT void UpdateLaws();
+
   DEFINE_STANDARD_RTTIEXT(ChFiDS_FilSpine, ChFiDS_Spine)
 
 private:
