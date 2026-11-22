@@ -40,6 +40,48 @@ void BRepFilletAPI_MakeChamfer::SetTangentPropagation(const bool theToPropagate)
 
 //=================================================================================================
 
+int BRepFilletAPI_MakeChamfer::NbFaultyContours() const
+{
+  return myBuilder.NbFaultyContours();
+}
+
+//=================================================================================================
+
+int BRepFilletAPI_MakeChamfer::FaultyContour(const int I) const
+{
+  return myBuilder.FaultyContour(I);
+}
+
+//=================================================================================================
+
+int BRepFilletAPI_MakeChamfer::NbFaultyVertices() const
+{
+  return myBuilder.NbFaultyVertices();
+}
+
+//=================================================================================================
+
+ChFiDS_ErrorStatus BRepFilletAPI_MakeChamfer::StripeStatus(const int IC) const
+{
+  return myBuilder.StripeStatus(IC);
+}
+
+//=================================================================================================
+
+TCollection_AsciiString BRepFilletAPI_MakeChamfer::FaultyVertexMessage(const int IV) const
+{
+  return myBuilder.FaultyVertexMessage(IV);
+}
+
+//=================================================================================================
+
+TCollection_AsciiString BRepFilletAPI_MakeChamfer::StripeMessage(const int IC) const
+{
+  return myBuilder.StripeMessage(IC);
+}
+
+//=================================================================================================
+
 void BRepFilletAPI_MakeChamfer::Add(const TopoDS_Edge& E)
 {
   myBuilder.Add(E);
