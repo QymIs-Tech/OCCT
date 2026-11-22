@@ -240,6 +240,12 @@ static bool ToricCorner(const TopoDS_Face& F, const double rd, const double rf, 
 
 void ChFi3d_FilBuilder::PerformThreeCorner(const int Jndex)
 {
+  // a corner standing back from its vertex is a patch between the fillets cut short, as a corner of more fillets is
+  if (CornerSetback() > 0.0)
+  {
+    PerformMoreThreeCorner(Jndex, 3);
+    return;
+  }
 
 #ifdef OCCT_DEBUG
   OSD_Chronometer ch;

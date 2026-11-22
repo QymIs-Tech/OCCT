@@ -2195,6 +2195,32 @@ void ChFi3d_Builder::PerformMoreThreeCorner(const int Jndex, const int nconges)
     }
   }
 
+  // A CORNER STANDING BACK FROM ITS VERTEX: each fillet is cut `myCornerSetback` from the vertex along its spine (from
+  // the end of its first or last edge, not of the spine carried past it), and the corner is the patch between the
+  // cuts, the fillets met nowhere. Measured on a block's corner R3, a setback 5: the patch is a hexagon whose corners
+  // stand 5 from the vertex on each fillet.
+  if (myCornerSetback > 0.0)
+  {
+    for (ic = 0; ic < nedge; ic++)
+    {
+      if (sharp.Value(ic))
+      {
+        continue;
+      }
+      Indices(nedge, ic, icplus, icmoins);
+      const occ::handle<ChFiDS_Spine> sp = CD.Value(ic)->Spine();
+      const double w = (sens.Value(ic) == 1) ? sp->FirstParameter(1) + myCornerSetback
+                                             : sp->LastParameter(sp->NbEdges()) - myCornerSetback;
+      const int idx = ChFi3d_IndexOfSurfData(V1, CD.Value(ic), sense);
+      i.SetValue(ic, icplus, idx);
+      i.SetValue(ic, icmoins, idx);
+      p.SetValue(ic, icplus, w);
+      p.SetValue(ic, icmoins, w);
+      oksea.SetValue(ic, false);
+    }
+    inters = false;
+  }
+
   // it is attempted to limit the edge by a commonpoint
   //
 
@@ -2712,7 +2738,9 @@ void ChFi3d_Builder::PerformMoreThreeCorner(const int Jndex, const int nconges)
   // next one practically this process does not converge, using "bad" initial surface leads to much
   // more "bad" solution. constr is order of constraint: 0 - G0, 1 - G1 ... Using constraint order >
   // 0 very often causes unpredictable undulations of solution
-  int                         degree = 3, nbcurvpnt = 10, nbiter = 1;
+  // a patch between fillets standing back meets them in G1 to 0.14 deg with 30 points a curve and 30 pieces, to
+  // 0.88 deg with 10 and 9 (a block's corner R3, a setback 10); the corners met as before keep their numbers
+  int                         degree = 3, nbcurvpnt = myCornerSetback > 0.0 ? 30 : 10, nbiter = 1;
   int                         constr = 1; // G1
   GeomPlate_BuildPlateSurface PSurf(degree, nbcurvpnt, nbiter, tol2d, tolapp3d, angular);
   // calculation of curves on surface for each stripe
@@ -3504,7 +3532,7 @@ void ChFi3d_Builder::PerformMoreThreeCorner(const int Jndex, const int nconges)
 #endif
   if (PSurf.IsDone())
   {
-    int                            nbcarreau = 9;
+    int                            nbcarreau = myCornerSetback > 0.0 ? 30 : 9;
     int                            degmax    = 8;
     double                         seuil;
     occ::handle<GeomPlate_Surface> gpPlate = PSurf.Surface();

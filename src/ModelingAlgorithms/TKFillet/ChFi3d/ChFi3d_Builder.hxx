@@ -173,6 +173,14 @@ public:
   //! contour stops where its neighbour is tangent and not asked. Set before the first edge is added.
   Standard_EXPORT void SetTangentPropagation(const bool theToPropagate);
 
+  //! Sets the distance a corner of three or more fillets stands back from its vertex along each of them, measured
+  //! along the spine: each fillet stops that far from the vertex and a patch fills the corner between their ends.
+  //! Zero (by default) leaves the corner as the fillets meet there.
+  Standard_EXPORT void SetCornerSetback(const double theDistance);
+
+  //! Returns the distance a corner stands back from its vertex; zero where it does not.
+  Standard_EXPORT double CornerSetback() const;
+
   //! Whether an edge asked takes along the edges tangent to it.
   Standard_EXPORT bool TangentPropagation() const;
 
@@ -780,6 +788,7 @@ protected:
   NCollection_List<TopoDS_Shape>                                                    badvertices;
   NCollection_List<TCollection_AsciiString>                                         badvertexmessages;
   bool                                                                              myTangentPropagation = true;
+  double                                                                            myCornerSetback = 0.0;
   NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>                            myAskedEdges;
   NCollection_DataMap<TopoDS_Shape, NCollection_List<int>, TopTools_ShapeMapHasher> myEVIMap;
   NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher>          myEdgeFirstFace;

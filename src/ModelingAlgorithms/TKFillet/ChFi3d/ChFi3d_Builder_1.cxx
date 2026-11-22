@@ -537,6 +537,20 @@ void ChFi3d_Builder::SetTangentPropagation(const bool theToPropagate)
 
 //=================================================================================================
 
+void ChFi3d_Builder::SetCornerSetback(const double theDistance)
+{
+  myCornerSetback = theDistance > 0.0 ? theDistance : 0.0;
+}
+
+//=================================================================================================
+
+double ChFi3d_Builder::CornerSetback() const
+{
+  return myCornerSetback;
+}
+
+//=================================================================================================
+
 bool ChFi3d_Builder::TangentPropagation() const
 {
   return myTangentPropagation;

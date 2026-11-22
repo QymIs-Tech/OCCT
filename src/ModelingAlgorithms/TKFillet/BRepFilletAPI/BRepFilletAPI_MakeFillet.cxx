@@ -86,6 +86,13 @@ void BRepFilletAPI_MakeFillet::SetTangentPropagation(const bool theToPropagate)
 
 //=================================================================================================
 
+void BRepFilletAPI_MakeFillet::SetCornerSetback(const double theDistance)
+{
+  myBuilder.SetCornerSetback(theDistance);
+}
+
+//=================================================================================================
+
 void BRepFilletAPI_MakeFillet::SetAskedRadii(const int IC)
 {
   for (int j = 1; j <= myBuilder.Value(IC)->NbEdges(); j++)

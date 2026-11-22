@@ -369,6 +369,11 @@ public:
   //! where its neighbour is tangent and not added. Set before the first edge is added.
   Standard_EXPORT void SetTangentPropagation(const bool theToPropagate);
 
+  //! Sets the distance a corner of three or more fillets stands back from its vertex along each of them: each fillet
+  //! stops that far from the vertex and a patch fills the corner. Zero (by default) leaves the corner as the fillets
+  //! meet there (a ball where the radii are equal).
+  Standard_EXPORT void SetCornerSetback(const double theDistance);
+
   //! returns the words of the failure at the IV'th faulty vertex (the message of the exception that stopped the
   //! corner there); empty when the computation said nothing
   Standard_EXPORT TCollection_AsciiString FaultyVertexMessage(const int IV) const;
