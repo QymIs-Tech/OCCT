@@ -594,7 +594,9 @@ TopoDS_Edge ChFi3d_Builder::AskEdge(const TopoDS_Edge& E)
         {
           aTaken.Append(aSp->Edges(j));
         }
+        // Remove moves the iterator to the next stripe: stepping it again would pass the end of the list
         myListStripe.Remove(itel);
+        break;
       }
     }
   }
