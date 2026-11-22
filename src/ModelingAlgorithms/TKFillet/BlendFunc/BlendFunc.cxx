@@ -28,6 +28,7 @@
 #include <Geom_Circle.hxx>
 #include <Geom_TrimmedCurve.hxx>
 #include <GeomConvert.hxx>
+#include <GeomFill.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Circ.hxx>
 #include <gp_Dir.hxx>
@@ -292,6 +293,221 @@ void BlendFunc::FamilySection(const BlendFunc_SectionFamily& Family,
     D2Weights->Init(0.0);
     (*D2Weights)(l + 2) = QuarticSlope(a) * Arc.D2Weight;
   }
+}
+
+//=================================================================================================
+
+void BlendFunc::SectionOf(const BlendFunc_SectionFamily&     Family,
+                          const Convert_ParameterisationType TConv,
+                          const gp_Vec&                      ns1,
+                          const gp_Vec&                      ns2,
+                          const gp_Vec&                      nplan,
+                          const gp_Pnt&                      pt1,
+                          const gp_Pnt&                      pt2,
+                          const double                       Rayon,
+                          const gp_Pnt&                      Center,
+                          NCollection_Array1<gp_Pnt>&        Poles,
+                          NCollection_Array1<double>&        Weights)
+{
+  if (Family.IsCircle())
+  {
+    GeomFill::GetCircle(TConv, ns1, ns2, nplan, pt1, pt2, Rayon, Center, Poles, Weights);
+    return;
+  }
+  NCollection_Array1<gp_Pnt> q(1, 3);
+  NCollection_Array1<double> qw(1, 3);
+  GeomFill::GetCircle(Convert_TgtThetaOver2_1, ns1, ns2, nplan, pt1, pt2, Rayon, Center, q, qw);
+  FamilySection(Family,
+                CircleSpanOf(q, qw, nullptr, nullptr, nullptr, nullptr),
+                Poles,
+                Weights,
+                nullptr,
+                nullptr,
+                nullptr,
+                nullptr);
+}
+
+//=================================================================================================
+
+bool BlendFunc::SectionOf(const BlendFunc_SectionFamily&     Family,
+                          const Convert_ParameterisationType TConv,
+                          const gp_Vec&                      ns1,
+                          const gp_Vec&                      ns2,
+                          const gp_Vec&                      dn1w,
+                          const gp_Vec&                      dn2w,
+                          const gp_Vec&                      nplan,
+                          const gp_Vec&                      dnplan,
+                          const gp_Pnt&                      pts1,
+                          const gp_Pnt&                      pts2,
+                          const gp_Vec&                      tang1,
+                          const gp_Vec&                      tang2,
+                          const double                       Rayon,
+                          const double                       DRayon,
+                          const gp_Pnt&                      Center,
+                          const gp_Vec&                      DCenter,
+                          NCollection_Array1<gp_Pnt>&        Poles,
+                          NCollection_Array1<gp_Vec>&        DPoles,
+                          NCollection_Array1<double>&        Weights,
+                          NCollection_Array1<double>&        DWeights)
+{
+  if (Family.IsCircle())
+    return GeomFill::GetCircle(TConv,
+                               ns1,
+                               ns2,
+                               dn1w,
+                               dn2w,
+                               nplan,
+                               dnplan,
+                               pts1,
+                               pts2,
+                               tang1,
+                               tang2,
+                               Rayon,
+                               DRayon,
+                               Center,
+                               DCenter,
+                               Poles,
+                               DPoles,
+                               Weights,
+                               DWeights);
+  NCollection_Array1<gp_Pnt> q(1, 3);
+  NCollection_Array1<gp_Vec> dq(1, 3);
+  NCollection_Array1<double> qw(1, 3);
+  NCollection_Array1<double> dqw(1, 3);
+  const bool                 done = GeomFill::GetCircle(Convert_TgtThetaOver2_1,
+                                                        ns1,
+                                                        ns2,
+                                                        dn1w,
+                                                        dn2w,
+                                                        nplan,
+                                                        dnplan,
+                                                        pts1,
+                                                        pts2,
+                                                        tang1,
+                                                        tang2,
+                                                        Rayon,
+                                                        DRayon,
+                                                        Center,
+                                                        DCenter,
+                                                        q,
+                                                        dq,
+                                                        qw,
+                                                        dqw);
+  FamilySection(Family,
+                CircleSpanOf(q, qw, &dq, &dqw, nullptr, nullptr),
+                Poles,
+                Weights,
+                &DPoles,
+                &DWeights,
+                nullptr,
+                nullptr);
+  return done;
+}
+
+//=================================================================================================
+
+bool BlendFunc::SectionOf(const BlendFunc_SectionFamily&     Family,
+                          const Convert_ParameterisationType TConv,
+                          const gp_Vec&                      ns1,
+                          const gp_Vec&                      ns2,
+                          const gp_Vec&                      dn1w,
+                          const gp_Vec&                      dn2w,
+                          const gp_Vec&                      d2n1w,
+                          const gp_Vec&                      d2n2w,
+                          const gp_Vec&                      nplan,
+                          const gp_Vec&                      dnplan,
+                          const gp_Vec&                      d2nplan,
+                          const gp_Pnt&                      pts1,
+                          const gp_Pnt&                      pts2,
+                          const gp_Vec&                      tang1,
+                          const gp_Vec&                      tang2,
+                          const gp_Vec&                      Dtang1,
+                          const gp_Vec&                      Dtang2,
+                          const double                       Rayon,
+                          const double                       DRayon,
+                          const double                       D2Rayon,
+                          const gp_Pnt&                      Center,
+                          const gp_Vec&                      DCenter,
+                          const gp_Vec&                      D2Center,
+                          NCollection_Array1<gp_Pnt>&        Poles,
+                          NCollection_Array1<gp_Vec>&        DPoles,
+                          NCollection_Array1<gp_Vec>&        D2Poles,
+                          NCollection_Array1<double>&        Weights,
+                          NCollection_Array1<double>&        DWeights,
+                          NCollection_Array1<double>&        D2Weights)
+{
+  if (Family.IsCircle())
+    return GeomFill::GetCircle(TConv,
+                               ns1,
+                               ns2,
+                               dn1w,
+                               dn2w,
+                               d2n1w,
+                               d2n2w,
+                               nplan,
+                               dnplan,
+                               d2nplan,
+                               pts1,
+                               pts2,
+                               tang1,
+                               tang2,
+                               Dtang1,
+                               Dtang2,
+                               Rayon,
+                               DRayon,
+                               D2Rayon,
+                               Center,
+                               DCenter,
+                               D2Center,
+                               Poles,
+                               DPoles,
+                               D2Poles,
+                               Weights,
+                               DWeights,
+                               D2Weights);
+  NCollection_Array1<gp_Pnt> q(1, 3);
+  NCollection_Array1<gp_Vec> dq(1, 3);
+  NCollection_Array1<gp_Vec> d2q(1, 3);
+  NCollection_Array1<double> qw(1, 3);
+  NCollection_Array1<double> dqw(1, 3);
+  NCollection_Array1<double> d2qw(1, 3);
+  const bool                 done = GeomFill::GetCircle(Convert_TgtThetaOver2_1,
+                                                        ns1,
+                                                        ns2,
+                                                        dn1w,
+                                                        dn2w,
+                                                        d2n1w,
+                                                        d2n2w,
+                                                        nplan,
+                                                        dnplan,
+                                                        d2nplan,
+                                                        pts1,
+                                                        pts2,
+                                                        tang1,
+                                                        tang2,
+                                                        Dtang1,
+                                                        Dtang2,
+                                                        Rayon,
+                                                        DRayon,
+                                                        D2Rayon,
+                                                        Center,
+                                                        DCenter,
+                                                        D2Center,
+                                                        q,
+                                                        dq,
+                                                        d2q,
+                                                        qw,
+                                                        dqw,
+                                                        d2qw);
+  FamilySection(Family,
+                CircleSpanOf(q, qw, &dq, &dqw, &d2q, &d2qw),
+                Poles,
+                Weights,
+                &DPoles,
+                &DWeights,
+                &D2Poles,
+                &D2Weights);
+  return done;
 }
 
 //=================================================================================================

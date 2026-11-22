@@ -77,8 +77,8 @@ public:
 
   //! Sets the curve of the sections of the fillet along the contour of index IC: the arc of its
   //! radius by default, a conic or a curvature-continuous curve between the same contact points.
-  //! A section other than the arc is laid on the stripes between two faces; a stripe running onto
-  //! an edge is not built with it (Standard_ConstructionError), and its corners are filled.
+  //! A section other than the arc is laid on every stripe, between two faces and running onto an
+  //! edge alike; its corners are filled rather than rolled as a torus or a ball.
   Standard_EXPORT void SetSection(const BlendFunc_SectionFamily& Family, const int IC);
 
   //! Returns the vector if the contour is flagged as edge

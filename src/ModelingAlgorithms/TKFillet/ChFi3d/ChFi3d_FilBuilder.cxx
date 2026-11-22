@@ -865,6 +865,7 @@ void ChFi3d_FilBuilder::SimulSurf(occ::handle<ChFiDS_SurfData>&           Data,
     finvp.Set(rad, petitchoix);
     func.Set(rad, petitchoix);
     func.Set(myShape);
+    func.Set(fsp->Section());
 
     done = SimulData(Data,
                      HGuide,
@@ -947,6 +948,7 @@ void ChFi3d_FilBuilder::SimulSurf(occ::handle<ChFiDS_SurfData>&           Data,
     finvp.Set(petitchoix);
     func.Set(petitchoix);
     func.Set(myShape);
+    func.Set(fsp->Section());
     done = SimulData(Data,
                      HGuide,
                      lin,
@@ -1097,6 +1099,7 @@ void ChFi3d_FilBuilder::SimulSurf(occ::handle<ChFiDS_SurfData>&           Data,
     finvp.Set(rad, petitchoix);
     func.Set(rad, petitchoix);
     func.Set(myShape);
+    func.Set(fsp->Section());
 
     done = SimulData(Data,
                      HGuide,
@@ -1179,6 +1182,7 @@ void ChFi3d_FilBuilder::SimulSurf(occ::handle<ChFiDS_SurfData>&           Data,
     finvp.Set(petitchoix);
     func.Set(petitchoix);
     func.Set(myShape);
+    func.Set(fsp->Section());
     done = SimulData(Data,
                      HGuide,
                      lin,
@@ -1343,6 +1347,7 @@ void ChFi3d_FilBuilder::SimulSurf(occ::handle<ChFiDS_SurfData>&           Data,
     finvp2.Set(Choix);
     func.Set(rad, Choix);
     func.Set(myShape);
+    func.Set(fsp->Section());
 
     done = SimulData(Data,
                      HGuide,
@@ -1430,6 +1435,7 @@ void ChFi3d_FilBuilder::SimulSurf(occ::handle<ChFiDS_SurfData>&           Data,
     finvp2.Set(Choix);
     func.Set(Choix);
     func.Set(myShape);
+    func.Set(fsp->Section());
 
     done = SimulData(Data,
                      HGuide,
@@ -1773,11 +1779,6 @@ void ChFi3d_FilBuilder::PerformSurf(NCollection_Sequence<occ::handle<ChFiDS_Surf
   double                      PFirst = First;
   bool                        maybesingular;
 
-  // a stripe running onto an edge is built with the arc of its radius only: its functions lay no
-  // other section
-  if (!fsp->Section().IsCircle())
-    throw Standard_ConstructionError(
-      "PerformSurf : a section other than the arc on a stripe running onto an edge");
   if (fsp->IsConstant())
   {
     BRepBlend_SurfRstConstRad func(HS2, HS1, PC1, HGuide);
@@ -1804,6 +1805,7 @@ void ChFi3d_FilBuilder::PerformSurf(NCollection_Sequence<occ::handle<ChFiDS_Surf
     finvp.Set(rad, petitchoix);
     func.Set(rad, petitchoix);
     func.Set(myShape);
+    func.Set(fsp->Section());
 
     done = ComputeData(Data,
                        HGuide,
@@ -1868,6 +1870,7 @@ void ChFi3d_FilBuilder::PerformSurf(NCollection_Sequence<occ::handle<ChFiDS_Surf
     finvp.Set(petitchoix);
     func.Set(petitchoix);
     func.Set(myShape);
+    func.Set(fsp->Section());
     done = ComputeData(Data,
                        HGuide,
                        lin,
@@ -1951,11 +1954,6 @@ void ChFi3d_FilBuilder::PerformSurf(NCollection_Sequence<occ::handle<ChFiDS_Surf
   double                      PFirst = First;
   bool                        maybesingular;
 
-  // a stripe running onto an edge is built with the arc of its radius only: its functions lay no
-  // other section
-  if (!fsp->Section().IsCircle())
-    throw Standard_ConstructionError(
-      "PerformSurf : a section other than the arc on a stripe running onto an edge");
   if (fsp->IsConstant())
   {
     BRepBlend_SurfRstConstRad func(HS1, HS2, PC2, HGuide);
@@ -1982,6 +1980,7 @@ void ChFi3d_FilBuilder::PerformSurf(NCollection_Sequence<occ::handle<ChFiDS_Surf
     finvp.Set(rad, petitchoix);
     func.Set(rad, petitchoix);
     func.Set(myShape);
+    func.Set(fsp->Section());
 
     done = ComputeData(Data,
                        HGuide,
@@ -2046,6 +2045,7 @@ void ChFi3d_FilBuilder::PerformSurf(NCollection_Sequence<occ::handle<ChFiDS_Surf
     finvp.Set(petitchoix);
     func.Set(petitchoix);
     func.Set(myShape);
+    func.Set(fsp->Section());
 
     done = ComputeData(Data,
                        HGuide,
@@ -2136,11 +2136,6 @@ void ChFi3d_FilBuilder::PerformSurf(NCollection_Sequence<occ::handle<ChFiDS_Surf
   double                      PFirst = First;
   bool                        maybesingular;
 
-  // a stripe running onto an edge is built with the arc of its radius only: its functions lay no
-  // other section
-  if (!fsp->Section().IsCircle())
-    throw Standard_ConstructionError(
-      "PerformSurf : a section other than the arc on a stripe running onto an edge");
   if (fsp->IsConstant())
   {
     BRepBlend_RstRstConstRad func(HS1, PC1, HS2, PC2, HGuide);
@@ -2174,6 +2169,7 @@ void ChFi3d_FilBuilder::PerformSurf(NCollection_Sequence<occ::handle<ChFiDS_Surf
     finvp2.Set(Choix);
     func.Set(rad, Choix);
     func.Set(myShape);
+    func.Set(fsp->Section());
 
     done = ComputeData(Data,
                        HGuide,
@@ -2252,6 +2248,7 @@ void ChFi3d_FilBuilder::PerformSurf(NCollection_Sequence<occ::handle<ChFiDS_Surf
     finvp2.Set(Choix);
     func.Set(Choix);
     func.Set(myShape);
+    func.Set(fsp->Section());
 
     done = ComputeData(Data,
                        HGuide,

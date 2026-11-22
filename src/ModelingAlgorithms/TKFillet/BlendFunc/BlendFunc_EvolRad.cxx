@@ -1476,31 +1476,17 @@ void BlendFunc_EvolRad::Section(const Blend_Point&            P,
     np.Reverse();
   }
 
-  if (!mySFamily.IsCircle())
-  {
-    NCollection_Array1<gp_Pnt> q(1, 3);
-    NCollection_Array1<double> qw(1, 3);
-    GeomFill::GetCircle(Convert_TgtThetaOver2_1,
-                        ns1,
-                        ns2,
-                        np,
-                        pts1,
-                        pts2,
-                        std::abs(ray),
-                        Center,
-                        q,
-                        qw);
-    BlendFunc::FamilySection(mySFamily,
-                             BlendFunc::CircleSpanOf(q, qw, nullptr, nullptr, nullptr, nullptr),
-                             Poles,
-                             Weights,
-                             nullptr,
-                             nullptr,
-                             nullptr,
-                             nullptr);
-    return;
-  }
-  GeomFill::GetCircle(myTConv, ns1, ns2, np, pts1, pts2, std::abs(ray), Center, Poles, Weights);
+  BlendFunc::SectionOf(mySFamily,
+                       myTConv,
+                       ns1,
+                       ns2,
+                       np,
+                       pts1,
+                       pts2,
+                       std::abs(ray),
+                       Center,
+                       Poles,
+                       Weights);
 }
 
 //=================================================================================================
@@ -1654,89 +1640,42 @@ bool BlendFunc_EvolRad::Section(const Blend_Point&            P,
     rayprim = -rayprim;
   }
 
-  if (!mySFamily.IsCircle())
-  {
-    NCollection_Array1<gp_Pnt> q(1, 3);
-    NCollection_Array1<double> qw(1, 3);
-    if (istgt)
-    {
-      GeomFill::GetCircle(Convert_TgtThetaOver2_1,
-                          ns1,
-                          ns2,
-                          np,
-                          pts1,
-                          pts2,
-                          std::abs(ray),
-                          Center,
-                          q,
-                          qw);
-      BlendFunc::FamilySection(mySFamily,
-                               BlendFunc::CircleSpanOf(q, qw, nullptr, nullptr, nullptr, nullptr),
-                               Poles,
-                               Weights,
-                               nullptr,
-                               nullptr,
-                               nullptr,
-                               nullptr);
-      return false;
-    }
-    NCollection_Array1<gp_Vec> dq(1, 3);
-    NCollection_Array1<double> dqw(1, 3);
-    const bool                 done = GeomFill::GetCircle(Convert_TgtThetaOver2_1,
-                                                          ns1,
-                                                          ns2,
-                                                          dnorm1w,
-                                                          dnorm2w,
-                                                          np,
-                                                          dnp,
-                                                          pts1,
-                                                          pts2,
-                                                          tg1,
-                                                          tg2,
-                                                          std::abs(ray),
-                                                          rayprim,
-                                                          Center,
-                                                          tgc,
-                                                          q,
-                                                          dq,
-                                                          qw,
-                                                          dqw);
-    BlendFunc::FamilySection(mySFamily,
-                             BlendFunc::CircleSpanOf(q, qw, &dq, &dqw, nullptr, nullptr),
-                             Poles,
-                             Weights,
-                             &DPoles,
-                             &DWeights,
-                             nullptr,
-                             nullptr);
-    return done;
-  }
-
   if (!istgt)
   {
-    return GeomFill::GetCircle(myTConv,
-                               ns1,
-                               ns2,
-                               dnorm1w,
-                               dnorm2w,
-                               np,
-                               dnp,
-                               pts1,
-                               pts2,
-                               tg1,
-                               tg2,
-                               std::abs(ray),
-                               rayprim,
-                               Center,
-                               tgc,
-                               Poles,
-                               DPoles,
-                               Weights,
-                               DWeights);
+    return BlendFunc::SectionOf(mySFamily,
+                                myTConv,
+                                ns1,
+                                ns2,
+                                dnorm1w,
+                                dnorm2w,
+                                np,
+                                dnp,
+                                pts1,
+                                pts2,
+                                tg1,
+                                tg2,
+                                std::abs(ray),
+                                rayprim,
+                                Center,
+                                tgc,
+                                Poles,
+                                DPoles,
+                                Weights,
+                                DWeights);
   }
   else
   {
-    GeomFill::GetCircle(myTConv, ns1, ns2, np, pts1, pts2, std::abs(ray), Center, Poles, Weights);
+    BlendFunc::SectionOf(mySFamily,
+                         myTConv,
+                         ns1,
+                         ns2,
+                         np,
+                         pts1,
+                         pts2,
+                         std::abs(ray),
+                         Center,
+                         Poles,
+                         Weights);
     return false;
   }
 }
@@ -2079,118 +2018,51 @@ bool BlendFunc_EvolRad::Section(const Blend_Point&            P,
     raysecn = -raysecn;
   }
 
-  if (!mySFamily.IsCircle())
-  {
-    NCollection_Array1<gp_Pnt> q(1, 3);
-    NCollection_Array1<double> qw(1, 3);
-    if (istgt)
-    {
-      GeomFill::GetCircle(Convert_TgtThetaOver2_1,
-                          ns1,
-                          ns2,
-                          nplan,
-                          pts1,
-                          pts2,
-                          std::abs(ray),
-                          Center,
-                          q,
-                          qw);
-      BlendFunc::FamilySection(mySFamily,
-                               BlendFunc::CircleSpanOf(q, qw, nullptr, nullptr, nullptr, nullptr),
-                               Poles,
-                               Weights,
-                               nullptr,
-                               nullptr,
-                               nullptr,
-                               nullptr);
-      return false;
-    }
-    NCollection_Array1<gp_Vec> dq(1, 3);
-    NCollection_Array1<gp_Vec> d2q(1, 3);
-    NCollection_Array1<double> dqw(1, 3);
-    NCollection_Array1<double> d2qw(1, 3);
-    const bool                 done = GeomFill::GetCircle(Convert_TgtThetaOver2_1,
-                                                          ns1,
-                                                          ns2,
-                                                          dnorm1w,
-                                                          dnorm2w,
-                                                          d2norm1w,
-                                                          d2norm2w,
-                                                          np,
-                                                          dnp,
-                                                          d2np,
-                                                          pts1,
-                                                          pts2,
-                                                          tg1,
-                                                          tg2,
-                                                          dtg1,
-                                                          dtg2,
-                                                          std::abs(ray),
-                                                          rayprim,
-                                                          raysecn,
-                                                          Center,
-                                                          tgc,
-                                                          dtgc,
-                                                          q,
-                                                          dq,
-                                                          d2q,
-                                                          qw,
-                                                          dqw,
-                                                          d2qw);
-    BlendFunc::FamilySection(mySFamily,
-                             BlendFunc::CircleSpanOf(q, qw, &dq, &dqw, &d2q, &d2qw),
-                             Poles,
-                             Weights,
-                             &DPoles,
-                             &DWeights,
-                             &D2Poles,
-                             &D2Weights);
-    return done;
-  }
-
   if (!istgt)
   {
-    return GeomFill::GetCircle(myTConv,
-                               ns1,
-                               ns2,
-                               dnorm1w,
-                               dnorm2w,
-                               d2norm1w,
-                               d2norm2w,
-                               np,
-                               dnp,
-                               d2np,
-                               pts1,
-                               pts2,
-                               tg1,
-                               tg2,
-                               dtg1,
-                               dtg2,
-                               std::abs(ray),
-                               rayprim,
-                               raysecn,
-                               Center,
-                               tgc,
-                               dtgc,
-                               Poles,
-                               DPoles,
-                               D2Poles,
-                               Weights,
-                               DWeights,
-                               D2Weights);
+    return BlendFunc::SectionOf(mySFamily,
+                                myTConv,
+                                ns1,
+                                ns2,
+                                dnorm1w,
+                                dnorm2w,
+                                d2norm1w,
+                                d2norm2w,
+                                np,
+                                dnp,
+                                d2np,
+                                pts1,
+                                pts2,
+                                tg1,
+                                tg2,
+                                dtg1,
+                                dtg2,
+                                std::abs(ray),
+                                rayprim,
+                                raysecn,
+                                Center,
+                                tgc,
+                                dtgc,
+                                Poles,
+                                DPoles,
+                                D2Poles,
+                                Weights,
+                                DWeights,
+                                D2Weights);
   }
   else
   {
-    GeomFill::GetCircle(myTConv,
-                        ns1,
-                        ns2,
-                        nplan,
-                        pts1,
-                        pts2,
-                        std::abs(ray),
-                        Center,
-                        Poles,
-                        Weights);
+    BlendFunc::SectionOf(mySFamily,
+                         myTConv,
+                         ns1,
+                         ns2,
+                         nplan,
+                         pts1,
+                         pts2,
+                         std::abs(ray),
+                         Center,
+                         Poles,
+                         Weights);
     return false;
   }
 }

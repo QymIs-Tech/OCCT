@@ -17,6 +17,7 @@
 #ifndef _BRepBlend_RstRstConstRad_HeaderFile
 #define _BRepBlend_RstRstConstRad_HeaderFile
 
+#include <BlendFunc_SectionFamily.hxx>
 #include <Adaptor3d_Surface.hxx>
 #include <Adaptor3d_CurveOnSurface.hxx>
 #include <gp_Pnt.hxx>
@@ -136,6 +137,10 @@ public:
   //! Sets the type of section generation for the
   //! approximations.
   Standard_EXPORT void Set(const BlendFunc_SectionShape TypeSection);
+
+  //! Sets the curve of the section: the arc of the radius by default, a conic or a
+  //! curvature-continuous curve between the same contact points.
+  Standard_EXPORT void Set(const BlendFunc_SectionFamily& Family);
 
   //! Give the center of circle define by PtRst1, PtRst2 and
   //! radius ray.
@@ -259,6 +264,7 @@ private:
   double                         minang;
   double                         distmin;
   BlendFunc_SectionShape         mySShape;
+  BlendFunc_SectionFamily        mySFamily;
   Convert_ParameterisationType   myTConv;
 };
 

@@ -604,6 +604,13 @@ void BRepBlend_SurfRstConstRad::Set(const BlendFunc_SectionShape TypeSection)
 
 //=================================================================================================
 
+void BRepBlend_SurfRstConstRad::Set(const BlendFunc_SectionFamily& Family)
+{
+  mySFamily = Family;
+}
+
+//=================================================================================================
+
 void BRepBlend_SurfRstConstRad::Section(const double Param,
                                         const double U,
                                         const double V,
@@ -661,6 +668,8 @@ void BRepBlend_SurfRstConstRad::Section(const double Param,
 
 bool BRepBlend_SurfRstConstRad::IsRational() const
 {
+  if (!mySFamily.IsCircle())
+    return true;
   return (mySShape == BlendFunc_Rational || mySShape == BlendFunc_QuasiAngular);
 }
 
@@ -675,6 +684,11 @@ double BRepBlend_SurfRstConstRad::GetSectionSize() const
 
 void BRepBlend_SurfRstConstRad::GetMinimalWeight(NCollection_Array1<double>& Weights) const
 {
+  if (!mySFamily.IsCircle())
+  {
+    BlendFunc::FamilyMinimalWeights(mySFamily, maxang, Weights);
+    return;
+  }
   BlendFunc::GetMinimalWeights(mySShape, myTConv, minang, maxang, Weights);
   // It is supposed that it does not depend on the Radius!
 }
@@ -699,6 +713,11 @@ void BRepBlend_SurfRstConstRad::Intervals(NCollection_Array1<double>& T,
 void BRepBlend_SurfRstConstRad::GetShape(int& NbPoles, int& NbKnots, int& Degree, int& NbPoles2d)
 {
   NbPoles2d = 2;
+  if (!mySFamily.IsCircle())
+  {
+    BlendFunc::FamilyShape(mySFamily, NbPoles, NbKnots, Degree, myTConv);
+    return;
+  }
   BlendFunc::GetShape(mySShape, maxang, NbPoles, NbKnots, Degree, myTConv);
 }
 
@@ -718,7 +737,10 @@ void BRepBlend_SurfRstConstRad::GetTolerance(const double BoundTol,
   Tol = GeomFill::GetTolerance(myTConv, minang, std::abs(ray), AngleTol, SurfTol);
   Tol1d.Init(SurfTol);
   Tol3d.Init(SurfTol);
-  Tol3d(low + 1) = Tol3d(up - 1) = std::min(Tol, SurfTol);
+  // the second pole of a curvature-continuous section stands a share Leg of the way to the meeting
+  // of the tangents (as `BlendFunc_ConstRad::GetTolerance`)
+  const double lever = mySFamily.Kind == BlendFunc_CurvatureContinuousSection ? mySFamily.Leg : 1.0;
+  Tol3d(low + 1) = Tol3d(up - 1) = std::min(lever * Tol, SurfTol);
   Tol3d(low) = Tol3d(up) = std::min(Tol, BoundTol);
 }
 
@@ -733,6 +755,11 @@ void BRepBlend_SurfRstConstRad::Knots(NCollection_Array1<double>& TKnots)
 
 void BRepBlend_SurfRstConstRad::Mults(NCollection_Array1<int>& TMults)
 {
+  if (!mySFamily.IsCircle())
+  {
+    BlendFunc::FamilyMults(mySFamily, TMults);
+    return;
+  }
   GeomFill::Mults(myTConv, TMults);
 }
 
@@ -794,7 +821,17 @@ void BRepBlend_SurfRstConstRad::Section(const Blend_Point&            P,
     nplan.Reverse();
   }
 
-  GeomFill::GetCircle(myTConv, ns, ns2, nplan, pts, ptrst, std::abs(ray), Center, Poles, Weights);
+  BlendFunc::SectionOf(mySFamily,
+                       myTConv,
+                       ns,
+                       ns2,
+                       nplan,
+                       pts,
+                       ptrst,
+                       std::abs(ray),
+                       Center,
+                       Poles,
+                       Weights);
 }
 
 //=================================================================================================
@@ -987,29 +1024,40 @@ bool BRepBlend_SurfRstConstRad::Section(const Blend_Point&            P,
   }
   if (!istgt)
   {
-    return GeomFill::GetCircle(myTConv,
-                               ns,
-                               ns2,
-                               dnw,
-                               dn2w,
-                               nplan,
-                               dnplan,
-                               pts,
-                               ptrst,
-                               tgs,
-                               tgrst,
-                               std::abs(ray),
-                               0,
-                               Center,
-                               tgct,
-                               Poles,
-                               DPoles,
-                               Weights,
-                               DWeights);
+    return BlendFunc::SectionOf(mySFamily,
+                                myTConv,
+                                ns,
+                                ns2,
+                                dnw,
+                                dn2w,
+                                nplan,
+                                dnplan,
+                                pts,
+                                ptrst,
+                                tgs,
+                                tgrst,
+                                std::abs(ray),
+                                0,
+                                Center,
+                                tgct,
+                                Poles,
+                                DPoles,
+                                Weights,
+                                DWeights);
   }
   else
   {
-    GeomFill::GetCircle(myTConv, ns, ns2, nplan, pts, ptrst, std::abs(ray), Center, Poles, Weights);
+    BlendFunc::SectionOf(mySFamily,
+                         myTConv,
+                         ns,
+                         ns2,
+                         nplan,
+                         pts,
+                         ptrst,
+                         std::abs(ray),
+                         Center,
+                         Poles,
+                         Weights);
     return false;
   }
 }

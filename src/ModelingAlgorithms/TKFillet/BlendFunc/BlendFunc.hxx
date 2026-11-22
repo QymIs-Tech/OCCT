@@ -96,6 +96,75 @@ public:
                                             NCollection_Array1<gp_Vec>*    D2Poles,
                                             NCollection_Array1<double>*    D2Weights);
 
+  //! THE SECTION OF A FILLET OF THE FAMILY `Family`, as `GeomFill::GetCircle` lays the arc: the arc
+  //! itself for the circle, in the conversion `TConv`; any other family laid over the arc of one
+  //! span
+  //! (`FamilySection`). The one door every function of a fillet lays its section through.
+  Standard_EXPORT static void SectionOf(const BlendFunc_SectionFamily&     Family,
+                                        const Convert_ParameterisationType TConv,
+                                        const gp_Vec&                      ns1,
+                                        const gp_Vec&                      ns2,
+                                        const gp_Vec&                      nplan,
+                                        const gp_Pnt&                      pt1,
+                                        const gp_Pnt&                      pt2,
+                                        const double                       Rayon,
+                                        const gp_Pnt&                      Center,
+                                        NCollection_Array1<gp_Pnt>&        Poles,
+                                        NCollection_Array1<double>&        Weights);
+
+  //! The section and its first derivatives (as the first-order `GeomFill::GetCircle`).
+  Standard_EXPORT static bool SectionOf(const BlendFunc_SectionFamily&     Family,
+                                        const Convert_ParameterisationType TConv,
+                                        const gp_Vec&                      ns1,
+                                        const gp_Vec&                      ns2,
+                                        const gp_Vec&                      dn1w,
+                                        const gp_Vec&                      dn2w,
+                                        const gp_Vec&                      nplan,
+                                        const gp_Vec&                      dnplan,
+                                        const gp_Pnt&                      pts1,
+                                        const gp_Pnt&                      pts2,
+                                        const gp_Vec&                      tang1,
+                                        const gp_Vec&                      tang2,
+                                        const double                       Rayon,
+                                        const double                       DRayon,
+                                        const gp_Pnt&                      Center,
+                                        const gp_Vec&                      DCenter,
+                                        NCollection_Array1<gp_Pnt>&        Poles,
+                                        NCollection_Array1<gp_Vec>&        DPoles,
+                                        NCollection_Array1<double>&        Weights,
+                                        NCollection_Array1<double>&        DWeights);
+
+  //! The section and its first and second derivatives (as the second-order `GeomFill::GetCircle`).
+  Standard_EXPORT static bool SectionOf(const BlendFunc_SectionFamily&     Family,
+                                        const Convert_ParameterisationType TConv,
+                                        const gp_Vec&                      ns1,
+                                        const gp_Vec&                      ns2,
+                                        const gp_Vec&                      dn1w,
+                                        const gp_Vec&                      dn2w,
+                                        const gp_Vec&                      d2n1w,
+                                        const gp_Vec&                      d2n2w,
+                                        const gp_Vec&                      nplan,
+                                        const gp_Vec&                      dnplan,
+                                        const gp_Vec&                      d2nplan,
+                                        const gp_Pnt&                      pts1,
+                                        const gp_Pnt&                      pts2,
+                                        const gp_Vec&                      tang1,
+                                        const gp_Vec&                      tang2,
+                                        const gp_Vec&                      Dtang1,
+                                        const gp_Vec&                      Dtang2,
+                                        const double                       Rayon,
+                                        const double                       DRayon,
+                                        const double                       D2Rayon,
+                                        const gp_Pnt&                      Center,
+                                        const gp_Vec&                      DCenter,
+                                        const gp_Vec&                      D2Center,
+                                        NCollection_Array1<gp_Pnt>&        Poles,
+                                        NCollection_Array1<gp_Vec>&        DPoles,
+                                        NCollection_Array1<gp_Vec>&        D2Poles,
+                                        NCollection_Array1<double>&        Weights,
+                                        NCollection_Array1<double>&        DWeights,
+                                        NCollection_Array1<double>&        D2Weights);
+
   //! Used to obtain the next level of continuity.
   Standard_EXPORT static GeomAbs_Shape NextShape(const GeomAbs_Shape S);
 

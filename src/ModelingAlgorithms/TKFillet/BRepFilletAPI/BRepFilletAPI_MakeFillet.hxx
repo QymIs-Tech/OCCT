@@ -378,7 +378,7 @@ public:
   //! Sets the curve of the sections of the fillet along the contour of index IC: the arc of its
   //! radius by default; a conic of shoulder Rho (`BlendFunc_ConicSection`) or a curve of curvature
   //! zero at both its contact points (`BlendFunc_CurvatureContinuousSection`) between the same
-  //! contact points, tangent to the faces there. Laid on the stripes between two faces.
+  //! contact points, tangent to the faces there. Laid on every stripe, onto an edge too.
   Standard_EXPORT void SetSection(const BlendFunc_SectionFamily& theFamily, const int IC);
 
   //! returns the words of the failure at the IV'th faulty vertex (the message of the exception that stopped the
