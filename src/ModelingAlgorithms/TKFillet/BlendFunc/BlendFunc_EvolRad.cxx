@@ -1476,6 +1476,9 @@ void BlendFunc_EvolRad::Section(const Blend_Point&            P,
     np.Reverse();
   }
 
+  BlendFunc_SectionContacts contacts0;
+  contacts0.First = {surf1.get(), X(1), X(2), 0.0, 0.0, 0.0, 0.0};
+  contacts0.Last  = {surf2.get(), X(3), X(4), 0.0, 0.0, 0.0, 0.0};
   BlendFunc::SectionOf(mySFamily,
                        myTConv,
                        ns1,
@@ -1486,7 +1489,8 @@ void BlendFunc_EvolRad::Section(const Blend_Point&            P,
                        std::abs(ray),
                        Center,
                        Poles,
-                       Weights);
+                       Weights,
+                       &contacts0);
 }
 
 //=================================================================================================
@@ -1640,6 +1644,12 @@ bool BlendFunc_EvolRad::Section(const Blend_Point&            P,
     rayprim = -rayprim;
   }
 
+  BlendFunc_SectionContacts contacts0;
+  contacts0.First = {surf1.get(), sol(1), sol(2), 0.0, 0.0, 0.0, 0.0};
+  contacts0.Last  = {surf2.get(), sol(3), sol(4), 0.0, 0.0, 0.0, 0.0};
+  BlendFunc_SectionContacts contacts;
+  contacts.First = {surf1.get(), sol(1), sol(2), secmember(1), secmember(2), 0.0, 0.0};
+  contacts.Last  = {surf2.get(), sol(3), sol(4), secmember(3), secmember(4), 0.0, 0.0};
   if (!istgt)
   {
     return BlendFunc::SectionOf(mySFamily,
@@ -1661,7 +1671,8 @@ bool BlendFunc_EvolRad::Section(const Blend_Point&            P,
                                 Poles,
                                 DPoles,
                                 Weights,
-                                DWeights);
+                                DWeights,
+                                &contacts);
   }
   else
   {
@@ -1675,7 +1686,8 @@ bool BlendFunc_EvolRad::Section(const Blend_Point&            P,
                          std::abs(ray),
                          Center,
                          Poles,
-                         Weights);
+                         Weights,
+                         &contacts0);
     return false;
   }
 }
@@ -2018,6 +2030,12 @@ bool BlendFunc_EvolRad::Section(const Blend_Point&            P,
     raysecn = -raysecn;
   }
 
+  BlendFunc_SectionContacts contacts0;
+  contacts0.First = {surf1.get(), X(1), X(2), 0.0, 0.0, 0.0, 0.0};
+  contacts0.Last  = {surf2.get(), X(3), X(4), 0.0, 0.0, 0.0, 0.0};
+  BlendFunc_SectionContacts contacts;
+  contacts.First = {surf1.get(), X(1), X(2), sol(1), sol(2), secmember(1), secmember(2)};
+  contacts.Last  = {surf2.get(), X(3), X(4), sol(3), sol(4), secmember(3), secmember(4)};
   if (!istgt)
   {
     return BlendFunc::SectionOf(mySFamily,
@@ -2048,7 +2066,8 @@ bool BlendFunc_EvolRad::Section(const Blend_Point&            P,
                                 D2Poles,
                                 Weights,
                                 DWeights,
-                                D2Weights);
+                                D2Weights,
+                                &contacts);
   }
   else
   {
@@ -2062,7 +2081,8 @@ bool BlendFunc_EvolRad::Section(const Blend_Point&            P,
                          std::abs(ray),
                          Center,
                          Poles,
-                         Weights);
+                         Weights,
+                         &contacts0);
     return false;
   }
 }

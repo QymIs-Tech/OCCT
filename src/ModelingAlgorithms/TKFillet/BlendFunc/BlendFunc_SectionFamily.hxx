@@ -61,4 +61,28 @@ struct BlendFunc_CircleSpan
   int    Order    = 0;
 };
 
+class Adaptor3d_Surface;
+
+//! Where a section touches one of its faces, for a curvature-continuous section to bend there as
+//! the face does across the line of contact: the face, the parameters of the contact point on it
+//! and their first and second derivatives along the spine (to the order of the arc). No face (a
+//! section ending on an edge or a free curve) bends the section as a plane would: not at all.
+struct BlendFunc_SectionContact
+{
+  const Adaptor3d_Surface* Surface = nullptr;
+  double                   U       = 0.0;
+  double                   V       = 0.0;
+  double                   DU      = 0.0;
+  double                   DV      = 0.0;
+  double                   D2U     = 0.0;
+  double                   D2V     = 0.0;
+};
+
+//! The two contacts of a section: at its first pole and at its last.
+struct BlendFunc_SectionContacts
+{
+  BlendFunc_SectionContact First;
+  BlendFunc_SectionContact Last;
+};
+
 #endif // _BlendFunc_SectionFamily_HeaderFile

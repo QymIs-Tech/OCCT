@@ -165,6 +165,165 @@ gp_Vec BetweenD(const gp_Vec& From, const gp_Vec& To, const double Leg)
 {
   return (1.0 - Leg) * From + Leg * To;
 }
+
+//! A value along the spine with its first and second derivatives.
+struct Jet
+{
+  double V = 0.0, D = 0.0, DD = 0.0;
+};
+
+Jet operator+(const Jet& a, const Jet& b)
+{
+  return {a.V + b.V, a.D + b.D, a.DD + b.DD};
+}
+
+Jet operator-(const Jet& a, const Jet& b)
+{
+  return {a.V - b.V, a.D - b.D, a.DD - b.DD};
+}
+
+Jet operator*(const Jet& a, const Jet& b)
+{
+  return {a.V * b.V, a.D * b.V + a.V * b.D, a.DD * b.V + 2.0 * a.D * b.D + a.V * b.DD};
+}
+
+Jet operator*(const double k, const Jet& a)
+{
+  return {k * a.V, k * a.D, k * a.DD};
+}
+
+Jet Inverse(const Jet& a)
+{
+  const double i = 1.0 / a.V;
+  return {i, -a.D * i * i, (2.0 * a.D * a.D * i - a.DD) * i * i};
+}
+
+Jet operator/(const Jet& a, const Jet& b)
+{
+  return a * Inverse(b);
+}
+
+Jet Sqrt(const Jet& a)
+{
+  const double r = std::sqrt(a.V);
+  const double d = 0.5 * a.D / r;
+  return {r, d, (0.5 * a.DD - d * d) / r};
+}
+
+//! A vector along the spine with its first and second derivatives.
+struct VJet
+{
+  gp_XYZ V, D, DD;
+};
+
+VJet operator+(const VJet& a, const VJet& b)
+{
+  return {a.V + b.V, a.D + b.D, a.DD + b.DD};
+}
+
+VJet operator-(const VJet& a, const VJet& b)
+{
+  return {a.V - b.V, a.D - b.D, a.DD - b.DD};
+}
+
+VJet operator*(const Jet& k, const VJet& a)
+{
+  return {k.V * a.V, k.D * a.V + k.V * a.D, k.DD * a.V + 2.0 * k.D * a.D + k.V * a.DD};
+}
+
+Jet Dot(const VJet& a, const VJet& b)
+{
+  return {a.V.Dot(b.V),
+          a.D.Dot(b.V) + a.V.Dot(b.D),
+          a.DD.Dot(b.V) + 2.0 * a.D.Dot(b.D) + a.V.Dot(b.DD)};
+}
+
+VJet Cross(const VJet& a, const VJet& b)
+{
+  return {a.V.Crossed(b.V),
+          a.D.Crossed(b.V) + a.V.Crossed(b.D),
+          a.DD.Crossed(b.V) + 2.0 * a.D.Crossed(b.D) + a.V.Crossed(b.DD)};
+}
+
+VJet Unit(const VJet& a)
+{
+  return Inverse(Sqrt(Dot(a, a))) * a;
+}
+
+//! The pole `i` of an arc as a jet.
+VJet PoleJet(const BlendFunc_CircleSpan& Arc, const int i)
+{
+  return {Arc.Poles[i].XYZ(), Arc.DPoles[i].XYZ(), Arc.D2Poles[i].XYZ()};
+}
+
+//! The derivative of the order (Nu, Nv) of a surface, the third and fourth through DN.
+gp_XYZ SurfaceDerivative(const Adaptor3d_Surface& S,
+                         const double             U,
+                         const double             V,
+                         const int                Nu,
+                         const int                Nv)
+{
+  return S.DN(U, V, Nu, Nv).XYZ();
+}
+
+//! The derivative (Nu, Nv) of the face along the spine, the contact moving at (DU, DV), (D2U, D2V).
+VJet SurfaceJet(const BlendFunc_SectionContact& C, const int Nu, const int Nv, const int Order)
+{
+  const Adaptor3d_Surface& S = *C.Surface;
+  VJet                     j;
+  j.V = SurfaceDerivative(S, C.U, C.V, Nu, Nv);
+  if (Order >= 1)
+  {
+    const gp_XYZ su = SurfaceDerivative(S, C.U, C.V, Nu + 1, Nv);
+    const gp_XYZ sv = SurfaceDerivative(S, C.U, C.V, Nu, Nv + 1);
+    j.D             = C.DU * su + C.DV * sv;
+    if (Order >= 2)
+      j.DD = C.DU * C.DU * SurfaceDerivative(S, C.U, C.V, Nu + 2, Nv)
+             + 2.0 * C.DU * C.DV * SurfaceDerivative(S, C.U, C.V, Nu + 1, Nv + 1)
+             + C.DV * C.DV * SurfaceDerivative(S, C.U, C.V, Nu, Nv + 2) + C.D2U * su + C.D2V * sv;
+  }
+  return j;
+}
+
+//! The curvature the section must have at the contact `C` to bend as its face does across the line
+//! of contact: the normal curvature of the face in the direction `Tangent` of the section, positive
+//! when the face bends toward `Inward` (the side of the section's chord), divided by the cosine of
+//! the angle between the face normal and `Inward` (Meusnier: the section plane holds the tangent
+//! but not always the face normal). No face, no bend.
+Jet ContactCurvature(const BlendFunc_SectionContact& C,
+                     const VJet&                     Tangent,
+                     const VJet&                     Inward,
+                     const int                       Order)
+{
+  if (C.Surface == nullptr)
+    return Jet();
+  const VJet su  = SurfaceJet(C, 1, 0, Order);
+  const VJet sv  = SurfaceJet(C, 0, 1, Order);
+  const VJet suu = SurfaceJet(C, 2, 0, Order);
+  const VJet suv = SurfaceJet(C, 1, 1, Order);
+  const VJet svv = SurfaceJet(C, 0, 2, Order);
+  VJet       n   = Unit(Cross(su, sv));
+  Jet        cs  = Dot(n, Inward);
+  if (cs.V < 0.0)
+  {
+    n  = Jet{-1.0, 0.0, 0.0} * n;
+    cs = -1.0 * cs;
+  }
+  // the tangent in the face's parameters: t = a Su + b Sv (least squares, t lies in the tangent
+  // plane)
+  const Jet e   = Dot(su, su);
+  const Jet f   = Dot(su, sv);
+  const Jet g   = Dot(sv, sv);
+  const Jet tu  = Dot(Tangent, su);
+  const Jet tv  = Dot(Tangent, sv);
+  const Jet det = e * g - f * f;
+  const Jet a   = (g * tu - f * tv) / det;
+  const Jet b   = (e * tv - f * tu) / det;
+  const Jet two{2.0, 0.0, 0.0};
+  const Jet second = a * a * Dot(suu, n) + two * a * b * Dot(suv, n) + b * b * Dot(svv, n);
+  const Jet first  = a * a * e + two * a * b * f + b * b * g;
+  return second / (first * cs);
+}
 } // namespace
 
 void BlendFunc::FamilyShape(const BlendFunc_SectionFamily& Family,
@@ -234,14 +393,15 @@ BlendFunc_CircleSpan BlendFunc::CircleSpanOf(const NCollection_Array1<gp_Pnt>& P
 
 //=================================================================================================
 
-void BlendFunc::FamilySection(const BlendFunc_SectionFamily& Family,
-                              const BlendFunc_CircleSpan&    Arc,
-                              NCollection_Array1<gp_Pnt>&    Poles,
-                              NCollection_Array1<double>&    Weights,
-                              NCollection_Array1<gp_Vec>*    DPoles,
-                              NCollection_Array1<double>*    DWeights,
-                              NCollection_Array1<gp_Vec>*    D2Poles,
-                              NCollection_Array1<double>*    D2Weights)
+void BlendFunc::FamilySection(const BlendFunc_SectionFamily&   Family,
+                              const BlendFunc_CircleSpan&      Arc,
+                              NCollection_Array1<gp_Pnt>&      Poles,
+                              NCollection_Array1<double>&      Weights,
+                              NCollection_Array1<gp_Vec>*      DPoles,
+                              NCollection_Array1<double>*      DWeights,
+                              NCollection_Array1<gp_Vec>*      D2Poles,
+                              NCollection_Array1<double>*      D2Weights,
+                              const BlendFunc_SectionContacts* Contacts)
 {
   const int  l      = Poles.Lower();
   const bool first  = Arc.Order >= 1 && DPoles != nullptr && DWeights != nullptr;
@@ -273,11 +433,54 @@ void BlendFunc::FamilySection(const BlendFunc_SectionFamily& Family,
   Poles(l + 4)   = Arc.Poles[2];
   Weights.Init(1.0);
   Weights(l + 2) = QuarticWeight(a, Arc.Weight);
+  // the middle pole off the meeting of the tangents, so the section bends at each contact point as
+  // its face does across the line of contact: the curvature of the rational quartic (weights 1, 1,
+  // wq, 1, 1) at its first pole is (3/4) wq h / (a L)^2, h the distance of the middle pole from the
+  // first tangent, L the length of that tangent to its meeting; the middle pole stands where the
+  // two tangent lines, each moved inward by its h, meet.
+  VJet bend;
+  bool bent = false;
+  // a section shrunk to a point (the faces meet tangent, the stripe runs out) has no tangents to
+  // bend along; its bend goes to zero with the square of its size
+  const bool sized = Arc.Poles[0].Distance(Arc.Poles[1]) > Precision::Confusion()
+                     && Arc.Poles[2].Distance(Arc.Poles[1]) > Precision::Confusion();
+  if (sized && Contacts != nullptr
+      && (Contacts->First.Surface != nullptr || Contacts->Last.Surface != nullptr))
+  {
+    const int  order = second ? 2 : (first ? 1 : 0);
+    const VJet p0    = PoleJet(Arc, 0);
+    const VJet pa    = PoleJet(Arc, 1);
+    const VJet p2    = PoleJet(Arc, 2);
+    const VJet t1    = pa - p0;
+    const VJet t2    = pa - p2;
+    const VJet u1    = Unit(t1);
+    const VJet u2    = Unit(t2);
+    const VJet c1    = p2 - p0;
+    const VJet c2    = p0 - p2;
+    const VJet m1    = Unit(c1 - Dot(c1, u1) * u1);
+    const VJet m2    = Unit(c2 - Dot(c2, u2) * u2);
+    const Jet  k1    = ContactCurvature(Contacts->First, u1, m1, order);
+    const Jet  k2    = ContactCurvature(Contacts->Last, u2, m2, order);
+    const Jet  wq    = Jet{1.0, 0.0, 0.0}
+                       * Jet{QuarticWeight(a, Arc.Weight),
+                             QuarticSlope(a) * Arc.DWeight,
+                             QuarticSlope(a) * Arc.D2Weight};
+    const Jet  lever{4.0 / 3.0 * a * a, 0.0, 0.0};
+    const Jet  h1 = lever * k1 * Dot(t1, t1) / wq;
+    const Jet  h2 = lever * k2 * Dot(t2, t2) / wq;
+    const Jet  c  = Dot(m1, m2);
+    const Jet  sn = Jet{1.0, 0.0, 0.0} - c * c;
+    bend          = ((h1 - c * h2) / sn) * m1 + ((h2 - c * h1) / sn) * m2;
+    bent          = true;
+    Poles(l + 2).ChangeCoord() += bend.V;
+  }
   if (first)
   {
     (*DPoles)(l)     = Arc.DPoles[0];
     (*DPoles)(l + 1) = BetweenD(Arc.DPoles[0], Arc.DPoles[1], a);
     (*DPoles)(l + 2) = Arc.DPoles[1];
+    if (bent)
+      (*DPoles)(l + 2) += gp_Vec(bend.D);
     (*DPoles)(l + 3) = BetweenD(Arc.DPoles[2], Arc.DPoles[1], a);
     (*DPoles)(l + 4) = Arc.DPoles[2];
     DWeights->Init(0.0);
@@ -288,6 +491,8 @@ void BlendFunc::FamilySection(const BlendFunc_SectionFamily& Family,
     (*D2Poles)(l)     = Arc.D2Poles[0];
     (*D2Poles)(l + 1) = BetweenD(Arc.D2Poles[0], Arc.D2Poles[1], a);
     (*D2Poles)(l + 2) = Arc.D2Poles[1];
+    if (bent)
+      (*D2Poles)(l + 2) += gp_Vec(bend.DD);
     (*D2Poles)(l + 3) = BetweenD(Arc.D2Poles[2], Arc.D2Poles[1], a);
     (*D2Poles)(l + 4) = Arc.D2Poles[2];
     D2Weights->Init(0.0);
@@ -307,7 +512,8 @@ void BlendFunc::SectionOf(const BlendFunc_SectionFamily&     Family,
                           const double                       Rayon,
                           const gp_Pnt&                      Center,
                           NCollection_Array1<gp_Pnt>&        Poles,
-                          NCollection_Array1<double>&        Weights)
+                          NCollection_Array1<double>&        Weights,
+                          const BlendFunc_SectionContacts*   Contacts)
 {
   if (Family.IsCircle())
   {
@@ -324,7 +530,8 @@ void BlendFunc::SectionOf(const BlendFunc_SectionFamily&     Family,
                 nullptr,
                 nullptr,
                 nullptr,
-                nullptr);
+                nullptr,
+                Contacts);
 }
 
 //=================================================================================================
@@ -348,7 +555,8 @@ bool BlendFunc::SectionOf(const BlendFunc_SectionFamily&     Family,
                           NCollection_Array1<gp_Pnt>&        Poles,
                           NCollection_Array1<gp_Vec>&        DPoles,
                           NCollection_Array1<double>&        Weights,
-                          NCollection_Array1<double>&        DWeights)
+                          NCollection_Array1<double>&        DWeights,
+                          const BlendFunc_SectionContacts*   Contacts)
 {
   if (Family.IsCircle())
     return GeomFill::GetCircle(TConv,
@@ -400,7 +608,8 @@ bool BlendFunc::SectionOf(const BlendFunc_SectionFamily&     Family,
                 &DPoles,
                 &DWeights,
                 nullptr,
-                nullptr);
+                nullptr,
+                Contacts);
   return done;
 }
 
@@ -434,7 +643,8 @@ bool BlendFunc::SectionOf(const BlendFunc_SectionFamily&     Family,
                           NCollection_Array1<gp_Vec>&        D2Poles,
                           NCollection_Array1<double>&        Weights,
                           NCollection_Array1<double>&        DWeights,
-                          NCollection_Array1<double>&        D2Weights)
+                          NCollection_Array1<double>&        D2Weights,
+                          const BlendFunc_SectionContacts*   Contacts)
 {
   if (Family.IsCircle())
     return GeomFill::GetCircle(TConv,
@@ -506,7 +716,8 @@ bool BlendFunc::SectionOf(const BlendFunc_SectionFamily&     Family,
                 &DPoles,
                 &DWeights,
                 &D2Poles,
-                &D2Weights);
+                &D2Weights,
+                Contacts);
   return done;
 }
 

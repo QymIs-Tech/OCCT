@@ -87,14 +87,15 @@ public:
   //! derivatives to the order of `Arc`: a conic keeps the poles of the arc with its own middle
   //! weight; a curvature-continuous section puts a pole a share `Leg` of each tangent from its
   //! contact point and weights its middle so its shoulder is the arc's.
-  Standard_EXPORT static void FamilySection(const BlendFunc_SectionFamily& Family,
-                                            const BlendFunc_CircleSpan&    Arc,
-                                            NCollection_Array1<gp_Pnt>&    Poles,
-                                            NCollection_Array1<double>&    Weights,
-                                            NCollection_Array1<gp_Vec>*    DPoles,
-                                            NCollection_Array1<double>*    DWeights,
-                                            NCollection_Array1<gp_Vec>*    D2Poles,
-                                            NCollection_Array1<double>*    D2Weights);
+  Standard_EXPORT static void FamilySection(const BlendFunc_SectionFamily&   Family,
+                                            const BlendFunc_CircleSpan&      Arc,
+                                            NCollection_Array1<gp_Pnt>&      Poles,
+                                            NCollection_Array1<double>&      Weights,
+                                            NCollection_Array1<gp_Vec>*      DPoles,
+                                            NCollection_Array1<double>*      DWeights,
+                                            NCollection_Array1<gp_Vec>*      D2Poles,
+                                            NCollection_Array1<double>*      D2Weights,
+                                            const BlendFunc_SectionContacts* Contacts = nullptr);
 
   //! THE SECTION OF A FILLET OF THE FAMILY `Family`, as `GeomFill::GetCircle` lays the arc: the arc
   //! itself for the circle, in the conversion `TConv`; any other family laid over the arc of one
@@ -110,7 +111,8 @@ public:
                                         const double                       Rayon,
                                         const gp_Pnt&                      Center,
                                         NCollection_Array1<gp_Pnt>&        Poles,
-                                        NCollection_Array1<double>&        Weights);
+                                        NCollection_Array1<double>&        Weights,
+                                        const BlendFunc_SectionContacts*   Contacts = nullptr);
 
   //! The section and its first derivatives (as the first-order `GeomFill::GetCircle`).
   Standard_EXPORT static bool SectionOf(const BlendFunc_SectionFamily&     Family,
@@ -132,7 +134,8 @@ public:
                                         NCollection_Array1<gp_Pnt>&        Poles,
                                         NCollection_Array1<gp_Vec>&        DPoles,
                                         NCollection_Array1<double>&        Weights,
-                                        NCollection_Array1<double>&        DWeights);
+                                        NCollection_Array1<double>&        DWeights,
+                                        const BlendFunc_SectionContacts*   Contacts = nullptr);
 
   //! The section and its first and second derivatives (as the second-order `GeomFill::GetCircle`).
   Standard_EXPORT static bool SectionOf(const BlendFunc_SectionFamily&     Family,
@@ -163,7 +166,8 @@ public:
                                         NCollection_Array1<gp_Vec>&        D2Poles,
                                         NCollection_Array1<double>&        Weights,
                                         NCollection_Array1<double>&        DWeights,
-                                        NCollection_Array1<double>&        D2Weights);
+                                        NCollection_Array1<double>&        D2Weights,
+                                        const BlendFunc_SectionContacts*   Contacts = nullptr);
 
   //! Used to obtain the next level of continuity.
   Standard_EXPORT static GeomAbs_Shape NextShape(const GeomAbs_Shape S);
