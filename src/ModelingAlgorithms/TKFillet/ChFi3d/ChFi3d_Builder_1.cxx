@@ -645,6 +645,11 @@ ChFiDS_ErrorStatus ChFi3d_Builder::StripeStatus(const int IC) const
       break;
     }
   }
+  // a contour past those held, and a stripe met by ChFi3d_StripeEdgeInter, may hold no spine: an error, not a fall
+  if (st.IsNull() || st->Spine().IsNull())
+  {
+    return ChFiDS_Error;
+  }
   ChFiDS_ErrorStatus stat = st->Spine()->ErrorStatus();
   return stat;
 }
