@@ -850,10 +850,11 @@ bool ChFi3d_Builder::StripeOrientations(const occ::handle<ChFiDS_Spine>& Spine,
   }
   Of1 = ff1.Orientation();
   ff1.Orientation(TopAbs_FORWARD);
-  Sb1.Initialize(ff1);
+  // unbounded: the side is read off the surfaces at the edge alone (as in ChFi3d_EdgeState)
+  Sb1.Initialize(ff1, false);
   Of2 = ff2.Orientation();
   ff2.Orientation(TopAbs_FORWARD);
-  Sb2.Initialize(ff2);
+  Sb2.Initialize(ff2, false);
 
   ChoixConge = ChFi3d::ConcaveSide(Sb1, Sb2, Spine->Edges(1), Or1, Or2);
   Or1        = TopAbs::Compose(Or1, Of1);

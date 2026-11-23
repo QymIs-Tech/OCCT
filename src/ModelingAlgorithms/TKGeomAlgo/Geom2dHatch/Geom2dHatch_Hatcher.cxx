@@ -155,8 +155,10 @@ void Geom2dHatch_Hatcher::KeepSegments(const bool Keep)
 int Geom2dHatch_Hatcher::AddElement(const Geom2dAdaptor_Curve& Curve,
                                     const TopAbs_Orientation   Orientation)
 {
-  int IndE;
-  for (IndE = 1; IndE <= myNbElements && myElements.IsBound(IndE); IndE++)
+  // the first free index: past the last where none is free below it, which the count of the map tells at once (the
+  // walk through every bound index was the cubic part of a rounding of 1568 edges: 626 thousand calls, 6.7 us each)
+  int IndE = myElements.Extent() == myNbElements ? myNbElements + 1 : 1;
+  for (; IndE <= myNbElements && myElements.IsBound(IndE); IndE++)
   {
     ;
   }
@@ -261,8 +263,9 @@ void Geom2dHatch_Hatcher::ClrElements()
 
 int Geom2dHatch_Hatcher::AddHatching(const Geom2dAdaptor_Curve& Curve)
 {
-  int IndH;
-  for (IndH = 1; IndH <= myNbHatchings && myHatchings.IsBound(IndH); IndH++)
+  // the first free index, as for an element
+  int IndH = myHatchings.Extent() == myNbHatchings ? myNbHatchings + 1 : 1;
+  for (; IndH <= myNbHatchings && myHatchings.IsBound(IndH); IndH++)
   {
     ;
   }

@@ -47,6 +47,9 @@ public:
 
   Standard_EXPORT bool IsBound(const int K) const;
 
+  //! Returns how many elements are bound.
+  int Extent() const { return myMap.Extent(); }
+
   Standard_EXPORT bool UnBind(const int K);
 
   Standard_EXPORT const Geom2dHatch_Element& Find(const int K) const;
