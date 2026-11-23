@@ -813,6 +813,12 @@ double GetNextParamOnPC(const occ::handle<Geom2d_Curve>& aPC,
     while (!nextPntOnEdge && startPar < lP)
     {
       gp_Pnt2d pnt;
+      // a step under the spacing of doubles at the parameter moves nothing: an edge two ulp long walked by a thousandth
+      // of its range never left its start (a check of a face holding such a loop ran forever)
+      if (startPar + dP == startPar)
+      {
+        break;
+      }
       startPar += dP;
       aPC->D0(startPar, pnt);
       if (std::abs(aPRef.X() - pnt.X()) < tolU && std::abs(aPRef.Y() - pnt.Y()) < tolV)
@@ -844,6 +850,11 @@ double GetNextParamOnPC(const occ::handle<Geom2d_Curve>& aPC,
     while (!nextPntOnEdge && startPar > fP)
     {
       gp_Pnt2d pnt;
+      // a step that moves nothing ends the walk, as above
+      if (startPar - dP == startPar)
+      {
+        break;
+      }
       startPar -= dP;
       aPC->D0(startPar, pnt);
       if (std::abs(aPRef.X() - pnt.X()) < tolU && std::abs(aPRef.Y() - pnt.Y()) < tolV)
