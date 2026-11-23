@@ -12,6 +12,15 @@
 // commercial license or contractual agreement.
 
 #include <gtest/gtest.h>
+#include <cmath>
+#include <gp_Pnt2d.hxx>
+#include <ShapeUpgrade_UnifySameDomain.hxx>
+#include <GProp_GProps.hxx>
+#include <GC_MakeArcOfCircle.hxx>
+#include <BRepGProp.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
 
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
@@ -1026,4 +1035,73 @@ TEST(BRepOffset_MakeOffsetTest, ThickSolid_CircleToOctagonLoft)
 
   // Octagon is closer to a circle, corners are less sharp
   EXPECT_TRUE(aThickMaker.IsDone()) << "ThickSolid on circle-to-octagon loft failed.";
+}
+
+//! The part of a plate 5 thick whose outline is three circles R5 about (-15, 0), (15, 0) and (0, 30) joined by the
+//! lines touching them, with a boss R5 10 high united on each corner about the same centre: the wall of a boss and the
+//! round corner of the plate are one cylinder, which runs on tangent into the flat sides of the plate.
+static TopoDS_Shape PlateWithBossesOnItsCorners()
+{
+  const double R = 5.0;
+  const gp_Pnt2d C[3] = {gp_Pnt2d(-15, 0), gp_Pnt2d(15, 0), gp_Pnt2d(0, 30)};
+  BRepBuilderAPI_MakeWire aWire;
+  for (int i = 0; i < 3; ++i)
+  {
+    const gp_Pnt2d a = C[i], b = C[(i + 1) % 3], c = C[(i + 2) % 3];
+    const double   dx = b.X() - a.X(), dy = b.Y() - a.Y(), l = std::hypot(dx, dy);
+    const gp_Pnt   p0(a.X() + R * dy / l, a.Y() - R * dx / l, 0), p1(b.X() + R * dy / l, b.Y() - R * dx / l, 0);
+    aWire.Add(BRepBuilderAPI_MakeEdge(p0, p1).Edge());
+    const double ex = c.X() - b.X(), ey = c.Y() - b.Y(), el = std::hypot(ex, ey);
+    const gp_Pnt q(b.X() + R * ey / el, b.Y() - R * ex / el, 0);
+    const gp_Circ aCirc(gp_Ax2(gp_Pnt(b.X(), b.Y(), 0), gp_Dir(0, 0, 1)), R);
+    aWire.Add(BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(aCirc, p1, q, true).Value()).Edge());
+  }
+  TopoDS_Shape aBody =
+    BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(aWire.Wire()).Face(), gp_Vec(0, 0, 5)).Shape();
+  for (int i = 0; i < 3; ++i)
+  {
+    const TopoDS_Shape aBoss =
+      BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(C[i].X(), C[i].Y(), 0), gp_Dir(0, 0, 1)), R, 10).Shape();
+    aBody = BRepAlgoAPI_Fuse(aBody, aBoss).Shape();
+  }
+  ShapeUpgrade_UnifySameDomain aUnify(aBody, true, true, false);
+  aUnify.Build();
+  return aUnify.Shape();
+}
+
+// A shell of the plate with bosses, opened at the top of each boss and then of two and three, 2 thick inward. The seam
+// of a boss cuts the edge where it meets the plate, and the tube of the piece before the seam runs into the offset of
+// the flat side beyond it; the seam of a corner cuts the edge its cylinder shares with the bottom in two. Red: the
+// shell was not done (no face kept) or came out broken (5938.72 mm^3). The volumes are worked out by slices of the
+// cavity and a Monte Carlo of 2e7 points (1278.95 +- 0.56 against 1278.8975 for one top opened).
+TEST(BRepOffset_MakeOffsetTest, ThickSolid_PlateWithBossesSeamSplitsJunction)
+{
+  const TopoDS_Shape aBody = PlateWithBossesOnItsCorners();
+  NCollection_List<TopoDS_Shape> aTops;
+  for (TopExp_Explorer anExp(aBody, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    GProp_GProps aProps;
+    BRepGProp::SurfaceProperties(anExp.Current(), aProps);
+    if (BRepAdaptor_Surface(TopoDS::Face(anExp.Current())).GetType() == GeomAbs_Plane
+        && std::abs(aProps.CentreOfMass().Z() - 10.0) < 1.e-6)
+    {
+      aTops.Append(anExp.Current());
+    }
+  }
+  ASSERT_EQ(aTops.Extent(), 3) << "the tops of the three bosses";
+  const double aWant[3] = {4968.9498, 4912.4011, 4855.8524};
+  NCollection_List<TopoDS_Shape> anOpened;
+  int                            aCount = 0;
+  for (NCollection_List<TopoDS_Shape>::Iterator anIt(aTops); anIt.More(); anIt.Next())
+  {
+    anOpened.Append(anIt.Value());
+    BRepOffsetAPI_MakeThickSolid aShell;
+    aShell.MakeThickSolidByJoin(aBody, anOpened, -2.0, 1.e-3);
+    ASSERT_TRUE(aShell.IsDone()) << aCount + 1 << " tops opened";
+    EXPECT_TRUE(BRepCheck_Analyzer(aShell.Shape()).IsValid()) << aCount + 1 << " tops opened";
+    GProp_GProps aProps;
+    BRepGProp::VolumeProperties(aShell.Shape(), aProps);
+    EXPECT_NEAR(aProps.Mass(), aWant[aCount], 1.e-3) << aCount + 1 << " tops opened";
+    ++aCount;
+  }
 }

@@ -25,6 +25,7 @@
 #include <BRepLib_MakeVertex.hxx>
 #include <BRepOffset_Analyse.hxx>
 #include <BRepOffset_Inter3d.hxx>
+#include <Bnd_Box.hxx>
 #include <BRepOffset_Interval.hxx>
 #include <NCollection_List.hxx>
 #include <BRepOffset_Offset.hxx>
@@ -277,6 +278,11 @@ void BRepOffset_Inter3d::ConnexIntByArc(const NCollection_List<TopoDS_Shape>& /*
   // etape 1 : Intersection of faces // corresponding to the initial faces
   //           separated by a concave edge if offset > 0, otherwise convex.
   //---------------------------------------------------------------------
+  // Two faces may share more than one edge - a round face whose seam cuts the edge it shares with a flat one: each
+  // edge is intersected on its own, the result trimmed to it (Inter3D with it as RefEdge). Marked done by the pair,
+  // the second edge of a cylinder and a bottom cut by the seam of the cylinder was never intersected, the bottom was
+  // left untrimmed and the shell of a plate with bosses came out broken (5938.72 mm^3 for 4968.95).
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> anEdgesDone;
   for (; Exp.More(); Exp.Next(), aPSIntF.Next())
   {
     if (!aPSIntF.More())
@@ -291,18 +297,15 @@ void BRepOffset_Inter3d::ConnexIntByArc(const NCollection_List<TopoDS_Shape>& /*
       // edge is of the proper type , return adjacent faces.
       //-----------------------------------------------------------
       const NCollection_List<TopoDS_Shape>& Anc = Analyse.Ancestors(E);
-      if (Anc.Extent() == 2)
+      if (Anc.Extent() == 2 && anEdgesDone.Add(E))
       {
 
         const TopoDS_Face& InitF1 = TopoDS::Face(Anc.First());
         const TopoDS_Face& InitF2 = TopoDS::Face(Anc.Last());
         F1                        = TopoDS::Face(InitOffsetFace.Image(InitF1).First());
         F2                        = TopoDS::Face(InitOffsetFace.Image(InitF2).First());
-        if (!IsDone(F1, F2))
-        {
-          BRepOffset_Tool::Inter3D(F1, F2, LInt1, LInt2, mySide, E, InitF1, InitF2);
-          Store(F1, F2, LInt1, LInt2);
-        }
+        BRepOffset_Tool::Inter3D(F1, F2, LInt1, LInt2, mySide, E, InitF1, InitF2);
+        Store(F1, F2, LInt1, LInt2);
       }
     }
   }
@@ -436,6 +439,63 @@ void BRepOffset_Inter3d::ConnexIntByArc(const NCollection_List<TopoDS_Shape>& /*
             }
           }
         }
+      }
+    }
+  }
+  //---------------------------------------------------------------------
+  // etape 3 : a tube with the offset faces its box reaches that no vertex of its edge leads to: the seam of a round
+  //           face cutting the edge of a boss on a plate, the tube of the piece before the seam runs into the offset
+  //           of the flat side beyond the seam (0.528 mm off it, the offset 2) and no loop of that side closed - the
+  //           shell of the plate with bosses came out empty. A face tangent to the edge's own faces is left alone,
+  //           as in etape 2.
+  //---------------------------------------------------------------------
+  NCollection_List<TopoDS_Shape> anOffsetFaces;
+  for (TopExp_Explorer aFE(ShapeInit, TopAbs_FACE); aFE.More(); aFE.Next())
+  {
+    if (InitOffsetFace.HasImage(aFE.Current()))
+    {
+      anOffsetFaces.Append(aFE.Current());
+    }
+  }
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aTubesDone;
+  for (Exp.Init(ShapeInit, TopAbs_EDGE); Exp.More(); Exp.Next())
+  {
+    const TopoDS_Edge& E1 = TopoDS::Edge(Exp.Current());
+    if (!InitOffsetFace.HasImage(E1) || !aTubesDone.Add(E1))
+    {
+      continue;
+    }
+    F1 = TopoDS::Face(InitOffsetFace.Image(E1).First());
+    const NCollection_List<TopoDS_Shape>& AncE1 = Analyse.Ancestors(E1);
+    Bnd_Box                               aTubeBox;
+    BRepBndLib::Add(F1, aTubeBox);
+    for (it.Initialize(anOffsetFaces); it.More(); it.Next())
+    {
+      const TopoDS_Face& InitF2 = TopoDS::Face(it.Value());
+      bool               own    = false;
+      for (NCollection_List<TopoDS_Shape>::Iterator anc(AncE1); anc.More(); anc.Next())
+      {
+        own = own || InitF2.IsSame(anc.Value());
+      }
+      if (own)
+      {
+        continue;
+      }
+      F2 = TopoDS::Face(InitOffsetFace.Image(InitF2).First());
+      if (IsDone(F1, F2))
+      {
+        continue;
+      }
+      Bnd_Box aFaceBox;
+      BRepBndLib::Add(F2, aFaceBox);
+      if (aTubeBox.IsOut(aFaceBox))
+      {
+        continue;
+      }
+      BRepOffset_Tool::Inter3D(F1, F2, LInt1, LInt2, mySide, NullEdge, NullFace, NullFace);
+      if (!LInt1.IsEmpty())
+      {
+        Store(F1, F2, LInt1, LInt2);
       }
     }
   }
