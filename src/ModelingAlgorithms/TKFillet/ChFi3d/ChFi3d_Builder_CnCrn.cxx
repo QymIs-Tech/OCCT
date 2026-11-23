@@ -3208,7 +3208,9 @@ void ChFi3d_Builder::PerformMoreThreeCorner(const int Jndex, const int nconges)
           // position, not in tangency - tangent to the face and to the bevels at once it folded over (a block of 10, its
           // corner of three bevels of 2 standing back 5: the normal of its middle pointed into the body; held in position,
           // it meets the bevels to 0.011-0.063 deg and the faces at 44.6-45.9 deg, as the bevels do)
-          if (!occ::down_cast<ChFiDS_ChamfSpine>(CD.Value(ic)->Spine()).IsNull() && !tangentregul(ic)
+          // an edge of the corner with no blend of its own has no stripe here: it is not a bevel
+          if (!CD.Value(ic).IsNull() && !occ::down_cast<ChFiDS_ChamfSpine>(CD.Value(ic)->Spine()).IsNull()
+              && !tangentregul(ic)
               && !tangentregul(icplus) && !isG1.Value(ic))
           {
             Order.SetValue(n3d, 0);
