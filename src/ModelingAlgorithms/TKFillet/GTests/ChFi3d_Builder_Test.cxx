@@ -1,0 +1,375 @@
+// Copyright (c) 2026 OPEN CASCADE SAS
+//
+// This file is part of Open CASCADE Technology software library.
+//
+// This library is free software; you can redistribute it and/or modify it under
+// the terms of the GNU Lesser General Public License version 2.1 as published
+// by the Free Software Foundation, with special exception defined in the file
+// OCCT_LGPL_EXCEPTION.txt. Consult the file LICENSE_LGPL_21.txt included in OCCT
+// distribution for complete text of the license and disclaimer of any warranty.
+//
+// Alternatively, this file may be used under the terms of Open CASCADE
+// commercial license or contractual agreement.
+
+// The fillets and chamfers the builder lays on demand: edges asked only, corners standing back, a
+// section family other than the circle on stripes of faces and of edges, the corner of a bevel
+// beside an edge with no blend of its own.
+
+#include <BlendFunc_SectionFamily.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepFilletAPI_MakeChamfer.hxx>
+#include <BRepFilletAPI_MakeFillet.hxx>
+#include <BRepGProp.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeSphere.hxx>
+#include <BRep_Tool.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepLProp_SLProps.hxx>
+#include <Geom2d_Curve.hxx>
+#include <gp_Dir.hxx>
+#include <gp_Pnt2d.hxx>
+#include <GProp_GProps.hxx>
+#include <NCollection_IndexedDataMap.hxx>
+#include <NCollection_List.hxx>
+#include <Standard_DomainError.hxx>
+#include <TopExp.hxx>
+#include <TopExp_Explorer.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
+#include <TopoDS.hxx>
+#include <TopoDS_Edge.hxx>
+#include <TopoDS_Shape.hxx>
+#include <TopoDS_Vertex.hxx>
+#include <gp_Pnt.hxx>
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+namespace
+{
+//! The volume of a shape.
+double Volume(const TopoDS_Shape& theShape)
+{
+  GProp_GProps aProps;
+  BRepGProp::VolumeProperties(theShape, aProps);
+  return aProps.Mass();
+}
+
+//! The edges of `theShape` with an end within `theTol` of `theAt`.
+std::vector<TopoDS_Edge> EdgesAt(const TopoDS_Shape& theShape, const gp_Pnt& theAt, const double theTol = 1.e-6)
+{
+  std::vector<TopoDS_Edge> anEdges;
+  NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher> aMap;
+  TopExp::MapShapesAndAncestors(theShape, TopAbs_EDGE, TopAbs_FACE, aMap);
+  for (int i = 1; i <= aMap.Extent(); i++)
+  {
+    const TopoDS_Edge& anEdge = TopoDS::Edge(aMap.FindKey(i));
+    TopoDS_Vertex      aFirst, aLast;
+    TopExp::Vertices(anEdge, aFirst, aLast);
+    if (aFirst.IsNull() || aLast.IsNull())
+    {
+      continue;
+    }
+    if (BRep_Tool::Pnt(aFirst).Distance(theAt) < theTol || BRep_Tool::Pnt(aLast).Distance(theAt) < theTol)
+    {
+      anEdges.push_back(anEdge);
+    }
+  }
+  return anEdges;
+}
+
+//! The edge of `theShape` whose middle lies within `theTol` of `theAt`.
+TopoDS_Edge EdgeThrough(const TopoDS_Shape& theShape, const gp_Pnt& theAt, const double theTol = 1.e-6)
+{
+  for (TopExp_Explorer anExp(theShape, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+    double             aFirst, aLast;
+    const auto         aCurve = BRep_Tool::Curve(anEdge, aFirst, aLast);
+    if (!aCurve.IsNull() && aCurve->Value(0.5 * (aFirst + aLast)).Distance(theAt) < theTol)
+    {
+      return anEdge;
+    }
+  }
+  return TopoDS_Edge();
+}
+
+//! The largest angle, in degrees, between the normals of the two faces of `theEdge` at points along
+//! it, read on each face's own curve of the edge.
+double LargestKink(const TopoDS_Edge& theEdge, const TopoDS_Face& theFirst, const TopoDS_Face& theSecond)
+{
+  double aKink = 0.0;
+  double aFirst, aLast;
+  BRep_Tool::Range(theEdge, aFirst, aLast);
+  for (int k = 1; k < 20; k++)
+  {
+    const double t = aFirst + (aLast - aFirst) * k / 20.0;
+    gp_Dir       aNormals[2];
+    bool         aRead = true;
+    int          j     = 0;
+    for (const TopoDS_Face& aFace : {theFirst, theSecond})
+    {
+      double     aF, aL;
+      const auto aPCurve = BRep_Tool::CurveOnSurface(theEdge, aFace, aF, aL);
+      if (aPCurve.IsNull())
+      {
+        aRead = false;
+        break;
+      }
+      const gp_Pnt2d       aUV = aPCurve->Value(t);
+      BRepAdaptor_Surface  aSurface(aFace);
+      BRepLProp_SLProps    aProps(aSurface, aUV.X(), aUV.Y(), 1, 1.e-7);
+      if (!aProps.IsNormalDefined())
+      {
+        aRead = false;
+        break;
+      }
+      aNormals[j] = aProps.Normal();
+      if (aFace.Orientation() == TopAbs_REVERSED)
+      {
+        aNormals[j].Reverse();
+      }
+      j++;
+    }
+    if (aRead)
+    {
+      aKink = std::max(aKink, aNormals[0].Angle(aNormals[1]) * 180.0 / M_PI);
+    }
+  }
+  return aKink;
+}
+
+//! How many edges of `theShape` join two faces at an angle: their normals more than 1.5 deg apart
+//! somewhere along the edge.
+int SharpEdges(const TopoDS_Shape& theShape)
+{
+  NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher> aMap;
+  TopExp::MapShapesAndAncestors(theShape, TopAbs_EDGE, TopAbs_FACE, aMap);
+  int aSharp = 0;
+  for (int i = 1; i <= aMap.Extent(); i++)
+  {
+    const NCollection_List<TopoDS_Shape>& aFaces = aMap(i);
+    if (aFaces.Extent() != 2 || aFaces.First().IsSame(aFaces.Last()))
+    {
+      continue;
+    }
+    if (LargestKink(TopoDS::Edge(aMap.FindKey(i)), TopoDS::Face(aFaces.First()), TopoDS::Face(aFaces.Last())) > 1.5)
+    {
+      aSharp++;
+    }
+  }
+  return aSharp;
+}
+
+//! A box of 20 with its upright edge at (20, 20) rounded R5: its top edges at that corner go on
+//! tangent into the arc of the rounding.
+TopoDS_Shape RoundedBox()
+{
+  const TopoDS_Shape       aBox = BRepPrimAPI_MakeBox(20.0, 20.0, 20.0).Shape();
+  BRepFilletAPI_MakeFillet aRound(aBox);
+  aRound.Add(5.0, EdgeThrough(aBox, gp_Pnt(20.0, 20.0, 10.0)));
+  return aRound.Shape();
+}
+} // namespace
+
+// The edges asked only: a top edge going on tangent into a rounded corner rounds alone where the
+// tangent propagation is off, and takes its tangent chain where it is on.
+TEST(ChFi3d_BuilderTest, TangentPropagationOffRoundsTheEdgesAskedOnly)
+{
+  const TopoDS_Shape aRounded = RoundedBox();
+  const TopoDS_Edge  aTop     = EdgeThrough(aRounded, gp_Pnt(7.5, 20.0, 20.0));
+  ASSERT_FALSE(aTop.IsNull());
+  BRepFilletAPI_MakeFillet anOn(aRounded);
+  anOn.Add(1.0, aTop);
+  BRepFilletAPI_MakeFillet anOff(aRounded);
+  anOff.SetTangentPropagation(false);
+  anOff.Add(1.0, aTop);
+  EXPECT_EQ(anOn.NbEdges(1), 3);
+  EXPECT_EQ(anOff.NbEdges(1), 1);
+  anOff.Build();
+  ASSERT_TRUE(anOff.IsDone());
+  EXPECT_TRUE(BRepCheck_Analyzer(anOff.Shape()).IsValid());
+}
+
+// A corner of three fillets standing back from its vertex builds and differs from the ball; past
+// the edges beside the corner it is refused.
+TEST(ChFi3d_BuilderTest, CornerOfFilletsStandsBackAsAskedAndNotPastItsEdges)
+{
+  const TopoDS_Shape             aBox    = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
+  const std::vector<TopoDS_Edge> aCorner = EdgesAt(aBox, gp_Pnt(10.0, 10.0, 10.0));
+  ASSERT_EQ(aCorner.size(), 3u);
+  const auto aRounded = [&](const double theSetback) {
+    BRepFilletAPI_MakeFillet aFillet(aBox);
+    aFillet.SetCornerSetback(theSetback);
+    for (const TopoDS_Edge& anEdge : aCorner)
+    {
+      aFillet.Add(1.0, anEdge);
+    }
+    aFillet.Build();
+    return aFillet.IsDone() && BRepCheck_Analyzer(aFillet.Shape()).IsValid() ? Volume(aFillet.Shape()) : -1.0;
+  };
+  const double aBall = aRounded(0.0);
+  const double aBack = aRounded(2.0);
+  ASSERT_GT(aBall, 0.0);
+  ASSERT_GT(aBack, 0.0);
+  EXPECT_GT(std::abs(aBack - aBall), 1.e-6);
+  EXPECT_LT(aRounded(11.0), 0.0);
+}
+
+// A conic of the shoulder of the arc across a right angle is the arc; a curvature-continuous section
+// takes off within a hundredth of what the arc takes off; a shoulder or a leg out of range is
+// refused where the section is set.
+TEST(ChFi3d_BuilderTest, SectionFamiliesOnAStraightEdgeAndTheirRange)
+{
+  const TopoDS_Shape aBox  = BRepPrimAPI_MakeBox(30.0, 10.0, 10.0).Shape();
+  const TopoDS_Edge  anEdge = EdgeThrough(aBox, gp_Pnt(15.0, 0.0, 10.0));
+  ASSERT_FALSE(anEdge.IsNull());
+  const auto aTaken = [&](const BlendFunc_SectionFamily& theFamily) {
+    BRepFilletAPI_MakeFillet aFillet(aBox);
+    aFillet.Add(2.0, anEdge);
+    aFillet.SetSection(theFamily, 1);
+    aFillet.Build();
+    return aFillet.IsDone() && BRepCheck_Analyzer(aFillet.Shape()).IsValid() ? Volume(aBox) - Volume(aFillet.Shape())
+                                                                            : -1.0;
+  };
+  BlendFunc_SectionFamily aCircle;
+  BlendFunc_SectionFamily aConic;
+  aConic.Kind = BlendFunc_ConicSection;
+  aConic.Rho  = std::sqrt(2.0) - 1.0;
+  BlendFunc_SectionFamily aSmooth;
+  aSmooth.Kind = BlendFunc_CurvatureContinuousSection;
+  const double anArc = aTaken(aCircle);
+  ASSERT_GT(anArc, 0.0);
+  EXPECT_NEAR(aTaken(aConic), anArc, 1.e-6);
+  EXPECT_NEAR(aTaken(aSmooth), anArc, 1.e-2 * anArc);
+  BlendFunc_SectionFamily aShoulderOut = aConic;
+  aShoulderOut.Rho                     = 1.0;
+  BlendFunc_SectionFamily aLegOut      = aSmooth;
+  aLegOut.Leg                          = 0.5;
+  BRepFilletAPI_MakeFillet aFillet(aBox);
+  aFillet.Add(2.0, anEdge);
+  EXPECT_THROW(aFillet.SetSection(aShoulderOut, 1), Standard_DomainError);
+  EXPECT_THROW(aFillet.SetSection(aLegOut, 1), Standard_DomainError);
+}
+
+// A ball R10 standing on a plate, its foot rounded R2, the rounding running onto the plate's edge:
+// every family meets itself tangent where its stripe leaves the plate's top for the edge - as many
+// sharp edges as the arc's body (laid to the edge itself a conic folded there 2.0 to 9.9 deg).
+TEST(ChFi3d_BuilderTest, SectionFamilyRunsOntoAnEdgeWithoutAFold)
+{
+  const TopoDS_Shape aPlate = BRepPrimAPI_MakeBox(gp_Pnt(-20.0, -20.0, -15.0), gp_Pnt(20.0, 20.0, 0.0)).Shape();
+  const TopoDS_Shape aBall  = BRepPrimAPI_MakeSphere(gp_Pnt(9.0, 0.0, 0.0), 10.0).Shape();
+  const TopoDS_Shape aBody  = BRepAlgoAPI_Fuse(aPlate, aBall).Shape();
+  std::vector<TopoDS_Edge> aFoot;
+  for (TopExp_Explorer anExp(aBody, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    double     aFirst, aLast;
+    const auto aCurve = BRep_Tool::Curve(TopoDS::Edge(anExp.Current()), aFirst, aLast);
+    if (aCurve.IsNull())
+    {
+      continue;
+    }
+    const gp_Pnt aMid = aCurve->Value(0.37 * aFirst + 0.63 * aLast);
+    if (std::abs(aMid.Z()) < 1.e-6 && std::hypot(aMid.X() - 9.0, aMid.Y()) < 10.5)
+    {
+      aFoot.push_back(TopoDS::Edge(anExp.Current()));
+    }
+  }
+  ASSERT_FALSE(aFoot.empty());
+  const auto aSharp = [&](const BlendFunc_SectionFamily& theFamily) {
+    BRepFilletAPI_MakeFillet aFillet(aBody);
+    aFillet.Add(2.0, aFoot.front());
+    for (int i = 1; i <= aFillet.NbContours(); i++)
+    {
+      aFillet.SetSection(theFamily, i);
+    }
+    aFillet.Build();
+    return aFillet.IsDone() && BRepCheck_Analyzer(aFillet.Shape()).IsValid() ? SharpEdges(aFillet.Shape()) : -1;
+  };
+  const int anArc = aSharp(BlendFunc_SectionFamily());
+  ASSERT_GE(anArc, 0);
+  for (const double aRho : {0.3, 0.5, 0.7})
+  {
+    BlendFunc_SectionFamily aConic;
+    aConic.Kind = BlendFunc_ConicSection;
+    aConic.Rho  = aRho;
+    EXPECT_EQ(aSharp(aConic), anArc) << "a conic of " << aRho;
+  }
+  BlendFunc_SectionFamily aSmooth;
+  aSmooth.Kind = BlendFunc_CurvatureContinuousSection;
+  EXPECT_EQ(aSharp(aSmooth), anArc);
+}
+
+// A corner of three chamfers standing back from its vertex is filled by a patch: the body valid,
+// as many faces as the flat corner, less material left than the flat corner.
+TEST(ChFi3d_BuilderTest, CornerOfChamfersStandsBackFilledByAPatch)
+{
+  const TopoDS_Shape             aBox    = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
+  const std::vector<TopoDS_Edge> aCorner = EdgesAt(aBox, gp_Pnt(10.0, 10.0, 10.0));
+  ASSERT_EQ(aCorner.size(), 3u);
+  const auto aBevelled = [&](const double theSetback, int& theFaces) {
+    BRepFilletAPI_MakeChamfer aChamfer(aBox);
+    aChamfer.SetCornerSetback(theSetback);
+    for (const TopoDS_Edge& anEdge : aCorner)
+    {
+      aChamfer.Add(2.0, anEdge);
+    }
+    aChamfer.Build();
+    if (!aChamfer.IsDone() || !BRepCheck_Analyzer(aChamfer.Shape()).IsValid())
+    {
+      return -1.0;
+    }
+    int aCount = 0;
+    for (TopExp_Explorer anExp(aChamfer.Shape(), TopAbs_FACE); anExp.More(); anExp.Next())
+    {
+      aCount++;
+    }
+    theFaces = aCount;
+    return Volume(aChamfer.Shape());
+  };
+  int          aFlatFaces = 0;
+  int          aBackFaces = 0;
+  const double aFlat      = aBevelled(0.0, aFlatFaces);
+  const double aBack      = aBevelled(4.0, aBackFaces);
+  ASSERT_GT(aFlat, 0.0);
+  ASSERT_GT(aBack, 0.0);
+  EXPECT_EQ(aBackFaces, aFlatFaces);
+  EXPECT_LT(aBack, aFlat);
+}
+
+// A convex and a concave edge alone at the foot of the inside corner of an L, chamfered: the corner
+// lays its patch beside the third edge, which has no bevel of its own, and the body is valid.
+TEST(ChFi3d_BuilderTest, ChamferCornerBesideAnEdgeWithNoBevel)
+{
+  const TopoDS_Shape aBlock = BRepPrimAPI_MakeBox(20.0, 20.0, 10.0).Shape();
+  const TopoDS_Shape aCut   = BRepPrimAPI_MakeBox(gp_Pnt(10.0, 10.0, -1.0), gp_Pnt(21.0, 21.0, 11.0)).Shape();
+  const TopoDS_Shape anL    = BRepAlgoAPI_Cut(aBlock, aCut).Shape();
+  const TopoDS_Edge  anInner = EdgeThrough(anL, gp_Pnt(10.0, 10.0, 5.0));
+  const TopoDS_Edge  aBottom = EdgeThrough(anL, gp_Pnt(15.0, 10.0, 0.0));
+  ASSERT_FALSE(anInner.IsNull());
+  ASSERT_FALSE(aBottom.IsNull());
+  BRepFilletAPI_MakeChamfer aChamfer(anL);
+  aChamfer.Add(1.0, anInner);
+  aChamfer.Add(1.0, aBottom);
+  aChamfer.Build();
+  ASSERT_TRUE(aChamfer.IsDone());
+  EXPECT_TRUE(BRepCheck_Analyzer(aChamfer.Shape()).IsValid());
+}
+
+// A fillet the faces cannot hold fails with the words of its failure kept beside its contour.
+TEST(ChFi3d_BuilderTest, FailedContourKeepsItsWords)
+{
+  const TopoDS_Shape       aBox = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
+  BRepFilletAPI_MakeFillet aFillet(aBox);
+  aFillet.Add(20.0, EdgeThrough(aBox, gp_Pnt(5.0, 0.0, 10.0)));
+  aFillet.Build();
+  ASSERT_FALSE(aFillet.IsDone());
+  ASSERT_GE(aFillet.NbFaultyContours(), 1);
+  const int aContour = aFillet.FaultyContour(1);
+  EXPECT_GE(aContour, 1);
+  EXPECT_LE(aContour, aFillet.NbContours());
+}
