@@ -213,6 +213,10 @@ public:
                                   double&      TolV) const override;
 
 private:
+  //! The state at `Prm`, (`U1`, `V1`) on the face and `W` on the edge, as the section of a family
+  //! other than the circle is laid there (`BlendFunc::RestrictedSectionAt`), the radius of the law.
+  BlendFunc_RestrictedState StateAt(const double Prm, const double U1, const double V1, const double W) const;
+
   occ::handle<Adaptor3d_Surface> surf;
   occ::handle<Adaptor3d_Surface> surfrst;
   occ::handle<Adaptor2d_Curve2d> rst;

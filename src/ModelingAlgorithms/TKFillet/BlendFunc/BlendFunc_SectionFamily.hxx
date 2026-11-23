@@ -85,4 +85,33 @@ struct BlendFunc_SectionContacts
   BlendFunc_SectionContact Last;
 };
 
+//! THE ENDS OF A SECTION ONE OR BOTH OF WHICH RUN ON AN EDGE: each its point and the normal, in the
+//! plane of the section, of the reference face the edge bounds there - a null normal where the end
+//! is a contact on its own face.
+struct BlendFunc_SectionEnds
+{
+  gp_Pnt First;
+  gp_Vec FirstReference;
+  gp_Pnt Last;
+  gp_Vec LastReference;
+};
+
+//! A STATE OF A FILLET WHOSE SECOND END RUNS ON AN EDGE, as its section is laid there: the face and
+//! the contact on it, the tangent of the spine, the point of the edge, the radius signed as the
+//! function holds it and whether its plane is turned (an odd choice of the function), and the
+//! reference face the edge bounds with the point of the edge on it.
+struct BlendFunc_RestrictedState
+{
+  const Adaptor3d_Surface* Surface = nullptr;
+  double                   U       = 0.0;
+  double                   V       = 0.0;
+  gp_Vec                   Spine;
+  gp_Pnt                   OnEdge;
+  double                   Radius  = 0.0;
+  bool                     Turned  = false;
+  const Adaptor3d_Surface* Reference = nullptr;
+  double                   RefU      = 0.0;
+  double                   RefV      = 0.0;
+};
+
 #endif // _BlendFunc_SectionFamily_HeaderFile

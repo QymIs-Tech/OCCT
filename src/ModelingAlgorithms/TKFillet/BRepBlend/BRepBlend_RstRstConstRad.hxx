@@ -229,6 +229,15 @@ public:
                                   double&      TolV) const override;
 
 private:
+  //! The section of a family other than the circle at the state `Prm`, `U` on the first edge and `V`
+  //! on the second: the family laid between where the circle would touch the reference faces carried
+  //! past the edges, cut at the edges (`BlendFunc::RestrictedSectionOf`).
+  void FamilyAt(const double                Prm,
+                const double                U,
+                const double                V,
+                NCollection_Array1<gp_Pnt>& Poles,
+                NCollection_Array1<double>& Weights);
+
   occ::handle<Adaptor3d_Surface> surf1;
   occ::handle<Adaptor3d_Surface> surf2;
   occ::handle<Adaptor2d_Curve2d> rst1;

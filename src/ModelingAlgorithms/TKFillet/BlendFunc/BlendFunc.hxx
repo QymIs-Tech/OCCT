@@ -114,6 +114,62 @@ public:
                                         NCollection_Array1<double>&        Weights,
                                         const BlendFunc_SectionContacts*   Contacts = nullptr);
 
+  //! THE SECTION OF A FILLET AN END OF WHICH RUNS ON AN EDGE: the family laid over the arc between
+  //! where the circle would touch the reference faces carried past the edges (`Center` plus `Rayon`
+  //! along each reference normal of `Ends`, taken away from the centre; an end with no reference is
+  //! its own contact), cut where it passes nearest each point on an edge, its end poles put on those
+  //! points. Where a stripe leaves a face for an edge the circle touches the face at the point of
+  //! the edge, and the section is the one the face laid: none folds across the joint. The circle is
+  //! its own arc between the ends.
+  Standard_EXPORT static void RestrictedSectionOf(const BlendFunc_SectionFamily&     Family,
+                                                  const Convert_ParameterisationType TConv,
+                                                  const BlendFunc_SectionEnds&       Ends,
+                                                  const gp_Vec&                      nplan,
+                                                  const double                       Rayon,
+                                                  const gp_Pnt&                      Center,
+                                                  NCollection_Array1<gp_Pnt>&        Poles,
+                                                  NCollection_Array1<double>&        Weights,
+                                                  const BlendFunc_SectionContacts*   Contacts = nullptr);
+
+  //! The section of a family other than the circle at the state `State` of a fillet whose second
+  //! end runs on an edge (`RestrictedSectionOf` with the circle of the state).
+  Standard_EXPORT static void RestrictedSectionAt(const BlendFunc_SectionFamily&     Family,
+                                                  const Convert_ParameterisationType TConv,
+                                                  const BlendFunc_RestrictedState&   State,
+                                                  NCollection_Array1<gp_Pnt>&        Poles,
+                                                  NCollection_Array1<double>&        Weights);
+
+  //! The step along the spine the derivatives of a family cut at an edge are read across: the
+  //! states either side carried along the tangent of the state, their error of the second order
+  //! (1e-5 mm: the poles a step apart move by 1e-5 of their speed, well over the rounding of the
+  //! evaluation; the joint of a stripe onto the edge of a plate under a ball of 10 meets to
+  //! 0.000 deg).
+  static constexpr double RestrictedStep = 1.e-5;
+
+  //! The derivatives along the spine of a section cut at an edge, read from the sections `Ahead` and
+  //! `Behind` a step `Step` either side - a family cut at an edge moves with the share it is cut at,
+  //! which its own derivatives do not follow.
+  Standard_EXPORT static void DerivativesAcross(const NCollection_Array1<gp_Pnt>& Ahead,
+                                                const NCollection_Array1<double>& AheadWeights,
+                                                const NCollection_Array1<gp_Pnt>& Behind,
+                                                const NCollection_Array1<double>& BehindWeights,
+                                                const double                      Step,
+                                                NCollection_Array1<gp_Vec>&       DPoles,
+                                                NCollection_Array1<double>&       DWeights);
+
+  //! The section at the state `At` and its derivatives along the spine, read from the sections at
+  //! the states `Ahead` and `Behind` a step `Step` either side (`DerivativesAcross`).
+  Standard_EXPORT static void RestrictedSectionD1(const BlendFunc_SectionFamily&     Family,
+                                                  const Convert_ParameterisationType TConv,
+                                                  const BlendFunc_RestrictedState&   At,
+                                                  const BlendFunc_RestrictedState&   Ahead,
+                                                  const BlendFunc_RestrictedState&   Behind,
+                                                  const double                       Step,
+                                                  NCollection_Array1<gp_Pnt>&        Poles,
+                                                  NCollection_Array1<gp_Vec>&        DPoles,
+                                                  NCollection_Array1<double>&        Weights,
+                                                  NCollection_Array1<double>&        DWeights);
+
   //! The section and its first derivatives (as the first-order `GeomFill::GetCircle`).
   Standard_EXPORT static bool SectionOf(const BlendFunc_SectionFamily&     Family,
                                         const Convert_ParameterisationType TConv,

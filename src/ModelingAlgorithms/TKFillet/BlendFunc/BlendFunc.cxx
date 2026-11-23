@@ -18,6 +18,7 @@
 // 30/12/1996 PMN Ajout de GetMinimalWeight
 // 23/09/1997 PMN Supprimme GetCircle et GetTol (passe dans GeomFill)
 
+#include <vector>
 #include <Standard_ConstructionError.hxx>
 #include <BlendFunc.hxx>
 
@@ -552,6 +553,270 @@ void BlendFunc::SectionOf(const BlendFunc_SectionFamily&     Family,
                 nullptr,
                 nullptr,
                 Contacts);
+}
+
+//=================================================================================================
+
+namespace
+{
+//! The farthest a family is carried past its ends to reach an edge, as a share of its arc: the
+//! contact behind the edge at the far end of a stripe stands a few degrees short of it.
+constexpr double MOST_SHARE = 1.0;
+
+//! A pole of a rational curve in homogeneous coordinates: the point times its weight, and the weight.
+struct Homogeneous
+{
+  gp_XYZ Xw;
+  double W = 1.0;
+};
+
+//! The point of the rational Bezier `H` at `t` and its first derivative, by de Casteljau.
+void RationalPoint(const std::vector<Homogeneous>& H, const double t, gp_Pnt& P, gp_Vec& D)
+{
+  std::vector<Homogeneous> b = H;
+  const int                n = static_cast<int>(b.size()) - 1;
+  for (int r = 1; r < n; r++)
+  {
+    for (int i = 0; i + r <= n; i++)
+    {
+      b[i].Xw = b[i].Xw * (1.0 - t) + b[i + 1].Xw * t;
+      b[i].W  = b[i].W * (1.0 - t) + b[i + 1].W * t;
+    }
+  }
+  // the last two points of the triangle: their blend is the point, their difference the derivative
+  const gp_XYZ X  = b[0].Xw * (1.0 - t) + b[1].Xw * t;
+  const double W  = b[0].W * (1.0 - t) + b[1].W * t;
+  const gp_XYZ DX = (b[1].Xw - b[0].Xw) * n;
+  const double DW = (b[1].W - b[0].W) * n;
+  P.SetXYZ(X / W);
+  D.SetXYZ((DX - P.XYZ() * DW) / W);
+}
+
+//! The share of the rational Bezier `H` where it passes nearest `Target`, from the guess `t`: out of
+//! [0, 1] where the target lies past an end of the curve, the curve carried on beyond it.
+double NearestShare(const std::vector<Homogeneous>& H, const gp_Pnt& Target, double t)
+{
+  // Newton on (C(t) - Target).C'(t), its derivative taken as |C'(t)|^2: the curve is near the target there
+  for (int k = 0; k < 30; k++)
+  {
+    gp_Pnt P;
+    gp_Vec D;
+    RationalPoint(H, t, P, D);
+    const double slope = D.SquareMagnitude();
+    if (slope <= gp::Resolution())
+    {
+      break;
+    }
+    const double step = gp_Vec(Target, P).Dot(D) / slope;
+    t                 = std::min(1.0 + MOST_SHARE, std::max(-MOST_SHARE, t - step));
+    if (std::abs(step) < 1.e-14)
+    {
+      break;
+    }
+  }
+  return t;
+}
+//! The part of the rational Bezier `H` up to the share `t`, by de Casteljau: the first column of the
+//! triangle (carried past the end where t is past 1).
+std::vector<Homogeneous> LeftPart(std::vector<Homogeneous> b, const double t)
+{
+  const int                n = static_cast<int>(b.size()) - 1;
+  std::vector<Homogeneous> left(n + 1);
+  left[0] = b[0];
+  for (int r = 1; r <= n; r++)
+  {
+    for (int i = 0; i + r <= n; i++)
+    {
+      b[i].Xw = b[i].Xw * (1.0 - t) + b[i + 1].Xw * t;
+      b[i].W  = b[i].W * (1.0 - t) + b[i + 1].W * t;
+    }
+    left[r] = b[0];
+  }
+  return left;
+}
+
+//! The part of the rational Bezier `H` from the share `t`, by de Casteljau: the last diagonal of the
+//! triangle (carried before the start where t is below 0).
+std::vector<Homogeneous> RightPart(std::vector<Homogeneous> b, const double t)
+{
+  const int                n = static_cast<int>(b.size()) - 1;
+  std::vector<Homogeneous> right(n + 1);
+  right[n] = b[n];
+  for (int r = 1; r <= n; r++)
+  {
+    for (int i = 0; i + r <= n; i++)
+    {
+      b[i].Xw = b[i].Xw * (1.0 - t) + b[i + 1].Xw * t;
+      b[i].W  = b[i].W * (1.0 - t) + b[i + 1].W * t;
+    }
+    right[n - r] = b[n - r];
+  }
+  return right;
+}
+} // namespace
+
+void BlendFunc::RestrictedSectionOf(const BlendFunc_SectionFamily&     Family,
+                                    const Convert_ParameterisationType TConv,
+                                    const BlendFunc_SectionEnds&       Ends,
+                                    const gp_Vec&                      nplan,
+                                    const double                       Rayon,
+                                    const gp_Pnt&                      Center,
+                                    NCollection_Array1<gp_Pnt>&        Poles,
+                                    NCollection_Array1<double>&        Weights,
+                                    const BlendFunc_SectionContacts*   Contacts)
+{
+  const gp_Vec ns1 = gp_Vec(Center, Ends.First).Normalized();
+  const gp_Vec ns2 = gp_Vec(Center, Ends.Last).Normalized();
+  // the direction of an end of the arc laid: the reference face's normal taken away from the centre, the end itself
+  // where it has none
+  const auto laid = [&](const gp_Vec& reference, const gp_Vec& end) {
+    const double len = reference.Magnitude();
+    if (len <= gp::Resolution())
+    {
+      return end;
+    }
+    gp_Vec n = reference / len;
+    return n.Dot(end) < 0.0 ? n.Reversed() : n;
+  };
+  const gp_Vec nv1   = laid(Ends.FirstReference, ns1);
+  const gp_Vec nv2   = laid(Ends.LastReference, ns2);
+  const double arc   = nv1.Angle(nv2);
+  const bool   onEdge = Ends.FirstReference.Magnitude() > gp::Resolution() || Ends.LastReference.Magnitude() > gp::Resolution();
+  // the circle, no end on an edge, or an arc laid that does not open: the arc between the ends themselves
+  if (Family.IsCircle() || !onEdge || !(arc > Precision::Angular()))
+  {
+    SectionOf(Family, TConv, ns1, ns2, nplan, Ends.First, Ends.Last, Rayon, Center, Poles, Weights, Contacts);
+    return;
+  }
+  const gp_Pnt pv1 = Center.Translated(nv1 * Rayon);
+  const gp_Pnt pv2 = Center.Translated(nv2 * Rayon);
+  SectionOf(Family, TConv, nv1, nv2, nplan, pv1, pv2, Rayon, Center, Poles, Weights, Contacts);
+  const int                l = Poles.Lower();
+  const int                n = Poles.Upper() - l;
+  std::vector<Homogeneous> H(n + 1);
+  for (int i = 0; i <= n; i++)
+  {
+    H[i] = Homogeneous{Poles(l + i).XYZ() * Weights(l + i), Weights(l + i)};
+  }
+  // the shares where the family passes nearest each end on an edge, guessed by the turn from the first end laid to
+  // the end, against the turn of the arc laid
+  const gp_Vec axis  = nv1.Crossed(nv2).Normalized();
+  const auto   share = [&](const gp_Vec& end) {
+    return std::atan2(nv1.Crossed(end).Dot(axis), nv1.Dot(end)) / arc;
+  };
+  const double t1 = Ends.FirstReference.Magnitude() > gp::Resolution() ? NearestShare(H, Ends.First, share(ns1)) : 0.0;
+  const double t2 = Ends.LastReference.Magnitude() > gp::Resolution() ? NearestShare(H, Ends.Last, share(ns2)) : 1.0;
+  // the part [t1, t2], by de Casteljau: the part up to t2, then of it the part from t1 / t2
+  std::vector<Homogeneous> part = LeftPart(H, t2);
+  if (t1 != 0.0)
+  {
+    part = RightPart(part, t1 / t2);
+  }
+  // the end weights brought back to one, the shape kept: w_i a^(n-i) b^i, a = w_0^(-1/n), b = w_n^(-1/n)
+  const double a  = std::pow(part[0].W, -1.0 / n);
+  const double bb = std::pow(part[n].W, -1.0 / n);
+  for (int i = 0; i <= n; i++)
+  {
+    Poles(l + i).SetXYZ(part[i].Xw / part[i].W);
+    Weights(l + i) = part[i].W * std::pow(a, n - i) * std::pow(bb, i);
+  }
+  Weights(l)     = 1.0;
+  Weights(l + n) = 1.0;
+  // each end put on its point with its neighbour, so its tangent keeps its direction: the end pole alone moved by
+  // the 0.13 mm a conic of 0.7 passes from the edge of a cut boss turned its tangent some degrees and the stripe
+  // folded over; at the joint onto the edge the shift is nought
+  const gp_Vec toFirst(Poles(l), Ends.First);
+  const gp_Vec toLast(Poles(l + n), Ends.Last);
+  Poles(l).Translate(toFirst);
+  Poles(l + 1).Translate(toFirst);
+  Poles(l + n).Translate(toLast);
+  Poles(l + n - 1).Translate(toLast);
+}
+
+//=================================================================================================
+
+void BlendFunc::RestrictedSectionAt(const BlendFunc_SectionFamily&     Family,
+                                    const Convert_ParameterisationType TConv,
+                                    const BlendFunc_RestrictedState&   State,
+                                    NCollection_Array1<gp_Pnt>&        Poles,
+                                    NCollection_Array1<double>&        Weights)
+{
+  gp_Pnt onFace;
+  gp_Vec d1u, d1v;
+  State.Surface->D1(State.U, State.V, onFace, d1u, d1v);
+  const gp_Vec spine = State.Spine.Normalized();
+  // the normal of the face in the plane of the section, the centre a radius along it
+  gp_Vec       ns   = d1u.Crossed(d1v);
+  const double norm = spine.Crossed(ns).Magnitude();
+  ns.SetLinearForm(spine.Dot(ns) / norm, spine, -1. / norm, ns);
+  const gp_Pnt center(onFace.XYZ() + State.Radius * ns.XYZ());
+  const gp_Vec plane = State.Turned ? spine.Reversed() : spine;
+  // the reference face at the point of the edge: its normal in the plane of the section
+  gp_Vec                    nref(0.0, 0.0, 0.0);
+  BlendFunc_SectionContacts contacts;
+  contacts.First = {State.Surface, State.U, State.V, 0.0, 0.0, 0.0, 0.0};
+  if (State.Reference != nullptr)
+  {
+    gp_Pnt onRef;
+    gp_Vec du, dv;
+    State.Reference->D1(State.RefU, State.RefV, onRef, du, dv);
+    const gp_Vec n    = du.Crossed(dv);
+    const double nlen = spine.Crossed(n).Magnitude();
+    if (nlen > gp::Resolution())
+    {
+      nref.SetLinearForm(spine.Dot(n) / nlen, spine, -1. / nlen, n);
+    }
+    contacts.Last = {State.Reference, State.RefU, State.RefV, 0.0, 0.0, 0.0, 0.0};
+  }
+  RestrictedSectionOf(Family,
+                      TConv,
+                      BlendFunc_SectionEnds{onFace, gp_Vec(0.0, 0.0, 0.0), State.OnEdge, nref},
+                      plane,
+                      std::abs(State.Radius),
+                      center,
+                      Poles,
+                      Weights,
+                      &contacts);
+}
+
+//=================================================================================================
+
+void BlendFunc::DerivativesAcross(const NCollection_Array1<gp_Pnt>& Ahead,
+                                  const NCollection_Array1<double>& AheadWeights,
+                                  const NCollection_Array1<gp_Pnt>& Behind,
+                                  const NCollection_Array1<double>& BehindWeights,
+                                  const double                      Step,
+                                  NCollection_Array1<gp_Vec>&       DPoles,
+                                  NCollection_Array1<double>&       DWeights)
+{
+  for (int i = DPoles.Lower(); i <= DPoles.Upper(); i++)
+  {
+    DPoles(i)   = gp_Vec(Behind(i), Ahead(i)) / (2.0 * Step);
+    DWeights(i) = (AheadWeights(i) - BehindWeights(i)) / (2.0 * Step);
+  }
+}
+
+//=================================================================================================
+
+void BlendFunc::RestrictedSectionD1(const BlendFunc_SectionFamily&     Family,
+                                    const Convert_ParameterisationType TConv,
+                                    const BlendFunc_RestrictedState&   At,
+                                    const BlendFunc_RestrictedState&   Ahead,
+                                    const BlendFunc_RestrictedState&   Behind,
+                                    const double                       Step,
+                                    NCollection_Array1<gp_Pnt>&        Poles,
+                                    NCollection_Array1<gp_Vec>&        DPoles,
+                                    NCollection_Array1<double>&        Weights,
+                                    NCollection_Array1<double>&        DWeights)
+{
+  NCollection_Array1<gp_Pnt> ahead(Poles.Lower(), Poles.Upper());
+  NCollection_Array1<gp_Pnt> behind(Poles.Lower(), Poles.Upper());
+  NCollection_Array1<double> aheadW(Weights.Lower(), Weights.Upper());
+  NCollection_Array1<double> behindW(Weights.Lower(), Weights.Upper());
+  RestrictedSectionAt(Family, TConv, At, Poles, Weights);
+  RestrictedSectionAt(Family, TConv, Ahead, ahead, aheadW);
+  RestrictedSectionAt(Family, TConv, Behind, behind, behindW);
+  DerivativesAcross(ahead, aheadW, behind, behindW, Step, DPoles, DWeights);
 }
 
 //=================================================================================================

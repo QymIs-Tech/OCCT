@@ -821,6 +821,11 @@ void BRepBlend_SurfRstConstRad::Section(const Blend_Point&            P,
     nplan.Reverse();
   }
 
+  if (!mySFamily.IsCircle())
+  {
+    BlendFunc::RestrictedSectionAt(mySFamily, myTConv, StateAt(prm, u1, v1, w), Poles, Weights);
+    return;
+  }
   BlendFunc_SectionContacts contacts0;
   contacts0.First = {surf.get(), u1, v1, 0.0, 0.0, 0.0, 0.0};
   BlendFunc::SectionOf(mySFamily,
@@ -835,6 +840,30 @@ void BRepBlend_SurfRstConstRad::Section(const Blend_Point&            P,
                        Poles,
                        Weights,
                        &contacts0);
+}
+
+//=================================================================================================
+
+BlendFunc_RestrictedState BRepBlend_SurfRstConstRad::StateAt(const double Prm,
+                                                   const double U1,
+                                                   const double V1,
+                                                   const double W) const
+{
+  BlendFunc_RestrictedState state;
+  gp_Pnt                    guidePnt;
+  tguide->D1(Prm, guidePnt, state.Spine);
+  state.Surface = surf.get();
+  state.U       = U1;
+  state.V       = V1;
+  state.OnEdge  = cons.Value(W);
+  state.Radius  = ray;
+  state.Turned  = choix % 2 != 0;
+  if (!surfref.IsNull() && !rstref.IsNull())
+  {
+    state.Reference = surfref.get();
+    rstref->Value(W).Coord(state.RefU, state.RefV);
+  }
+  return state;
 }
 
 //=================================================================================================
@@ -1024,6 +1053,22 @@ bool BRepBlend_SurfRstConstRad::Section(const Blend_Point&            P,
   {
     nplan.Reverse();
     dnplan.Reverse();
+  }
+  if (!istgt && !mySFamily.IsCircle())
+  {
+    // a family cut at the edge: its derivatives read from the states either side, along the tangent of the state
+    const double h = BlendFunc::RestrictedStep;
+    BlendFunc::RestrictedSectionD1(mySFamily,
+                                   myTConv,
+                                   StateAt(prm, sol(1), sol(2), sol(3)),
+                                   StateAt(prm + h, sol(1) + h * secmember(1), sol(2) + h * secmember(2), sol(3) + h * secmember(3)),
+                                   StateAt(prm - h, sol(1) - h * secmember(1), sol(2) - h * secmember(2), sol(3) - h * secmember(3)),
+                                   h,
+                                   Poles,
+                                   DPoles,
+                                   Weights,
+                                   DWeights);
+    return true;
   }
   if (!istgt)
   {
