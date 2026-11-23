@@ -14,6 +14,7 @@
 #include <cmath>
 
 #include <BRep_Builder.hxx>
+#include <BRep_Tool.hxx>
 #include <BRepAlgoAPI_BooleanOperation.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
@@ -32,6 +33,7 @@
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <NCollection_IndexedDataMap.hxx>
+#include <NCollection_IndexedMap.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <TopExp.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
@@ -532,4 +534,33 @@ TEST(BRepFilletAPI_MakeFilletTest, OCC426_RevolveFuseUnifyFillet)
   GProp_GProps aResultProps;
   BRepGProp::SurfaceProperties(aResult, aResultProps);
   EXPECT_NEAR(aResultProps.Mass(), 7507.61, 7507.61 * 0.001) << "Surface area mismatch";
+}
+
+// Four top edges of a cube of 10 rounded R5 meet in a point on the top face and leave an edge two ulp long there
+// (5.0 -/+ 1 ulp). The wire explorer stepped a thousandth of the range of that edge, a step under the spacing of
+// doubles that moved nothing, and the check of the face holding it ran forever. Red: the test does not return.
+TEST(BRepFilletAPI_MakeFilletTest, FourRoundingsMeetingInAPointAreCheckedToTheEnd)
+{
+  const TopoDS_Shape aBox = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
+  BRepFilletAPI_MakeFillet aBlend(aBox);
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> anEdges;
+  TopExp::MapShapes(aBox, TopAbs_EDGE, anEdges);
+  for (int i = 1; i <= anEdges.Extent(); ++i)
+  {
+    const TopoDS_Edge& anEdge = TopoDS::Edge(anEdges(i));
+    const gp_Pnt       aFirst = BRep_Tool::Pnt(TopExp::FirstVertex(anEdge));
+    const gp_Pnt       aLast  = BRep_Tool::Pnt(TopExp::LastVertex(anEdge));
+    if (std::abs(aFirst.Z() - 10.0) < 1.e-9 && std::abs(aLast.Z() - 10.0) < 1.e-9)
+    {
+      aBlend.Add(5.0, anEdge);
+    }
+  }
+  ASSERT_EQ(aBlend.NbContours(), 4) << "the four top edges";
+  aBlend.Build();
+  if (aBlend.IsDone())
+  {
+    BRepCheck_Analyzer aChecker(aBlend.Shape());
+    (void)aChecker.IsValid();
+  }
+  SUCCEED() << "the rounding and the check of what it made returned";
 }

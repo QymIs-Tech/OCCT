@@ -48,3 +48,35 @@ TEST(Geom2dHatch_Hatcher, AddElementTakesTheFirstFreeIndex)
   aHatcher.ClrElements();
   EXPECT_EQ(aHatcher.AddElement(Line(14.0), TopAbs_FORWARD), 1);
 }
+
+// The last two taken out leave the count at the last but one with a free index under it: the next element takes
+// that index, the lowest free, not the one after the count.
+TEST(Geom2dHatch_Hatcher, AddElementTakesTheLowestFreeWhereTheLastTwoWentOut)
+{
+  Geom2dHatch_Hatcher aHatcher(Geom2dHatch_Intersector(1.e-10, 1.e-10), 1.e-10, 1.e-10);
+  for (int i = 1; i <= 5; ++i)
+  {
+    aHatcher.AddElement(Line(double(i)), TopAbs_FORWARD);
+  }
+  aHatcher.RemElement(4);
+  aHatcher.RemElement(5);
+  EXPECT_EQ(aHatcher.AddElement(Line(10.0), TopAbs_FORWARD), 4);
+  EXPECT_EQ(aHatcher.AddElement(Line(11.0), TopAbs_FORWARD), 5);
+  EXPECT_EQ(aHatcher.AddElement(Line(12.0), TopAbs_FORWARD), 6);
+}
+
+// A hatching added takes the first free index as an element does.
+TEST(Geom2dHatch_Hatcher, AddHatchingTakesTheFirstFreeIndex)
+{
+  Geom2dHatch_Hatcher aHatcher(Geom2dHatch_Intersector(1.e-10, 1.e-10), 1.e-10, 1.e-10);
+  for (int i = 1; i <= 4; ++i)
+  {
+    EXPECT_EQ(aHatcher.AddHatching(Line(double(i))), i);
+  }
+  aHatcher.RemHatching(2);
+  EXPECT_EQ(aHatcher.AddHatching(Line(10.0)), 2);
+  EXPECT_EQ(aHatcher.AddHatching(Line(11.0)), 5);
+  aHatcher.RemHatching(5);
+  aHatcher.RemHatching(4);
+  EXPECT_EQ(aHatcher.AddHatching(Line(12.0)), 4);
+}
