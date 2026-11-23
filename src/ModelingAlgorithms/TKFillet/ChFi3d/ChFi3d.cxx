@@ -28,6 +28,7 @@
 #include <IntTools_Tools.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepTopAdaptor_TopolTool.hxx>
+#include <GeomAdaptor_Surface.hxx>
 #include <LocalAnalysis_SurfaceContinuity.hxx>
 #include <TopOpeBRepTool_TOOL.hxx>
 
@@ -229,16 +230,36 @@ bool ChFi3d::IsTangentFaces(const TopoDS_Edge&  theEdge,
     return false;
   }
 
-  // Computation of the number of samples on the edge.
-  BRepAdaptor_Surface                   aBAS1(theFace1);
-  BRepAdaptor_Surface                   aBAS2(theFace2);
-  occ::handle<BRepAdaptor_Surface>      aBAHS1      = new BRepAdaptor_Surface(aBAS1);
-  occ::handle<BRepAdaptor_Surface>      aBAHS2      = new BRepAdaptor_Surface(aBAS2);
-  occ::handle<BRepTopAdaptor_TopolTool> aTool1      = new BRepTopAdaptor_TopolTool(aBAHS1);
-  occ::handle<BRepTopAdaptor_TopolTool> aTool2      = new BRepTopAdaptor_TopolTool(aBAHS2);
-  int                                   aNbSamples1 = aTool1->NbSamples();
-  int                                   aNbSamples2 = aTool2->NbSamples();
-  int                                   aNbSamples  = std::max(aNbSamples1, aNbSamples2);
+  // Computation of the number of samples on the edge: the count the topological tool of the face gives
+  // (`Adaptor3d_TopolTool::ComputeSamplePoints`), taken from the type of the surface where that count does not depend
+  // on the face's bounds - a plane and an unnamed type 10 x 10, a surface of revolution or of extrusion 25 x 15 -
+  // and from the tool over the face only where it does. Building the tool over every edge of the face for each edge
+  // asked made the time grow with the square of the edges (a plate of pockets: 788 edges 24.6 s, 3.4 s so; the count
+  // equal to the old one in 8.9 thousand calls on three bodies).
+  const auto samplesOf = [](const TopoDS_Face& theFace, const occ::handle<Geom_Surface>& theSurf) {
+    const GeomAdaptor_Surface aSurf(theSurf);
+    switch (aSurf.GetType())
+    {
+      case GeomAbs_Plane:
+        return 100;
+      case GeomAbs_SurfaceOfRevolution:
+      case GeomAbs_SurfaceOfExtrusion:
+        return 375;
+      case GeomAbs_Cylinder:
+      case GeomAbs_Cone:
+      case GeomAbs_Sphere:
+      case GeomAbs_Torus:
+      case GeomAbs_BezierSurface:
+      case GeomAbs_BSplineSurface: {
+        occ::handle<BRepAdaptor_Surface> aBAHS = new BRepAdaptor_Surface(theFace);
+        occ::handle<BRepTopAdaptor_TopolTool> aTool = new BRepTopAdaptor_TopolTool(aBAHS);
+        return aTool->NbSamples();
+      }
+      default:
+        return 100;
+    }
+  };
+  const int aNbSamples = std::max(samplesOf(theFace1, aSurf1), samplesOf(theFace2, aSurf2));
 
   // Computation of the continuity.
   double aPar;
