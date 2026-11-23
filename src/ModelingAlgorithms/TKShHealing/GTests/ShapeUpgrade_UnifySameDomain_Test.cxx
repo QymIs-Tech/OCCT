@@ -641,3 +641,61 @@ TEST(ShapeUpgrade_UnifySameDomainTest, UnifyCylindersOfOppositeAxes)
   BRepGProp::VolumeProperties(aMerged, aProps);
   EXPECT_NEAR(aProps.Mass(), 6247.847310, 1.e-4);
 }
+
+// The same part with the bosses pushed down, their seams turned every 15 deg: the bosses
+// right-handed with their axes down from z 10, the corners of the plate pushed up. Where the merge
+// of a corner and its boss is given up - a turn of 30 to 180 deg - the faces are left as they were,
+// sound, the rest merged. Red: the curves laid for the merge on the surface of the corner stayed on it, the edge
+// between corner and boss with two curves a period apart, the corner torn and the body refused by
+// the check at 11 of the 24 turns.
+TEST(ShapeUpgrade_UnifySameDomainTest, AMergeGivenUpLeavesTheFacesSound)
+{
+  const double            R    = 5.0;
+  const gp_Pnt2d          C[3] = {gp_Pnt2d(-15, 0), gp_Pnt2d(15, 0), gp_Pnt2d(0, 30)};
+  BRepBuilderAPI_MakeWire aWire;
+  for (int i = 0; i < 3; ++i)
+  {
+    const gp_Pnt2d a = C[i], b = C[(i + 1) % 3], c = C[(i + 2) % 3];
+    const double   dx = b.X() - a.X(), dy = b.Y() - a.Y(), l = std::hypot(dx, dy);
+    const gp_Pnt   p0(a.X() + R * dy / l, a.Y() - R * dx / l, 0),
+      p1(b.X() + R * dy / l, b.Y() - R * dx / l, 0);
+    aWire.Add(BRepBuilderAPI_MakeEdge(p0, p1).Edge());
+    const double  ex = c.X() - b.X(), ey = c.Y() - b.Y(), el = std::hypot(ex, ey);
+    const gp_Pnt  q(b.X() + R * ey / el, b.Y() - R * ex / el, 0);
+    const gp_Circ aCirc(gp_Ax2(gp_Pnt(b.X(), b.Y(), 0), gp_Dir(0, 0, 1)), R);
+    aWire.Add(BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(aCirc, p1, q, true).Value()).Edge());
+  }
+  const TopoDS_Shape aPlate =
+    BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(aWire.Wire()).Face(), gp_Vec(0, 0, 5)).Shape();
+  for (int aTurn = 0; aTurn < 360; aTurn += 15)
+  {
+    const double aAngle = aTurn * M_PI / 180.;
+    TopoDS_Shape aBody  = aPlate;
+    for (int i = 0; i < 3; ++i)
+    {
+      const gp_Ax2 aFrame(gp_Pnt(C[i].X(), C[i].Y(), 10),
+                          gp_Dir(0, 0, -1),
+                          gp_Dir(std::cos(aAngle), std::sin(aAngle), 0));
+      aBody = BRepAlgoAPI_Fuse(aBody, BRepPrimAPI_MakeCylinder(aFrame, R, 10).Shape()).Shape();
+    }
+    ShapeUpgrade_UnifySameDomain aUnify(aBody, true, true, false);
+    aUnify.Build();
+    const TopoDS_Shape& aMerged = aUnify.Shape();
+    EXPECT_TRUE(BRepCheck_Analyzer(aMerged).IsValid()) << "the seams turned " << aTurn << " deg";
+    // merged where it can be: fewer faces than the union, never fewer than each corner one face
+    // with its boss
+    const auto aFacesOf = [](const TopoDS_Shape& theShape) {
+      int aCount = 0;
+      for (TopExp_Explorer anExp(theShape, TopAbs_FACE); anExp.More(); anExp.Next())
+      {
+        ++aCount;
+      }
+      return aCount;
+    };
+    EXPECT_LT(aFacesOf(aMerged), aFacesOf(aBody)) << "the seams turned " << aTurn << " deg";
+    EXPECT_GE(aFacesOf(aMerged), 11) << "the seams turned " << aTurn << " deg";
+    GProp_GProps aProps;
+    BRepGProp::VolumeProperties(aMerged, aProps);
+    EXPECT_NEAR(aProps.Mass(), 6247.847310, 1.e-4) << "the seams turned " << aTurn << " deg";
+  }
+}

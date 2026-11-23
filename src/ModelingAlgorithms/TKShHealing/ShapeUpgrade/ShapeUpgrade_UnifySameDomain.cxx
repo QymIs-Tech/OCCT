@@ -1067,10 +1067,16 @@ static bool SameSurf(const occ::handle<Geom_Surface>& theS1, const occ::handle<G
 
 //=================================================================================================
 
+//! The curves an edge had on the reference surface before a transform of the curves of a face laid
+//! others over them, kept to be put back when the merge is given up.
+typedef NCollection_DataMap<TopoDS_Shape, occ::handle<Geom2d_Curve>, TopTools_ShapeMapHasher>
+  KeptPCurves;
+
 static void TransformPCurves(
   const TopoDS_Face&                                      theRefFace,
   const TopoDS_Face&                                      theFace,
-  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>& theMapEdgesWithTemporaryPCurves)
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>& theMapEdgesWithTemporaryPCurves,
+  KeptPCurves&                                            theKept)
 {
   occ::handle<Geom_Surface> RefSurf = BRep_Tool::Surface(theRefFace);
   if (RefSurf->IsKind(STANDARD_TYPE(Geom_RectangularTrimmedSurface)))
@@ -1248,6 +1254,14 @@ static void TransformPCurves(
 
     anEdge.Orientation(TopAbs_FORWARD);
 
+    // the curve the edge has on the reference surface of its own - the surface of the first face of
+    // the merge - is kept before another is laid over it
+    if (!PCurveOnRef.IsNull() && !theMapEdgesWithTemporaryPCurves.Contains(anEdge)
+        && !theKept.IsBound(anEdge))
+    {
+      theKept.Bind(anEdge, PCurveOnRef);
+    }
+
     if (NbPcurves == 1)
     {
       if (PCurve2.IsNull() || (!RefSurf->IsUClosed() && !RefSurf->IsVClosed()))
@@ -1305,7 +1319,8 @@ static void TransformPCurves(
 static void AddPCurves(
   const NCollection_Sequence<TopoDS_Shape>&               theFaces,
   const TopoDS_Face&                                      theRefFace,
-  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>& theMapEdgesWithTemporaryPCurves)
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>& theMapEdgesWithTemporaryPCurves,
+  KeptPCurves&                                            theKept)
 {
   BRepAdaptor_Surface RefBAsurf(theRefFace, false);
 
@@ -1324,8 +1339,30 @@ static void AddPCurves(
       continue;
     }
 
-    TransformPCurves(theRefFace, aFace, theMapEdgesWithTemporaryPCurves);
+    TransformPCurves(theRefFace, aFace, theMapEdgesWithTemporaryPCurves, theKept);
   }
+}
+
+//! The curves the transforms of AddPCurves laid on the surface of `theRefFace` taken off, and the
+//! ones they replaced put back: the surface is that of the first face of the merge, which keeps
+//! them when the merge is given up.
+static void RestorePCurves(
+  const TopoDS_Face&                                      theRefFace,
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>& theMapEdgesWithTemporaryPCurves,
+  KeptPCurves&                                            theKept)
+{
+  BRep_Builder              aBB;
+  occ::handle<Geom2d_Curve> aNone;
+  for (NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>::Iterator anIt(
+         theMapEdgesWithTemporaryPCurves);
+       anIt.More();
+       anIt.Next())
+  {
+    const TopoDS_Edge& anEdge = TopoDS::Edge(anIt.Key());
+    aBB.UpdateEdge(anEdge, theKept.IsBound(anEdge) ? theKept(anEdge) : aNone, theRefFace, 0.);
+  }
+  theMapEdgesWithTemporaryPCurves.Clear();
+  theKept.Clear();
 }
 
 //=================================================================================================
@@ -3275,6 +3312,7 @@ void ShapeUpgrade_UnifySameDomain::IntUnifyFaces(
     NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>
       MapEdgesWithTemporaryPCurves; // map of edges not lying on RefFace
     // these edges may be updated by temporary pcurves
+    KeptPCurves aKeptPCurves;
 
     double Uperiod = (aBaseSurface->IsUPeriodic()) ? aBaseSurface->UPeriod() : 0.;
     double Vperiod = (aBaseSurface->IsVPeriodic()) ? aBaseSurface->VPeriod() : 0.;
@@ -3395,7 +3433,7 @@ void ShapeUpgrade_UnifySameDomain::IntUnifyFaces(
       // Add correct pcurves for the reference surface to the edges of other faces
       TopoDS_Face F_RefFace = RefFace;
       F_RefFace.Orientation(TopAbs_FORWARD);
-      AddPCurves(faces, F_RefFace, MapEdgesWithTemporaryPCurves);
+      AddPCurves(faces, F_RefFace, MapEdgesWithTemporaryPCurves, aKeptPCurves);
 
       // fill in the connectivity map for selected faces
       NCollection_IndexedDataMap<TopoDS_Shape,
@@ -3512,6 +3550,12 @@ void ShapeUpgrade_UnifySameDomain::IntUnifyFaces(
           }
         }
       } // if (!aKeepEdges.IsEmpty())
+      // the faces with edges to keep taken out down to one: no merge, and the curves laid for it
+      // are taken off
+      if (faces.Length() < 2)
+      {
+        RestorePCurves(F_RefFace, MapEdgesWithTemporaryPCurves, aKeptPCurves);
+      }
     } // if (faces.Length() > 1)
 
     NCollection_IndexedDataMap<TopoDS_Shape,
@@ -3566,6 +3610,9 @@ void ShapeUpgrade_UnifySameDomain::IntUnifyFaces(
     }
     TopoDS_Face F_RefFace = RefFace;
     F_RefFace.Orientation(TopAbs_FORWARD);
+    // the face on the surface of the first face itself, which the curves laid for the merge are put
+    // back on when it fails: RefFace may be moved to a surface trimmed elsewhere on the way
+    const TopoDS_Face aFirstSurfFace = F_RefFace;
 
     // all faces collected in the sequence. Perform union of faces
     if (faces.Length() > 1)
@@ -3845,6 +3892,19 @@ void ShapeUpgrade_UnifySameDomain::IntUnifyFaces(
                   if (MapEdgesWithTemporaryPCurves.Contains(anEdge))
                   {
                     BB.UpdateEdge(anEdge, NullPCurve, OldRefFace, 0.);
+                  }
+                  else if (NewSurf == aBaseSurface && !aKeptPCurves.IsBound(anEdge))
+                  {
+                    // on the surface of the first face itself the relocated curve replaces the
+                    // edge's own: kept, to be put back if the merge is given up
+                    double                    aF, aL;
+                    occ::handle<Geom2d_Curve> anOwn =
+                      BRep_Tool::CurveOnSurface(anEdge, aFirstSurfFace, aF, aL);
+                    if (!anOwn.IsNull())
+                    {
+                      aKeptPCurves.Bind(anEdge, anOwn);
+                    }
+                    MapEdgesWithTemporaryPCurves.Add(anEdge);
                   }
                   const occ::handle<Geom2d_Curve>& aPCurve = EdgeNewPCurve(anEdge);
                   BB.UpdateEdge(anEdge, aPCurve, RefFace, 0.);
@@ -4244,6 +4304,11 @@ void ShapeUpgrade_UnifySameDomain::IntUnifyFaces(
 
       if (isWireBuildingFailed)
       {
+        // THE MERGE GIVEN UP leaves the faces as they were, and the curves laid for it on the
+        // surface of the first face are taken off: kept, the corner of a plate pushed up kept the
+        // curve of its edge with a boss pushed down on it a period off its own, the corner torn (a
+        // face BRepCheck refuses)
+        RestorePCurves(aFirstSurfFace, MapEdgesWithTemporaryPCurves, aKeptPCurves);
         continue;
       }
 
