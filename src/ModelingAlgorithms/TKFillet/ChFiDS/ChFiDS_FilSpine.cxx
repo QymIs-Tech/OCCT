@@ -410,7 +410,12 @@ void ChFiDS_FilSpine::UpdateLaws()
 // W outside a bounded ElSpine, W is kept.
 static double ElSpineParameter(ChFiDS_Spine& theSpine, const ChFiDS_ElSpine& theEls, const double theW)
 {
-  // The foot is at most a few mm from the start; 20 steps bound a stall.
+  // The foot is at most a few mm from the start; 20 steps bound a stall. A Newton of its own, not
+  // Extrema_LocateExtPC: on the elspine that search found no minimum where this does, the law was read
+  // at the abscissa again, and a rounding by a chord of a cut cylinder and along a tangent chain lost
+  // its width. On a closed elspine the foot is left as the search reaches it, not taken back into the
+  // period: the law is read along the elspine unwrapped (wrapped, a rounding by a chord along a closed
+  // tangent chain lost its width).
   constexpr int aMaxSteps = 20;
   if (theEls.GetType() == GeomAbs_OtherCurve)
   {

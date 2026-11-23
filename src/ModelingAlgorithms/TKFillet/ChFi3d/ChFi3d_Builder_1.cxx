@@ -562,7 +562,8 @@ TopoDS_Edge ChFi3d_Builder::AskEdge(const TopoDS_Edge& E)
 {
   NCollection_List<TopoDS_Shape> aTaken;
   myAskedEdges.Add(E);
-  if (myTangentPropagation || !myEFMap.Contains(E))
+  // an edge asked again is in its contour already: its contour is kept as it is, its section and distances with it
+  if (myTangentPropagation || !myEFMap.Contains(E) || Contains(E))
   {
     return E;
   }

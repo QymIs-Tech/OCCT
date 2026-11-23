@@ -2221,7 +2221,19 @@ void ChFi3d_Builder::PerformMoreThreeCorner(const int Jndex, const int nconges)
       }
       const double w = first ? sp->FirstParameter(1) + myCornerSetback
                              : sp->LastParameter(sp->NbEdges()) - myCornerSetback;
-      const int idx = ChFi3d_IndexOfSurfData(V1, CD.Value(ic), sense);
+      int idx = ChFi3d_IndexOfSurfData(V1, CD.Value(ic), sense);
+      // the cut lies on the piece of the stripe that holds its parameter: an edge of several pieces has the one beside
+      // the vertex end short of it
+      const NCollection_Sequence<occ::handle<ChFiDS_SurfData>>& pieces = CD.Value(ic)->SetOfSurfData()->Sequence();
+      for (int k = 1; k <= pieces.Length(); k++)
+      {
+        if (pieces.Value(k)->FirstSpineParam() <= w + Precision::Confusion()
+            && w - Precision::Confusion() <= pieces.Value(k)->LastSpineParam())
+        {
+          idx = k;
+          break;
+        }
+      }
       i.SetValue(ic, icplus, idx);
       i.SetValue(ic, icmoins, idx);
       p.SetValue(ic, icplus, w);

@@ -16,6 +16,7 @@
 // beside an edge with no blend of its own.
 
 #include <BlendFunc_SectionFamily.hxx>
+#include <BRepAdaptor_Curve.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepCheck_Analyzer.hxx>
@@ -372,4 +373,52 @@ TEST(ChFi3d_BuilderTest, FailedContourKeepsItsWords)
   const int aContour = aFillet.FaultyContour(1);
   EXPECT_GE(aContour, 1);
   EXPECT_LE(aContour, aFillet.NbContours());
+}
+
+// An edge asked again, the tangent propagation off, keeps its contour as it was - a contour of it and
+// the arc going on tangent from it, both asked: the number of the contour and the section set on it.
+TEST(ChFi3d_BuilderTest, EdgeAskedAgainKeepsItsContourAndItsSection)
+{
+  const TopoDS_Shape aRounded = RoundedBox();
+  const TopoDS_Edge  aTop     = EdgeThrough(aRounded, gp_Pnt(7.5, 20.0, 20.0));
+  TopoDS_Edge        anArc;
+  for (const TopoDS_Edge& anEdge : EdgesAt(aRounded, gp_Pnt(15.0, 20.0, 20.0)))
+  {
+    if (BRepAdaptor_Curve(anEdge).GetType() == GeomAbs_Circle)
+    {
+      anArc = anEdge;
+    }
+  }
+  const TopoDS_Edge aSide = EdgeThrough(aRounded, gp_Pnt(0.0, 10.0, 20.0));
+  ASSERT_FALSE(aTop.IsNull());
+  ASSERT_FALSE(anArc.IsNull());
+  ASSERT_FALSE(aSide.IsNull());
+  BlendFunc_SectionFamily aConic;
+  aConic.Kind = BlendFunc_ConicSection;
+  aConic.Rho  = 0.3;
+  // the rounding of the side, the top and the arc, the contour of the top a conic; asked again or not
+  const auto aRound = [&](const bool theAgain, int& theContours) {
+    BRepFilletAPI_MakeFillet aFillet(aRounded);
+    aFillet.SetTangentPropagation(false);
+    aFillet.Add(1.0, aSide);
+    aFillet.Add(1.0, aTop);
+    aFillet.Add(1.0, anArc);
+    const int aContour = aFillet.Contour(aTop);
+    EXPECT_EQ(aFillet.Contour(anArc), aContour);
+    aFillet.SetSection(aConic, aContour);
+    if (theAgain)
+    {
+      aFillet.Add(1.0, aTop);
+      EXPECT_EQ(aFillet.Contour(aTop), aContour);
+    }
+    theContours = aFillet.NbContours();
+    aFillet.Build();
+    return aFillet.IsDone() && BRepCheck_Analyzer(aFillet.Shape()).IsValid() ? Volume(aFillet.Shape()) : -1.0;
+  };
+  int          aOnce  = 0;
+  int          aTwice = 0;
+  const double aFirst = aRound(false, aOnce);
+  ASSERT_GT(aFirst, 0.0);
+  EXPECT_NEAR(aRound(true, aTwice), aFirst, 1.e-9);
+  EXPECT_EQ(aTwice, aOnce);
 }
