@@ -1135,6 +1135,14 @@ static void TransformPCurves(
       }
       anAngle = XdirRefSurf.AngleWithRef(XdirSurfFace, DirRef);
     }
+    else if (!X_Reverse)
+    {
+      // only v turned (axes the opposite ways, frames of one hand): u still runs the way of the reference, so the turn
+      // between the X directions has its sign. Unsigned, the corner of a plate pushed down (left-handed, X along x)
+      // and a boss on it (right-handed, X at 146.3 deg) took u 4.712 + 2.554 = 7.266 for 2.158, and the edges of the
+      // merged face carried two curves 5.107 apart - not a period - an unorientable face.
+      anAngle = XdirRefSurf.AngleWithRef(XdirSurfFace, CrossProd1);
+    }
     else
     {
       anAngle = XdirRefSurf.Angle(XdirSurfFace);
@@ -1256,8 +1264,16 @@ static void TransformPCurves(
         double   aVperiod      = (RefSurf->IsVClosed()) ? (aVmax - aVmin) : 0.;
         gp_Pnt2d aP2dOnPCurve1 = PCurveOnRef->Value(fpar);
         gp_Pnt2d aP2dOnPCurve2 = NewPCurves[0]->Value(fpar);
-        if ((aUperiod != 0. && std::abs(aP2dOnPCurve1.X() - aP2dOnPCurve2.X()) > aUperiod / 2)
-            || (aVperiod != 0. && std::abs(aP2dOnPCurve1.Y() - aP2dOnPCurve2.Y()) > aVperiod / 2))
+        // two curves of one edge on a closed surface stand a whole number of periods apart - a seam; any other
+        // distance is a fault of the transform, not a seam
+        const auto aPeriodsApart = [](double theDelta, double thePeriod) {
+          const double aTurns = theDelta / thePeriod;
+          return std::abs(aTurns - std::round(aTurns)) * thePeriod < Precision::PConfusion() * 1.e3;
+        };
+        const double aDU = std::abs(aP2dOnPCurve1.X() - aP2dOnPCurve2.X());
+        const double aDV = std::abs(aP2dOnPCurve1.Y() - aP2dOnPCurve2.Y());
+        if ((aUperiod != 0. && aDU > aUperiod / 2 && aPeriodsApart(aDU, aUperiod))
+            || (aVperiod != 0. && aDV > aVperiod / 2 && aPeriodsApart(aDV, aVperiod)))
         {
           occ::handle<Geom2d_Curve> NullPCurve;
           BB.UpdateEdge(anEdge, NullPCurve, theRefFace, 0.);

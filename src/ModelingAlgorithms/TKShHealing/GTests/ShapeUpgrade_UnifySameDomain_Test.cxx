@@ -12,6 +12,14 @@
 // commercial license or contractual agreement.
 
 #include <gtest/gtest.h>
+#include <gp_Circ.hxx>
+#include <GProp_GProps.hxx>
+#include <GC_MakeArcOfCircle.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepGProp.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
 
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
@@ -588,4 +596,48 @@ TEST(ShapeUpgrade_UnifySameDomainTest, MissingSourcePCurveDuringTransformation)
   const TopoDS_Shape& aResult = aUnifier.Shape();
   ASSERT_FALSE(aResult.IsNull());
   EXPECT_EQ(countFaces(aResult), 2);
+}
+
+// Cylinders of one surface with their axes the opposite ways merged into one face: a plate whose outline has round
+// corners R5 about (-15, 0), (15, 0) and (0, 30), pushed up 5 - the corners left-handed, their axes down - with a boss
+// R5 10 high on each corner about the same centre, right-handed and up, its X turned to (0, 10). The turn between the
+// X directions was taken without its sign (u 7.266 for 2.158) and the edges of the merged face got two curves 5.107
+// apart, not a period: the face unorientable, the body broken. Red: BRepCheck refused it.
+TEST(ShapeUpgrade_UnifySameDomainTest, UnifyCylindersOfOppositeAxes)
+{
+  const double   R    = 5.0;
+  const gp_Pnt2d C[3] = {gp_Pnt2d(-15, 0), gp_Pnt2d(15, 0), gp_Pnt2d(0, 30)};
+  BRepBuilderAPI_MakeWire aWire;
+  for (int i = 0; i < 3; ++i)
+  {
+    const gp_Pnt2d a = C[i], b = C[(i + 1) % 3], c = C[(i + 2) % 3];
+    const double   dx = b.X() - a.X(), dy = b.Y() - a.Y(), l = std::hypot(dx, dy);
+    const gp_Pnt   p0(a.X() + R * dy / l, a.Y() - R * dx / l, 0), p1(b.X() + R * dy / l, b.Y() - R * dx / l, 0);
+    aWire.Add(BRepBuilderAPI_MakeEdge(p0, p1).Edge());
+    const double ex = c.X() - b.X(), ey = c.Y() - b.Y(), el = std::hypot(ex, ey);
+    const gp_Pnt q(b.X() + R * ey / el, b.Y() - R * ex / el, 0);
+    const gp_Circ aCirc(gp_Ax2(gp_Pnt(b.X(), b.Y(), 0), gp_Dir(0, 0, 1)), R);
+    aWire.Add(BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(aCirc, p1, q, true).Value()).Edge());
+  }
+  TopoDS_Shape aBody =
+    BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(aWire.Wire()).Face(), gp_Vec(0, 0, 5)).Shape();
+  for (int i = 0; i < 3; ++i)
+  {
+    const double dx = -C[i].X(), dy = 10.0 - C[i].Y(), l = std::hypot(dx, dy);
+    const gp_Ax2 aFrame(gp_Pnt(C[i].X(), C[i].Y(), 0), gp_Dir(0, 0, 1), gp_Dir(dx / l, dy / l, 0));
+    aBody = BRepAlgoAPI_Fuse(aBody, BRepPrimAPI_MakeCylinder(aFrame, R, 10).Shape()).Shape();
+  }
+  ShapeUpgrade_UnifySameDomain aUnify(aBody, true, true, false);
+  aUnify.Build();
+  const TopoDS_Shape& aMerged = aUnify.Shape();
+  int                 aFaces  = 0;
+  for (TopExp_Explorer anExp(aMerged, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    ++aFaces;
+  }
+  EXPECT_EQ(aFaces, 11) << "each corner and its boss one face";
+  EXPECT_TRUE(BRepCheck_Analyzer(aMerged).IsValid());
+  GProp_GProps aProps;
+  BRepGProp::VolumeProperties(aMerged, aProps);
+  EXPECT_NEAR(aProps.Mass(), 6247.847310, 1.e-4);
 }
