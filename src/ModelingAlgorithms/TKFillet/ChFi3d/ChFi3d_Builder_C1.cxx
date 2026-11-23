@@ -1479,6 +1479,10 @@ void ChFi3d_Builder::PerformOneCorner(const int Index, const bool thePrepareOnSa
     }
     pop1 = Hc->Value(parVtx);
     pop2 = Fiop.PCurveOnFace()->Value(Fiop.Parameter(isfirst));
+    // the end of the edge on Fop taken on the turn of the period the line of contact ends on: on a round face over
+    // more than a period the vertex stands at u 0 and at 2 pi, and the piece added from u 0 left a ring of the wall
+    // under the rounding in the face (31.42 mm^2 too much at R1 on a boss R5)
+    ChFi3d_Recale(Bop, pop1, pop2, false);
     Hc   = BRep_Tool::CurveOnSurface(Arcprol, Fv, Ubid, Ubid);
     if (Hc.IsNull())
     {
@@ -5377,6 +5381,10 @@ void ChFi3d_Builder::IntersectMoreCorner(const int Index)
     }
     pop1 = Hc->Value(parVtx);
     pop2 = Fiop.PCurveOnFace()->Value(Fiop.Parameter(isfirst));
+    // the end of the edge on Fop taken on the turn of the period the line of contact ends on: on a round face over
+    // more than a period the vertex stands at u 0 and at 2 pi, and the piece added from u 0 left a ring of the wall
+    // under the rounding in the face (31.42 mm^2 too much at R1 on a boss R5)
+    ChFi3d_Recale(Bop, pop1, pop2, false);
     Hc   = BRep_Tool::CurveOnSurface(Arcprol, Fv, Ubid, Ubid);
     if (Hc.IsNull())
     {

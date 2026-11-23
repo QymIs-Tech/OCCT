@@ -574,7 +574,7 @@ TEST(BRepFilletAPI_MakeFilletTest, FourRoundingsMeetingInAPointAreCheckedToTheEn
 //! round corner of the plate are one cylinder, which runs on tangent into the flat sides of the plate. The bosses
 //! start towards (0, 10), so the seam of each cylinder stands in the middle of the arc where its boss meets the plate
 //! - where a modeller moves the seam off the ends of the edges it blends.
-static TopoDS_Shape PlateWithBossesOnItsCorners()
+static TopoDS_Shape PlateWithBossesOnItsCorners(const bool thePushedBosses = false)
 {
   const double   R    = 5.0;
   const gp_Pnt2d C[3] = {gp_Pnt2d(-15, 0), gp_Pnt2d(15, 0), gp_Pnt2d(0, 30)};
@@ -598,7 +598,20 @@ static TopoDS_Shape PlateWithBossesOnItsCorners()
     BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(aWire.Wire()).Face(), gp_Vec(0, 0, 5)).Shape();
   for (int i = 0; i < 3; ++i)
   {
-    aBody = BRepAlgoAPI_Fuse(aBody, BRepPrimAPI_MakeCylinder(inward(C[i]), R, 10).Shape()).Shape();
+    // or pushed up from a circle as a sketch makes it, its seam where the circle starts: the corner (15, 0) then
+    // merges with its boss over u 0 .. 2 pi + 0.4636
+    const TopoDS_Shape aBoss =
+      thePushedBosses
+        ? BRepPrimAPI_MakePrism(
+            BRepBuilderAPI_MakeFace(
+              BRepBuilderAPI_MakeWire(
+                BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(gp_Pnt(C[i].X(), C[i].Y(), 0), gp_Dir(0, 0, 1)), R)).Edge())
+                .Wire())
+              .Face(),
+            gp_Vec(0, 0, 10))
+            .Shape()
+        : BRepPrimAPI_MakeCylinder(inward(C[i]), R, 10).Shape();
+    aBody = BRepAlgoAPI_Fuse(aBody, aBoss).Shape();
   }
   ShapeUpgrade_UnifySameDomain aUnify(aBody, true, true, false);
   aUnify.Build();
@@ -649,15 +662,23 @@ TEST(BRepFilletAPI_MakeFilletTest, RootOfABossOnARoundCornerEndsAgainstTheFlatSi
                        {"rounded", 2.0, true, 15.5230, 16.3639}, {"rounded", 3.0, true, 34.6158, 36.5854},
                        {"bevelled", 0.5, false, 2.3223, 2.4385}, {"bevelled", 1.0, false, 9.0817, 9.5613},
                        {"bevelled", 2.0, false, 35.6675, 37.7059}};
-  const TopoDS_Shape aBody = PlateWithBossesOnItsCorners();
-  GProp_GProps       aBefore;
-  BRepGProp::VolumeProperties(aBody, aBefore);
-  const gp_Pnt2d aCorners[2] = {gp_Pnt2d(0, 30), gp_Pnt2d(-15, 0)};
+  // the seams in the middle of the roots; and the bosses pushed from circles, the corner (-15, 0). A seam standing
+  // where the root runs on past its end - the corners (0, 30) and (15, 0) of the pushed bosses - is not ended yet.
+  struct Case
+  {
+    bool     pushed;
+    gp_Pnt2d corner;
+    bool     onA;
+  };
+  const Case aCases[3] = {{false, gp_Pnt2d(0, 30), true}, {false, gp_Pnt2d(-15, 0), false}, {true, gp_Pnt2d(-15, 0), false}};
   for (const Row& aRow : aRows)
   {
-    for (int k = 0; k < 2; ++k)
+    for (int k = 0; k < 3; ++k)
     {
-      const NCollection_List<TopoDS_Shape> aRoot = RootOf(aBody, aCorners[k]);
+      const TopoDS_Shape aBody = PlateWithBossesOnItsCorners(aCases[k].pushed);
+      GProp_GProps       aBefore;
+      BRepGProp::VolumeProperties(aBody, aBefore);
+      const NCollection_List<TopoDS_Shape> aRoot = RootOf(aBody, aCases[k].corner);
       ASSERT_FALSE(aRoot.IsEmpty()) << "the root of corner " << k;
       TopoDS_Shape aMade;
       if (aRow.round)
@@ -685,7 +706,7 @@ TEST(BRepFilletAPI_MakeFilletTest, RootOfABossOnARoundCornerEndsAgainstTheFlatSi
       EXPECT_TRUE(BRepCheck_Analyzer(aMade).IsValid()) << aRow.name << " " << aRow.size << " at corner " << k;
       GProp_GProps anAfter;
       BRepGProp::VolumeProperties(aMade, anAfter);
-      EXPECT_NEAR(anAfter.Mass() - aBefore.Mass(), k == 0 ? aRow.onA : aRow.onB, 1.e-3)
+      EXPECT_NEAR(anAfter.Mass() - aBefore.Mass(), aCases[k].onA ? aRow.onA : aRow.onB, 1.e-3)
         << aRow.name << " " << aRow.size << " at corner " << k;
     }
   }
