@@ -52,6 +52,25 @@
   #include <Geom2d_BSplineCurve.hxx>
 #endif
 
+
+//! The lowest of the values a whole number of periods from `theValue` that stands at or above `theMin`: the
+//! representative of a parameter on a periodic surface the classification starts from and steps up by the period. A
+//! face may run over more than one period - the round corner of a plate merged with the boss on it ran u 0 .. 2 pi +
+//! 0.4636 - and a point at u 6.48 is inside it only as 6.48 - 2 pi = 0.197, which stepping up from 6.48 never met.
+static double LowestInRange(double theValue, double theMin, double thePeriod)
+{
+  if (thePeriod <= 0.)
+  {
+    return theValue;
+  }
+  const double aTol = Precision::PConfusion();
+  while (theValue - thePeriod >= theMin - aTol)
+  {
+    theValue -= thePeriod;
+  }
+  return theValue;
+}
+
 //=================================================================================================
 
 IntTools_FClass2d::IntTools_FClass2d() = default;
@@ -669,11 +688,13 @@ TopAbs_State IntTools_FClass2d::Perform(const gp_Pnt2d& _Puv, const bool Recadre
     if (IsUPer)
     {
       GeomInt::AdjustPeriodic(uu, Umin, Umax, uperiod, uu, du);
+      uu = LowestInRange(uu, Umin, uperiod);
     } // if (IsUPer) {
     //
     if (IsVPer)
     {
       GeomInt::AdjustPeriodic(vv, Vmin, Vmax, vperiod, vv, dv);
+      vv = LowestInRange(vv, Vmin, vperiod);
     } // if (IsVPer) {
   }
   //
@@ -836,11 +857,13 @@ TopAbs_State IntTools_FClass2d::TestOnRestriction(const gp_Pnt2d& _Puv,
     if (IsUPer)
     {
       GeomInt::AdjustPeriodic(uu, Umin, Umax, uperiod, uu, du);
+      uu = LowestInRange(uu, Umin, uperiod);
     } // if (IsUPer) {
     //
     if (IsVPer)
     {
       GeomInt::AdjustPeriodic(vv, Vmin, Vmax, vperiod, vv, dv);
+      vv = LowestInRange(vv, Vmin, vperiod);
     } // if (IsVPer) {
   }
   //

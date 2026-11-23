@@ -1040,7 +1040,7 @@ TEST(BRepOffset_MakeOffsetTest, ThickSolid_CircleToOctagonLoft)
 //! The part of a plate 5 thick whose outline is three circles R5 about (-15, 0), (15, 0) and (0, 30) joined by the
 //! lines touching them, with a boss R5 10 high united on each corner about the same centre: the wall of a boss and the
 //! round corner of the plate are one cylinder, which runs on tangent into the flat sides of the plate.
-static TopoDS_Shape PlateWithBossesOnItsCorners()
+static TopoDS_Shape PlateWithBossesOnItsCorners(const bool thePushedBosses = false)
 {
   const double R = 5.0;
   const gp_Pnt2d C[3] = {gp_Pnt2d(-15, 0), gp_Pnt2d(15, 0), gp_Pnt2d(0, 30)};
@@ -1060,8 +1060,15 @@ static TopoDS_Shape PlateWithBossesOnItsCorners()
     BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(aWire.Wire()).Face(), gp_Vec(0, 0, 5)).Shape();
   for (int i = 0; i < 3; ++i)
   {
+    // a boss pushed up from a circle, as a sketch makes it, or a primitive cylinder
+    const gp_Circ      aRim(gp_Ax2(gp_Pnt(C[i].X(), C[i].Y(), 0), gp_Dir(0, 0, 1)), R);
     const TopoDS_Shape aBoss =
-      BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(C[i].X(), C[i].Y(), 0), gp_Dir(0, 0, 1)), R, 10).Shape();
+      thePushedBosses
+        ? BRepPrimAPI_MakePrism(
+            BRepBuilderAPI_MakeFace(BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(aRim).Edge()).Wire()).Face(),
+            gp_Vec(0, 0, 10))
+            .Shape()
+        : BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(C[i].X(), C[i].Y(), 0), gp_Dir(0, 0, 1)), R, 10).Shape();
     aBody = BRepAlgoAPI_Fuse(aBody, aBoss).Shape();
   }
   ShapeUpgrade_UnifySameDomain aUnify(aBody, true, true, false);
@@ -1076,7 +1083,12 @@ static TopoDS_Shape PlateWithBossesOnItsCorners()
 // cavity and a Monte Carlo of 2e7 points (1278.95 +- 0.56 against 1278.8975 for one top opened).
 TEST(BRepOffset_MakeOffsetTest, ThickSolid_PlateWithBossesSeamSplitsJunction)
 {
-  const TopoDS_Shape aBody = PlateWithBossesOnItsCorners();
+  // the bosses pushed from circles too: the corner (15, 0) merged with its boss runs u over 2 pi + 0.4636, and the
+  // intersection of its offset with the bottom's came as one chain cut at the period, of which one piece was kept -
+  // the shell broken (6007.38 mm^3)
+  for (const bool aPushed : {false, true})
+  {
+  const TopoDS_Shape aBody = PlateWithBossesOnItsCorners(aPushed);
   NCollection_List<TopoDS_Shape> aTops;
   for (TopExp_Explorer anExp(aBody, TopAbs_FACE); anExp.More(); anExp.Next())
   {
@@ -1097,11 +1109,12 @@ TEST(BRepOffset_MakeOffsetTest, ThickSolid_PlateWithBossesSeamSplitsJunction)
     anOpened.Append(anIt.Value());
     BRepOffsetAPI_MakeThickSolid aShell;
     aShell.MakeThickSolidByJoin(aBody, anOpened, -2.0, 1.e-3);
-    ASSERT_TRUE(aShell.IsDone()) << aCount + 1 << " tops opened";
-    EXPECT_TRUE(BRepCheck_Analyzer(aShell.Shape()).IsValid()) << aCount + 1 << " tops opened";
+    ASSERT_TRUE(aShell.IsDone()) << aCount + 1 << " tops opened, pushed " << aPushed;
+    EXPECT_TRUE(BRepCheck_Analyzer(aShell.Shape()).IsValid()) << aCount + 1 << " tops opened, pushed " << aPushed;
     GProp_GProps aProps;
     BRepGProp::VolumeProperties(aShell.Shape(), aProps);
-    EXPECT_NEAR(aProps.Mass(), aWant[aCount], 1.e-3) << aCount + 1 << " tops opened";
+    EXPECT_NEAR(aProps.Mass(), aWant[aCount], 1.e-3) << aCount + 1 << " tops opened, pushed " << aPushed;
     ++aCount;
+  }
   }
 }

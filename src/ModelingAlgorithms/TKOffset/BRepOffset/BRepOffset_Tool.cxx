@@ -1679,13 +1679,71 @@ void BRepOffset_Tool::Inter3D(const TopoDS_Face&              F1,
 
         if (!MinAngleEdge.IsNull())
         {
+          // THE WHOLE CHAIN THE NEAREST EDGE LIES IN IS KEPT, not that edge alone: the intersection of the offsets of
+          // a round corner of a plate and its bottom comes as one chain cut where the curve crosses its period (4.7124
+          // and 1.3909 mm at (18, 0, 2)), and keeping one piece left the bottom untrimmed and the shell of a plate
+          // with bosses broken (6007.38 mm^3 for 4968.95). Edges are chained through ends that meet.
+          NCollection_List<TopoDS_Shape> aChain;
+          aChain.Append(MinAngleEdge);
+          for (bool aGrown = true; aGrown;)
+          {
+            aGrown = false;
+            for (NCollection_List<TopoDS_Shape>::Iterator itc(L1); itc.More(); itc.Next())
+            {
+              const TopoDS_Edge& aCand = TopoDS::Edge(itc.Value());
+              bool               aIn   = false;
+              for (NCollection_List<TopoDS_Shape>::Iterator itk(aChain); itk.More() && !aIn; itk.Next())
+              {
+                aIn = aCand.IsSame(itk.Value());
+              }
+              if (aIn)
+              {
+                continue;
+              }
+              TopoDS_Vertex aC1, aC2;
+              TopExp::Vertices(aCand, aC1, aC2);
+              bool aMeets = false;
+              for (NCollection_List<TopoDS_Shape>::Iterator itk(aChain); itk.More() && !aMeets; itk.Next())
+              {
+                TopoDS_Vertex aK1, aK2;
+                TopExp::Vertices(TopoDS::Edge(itk.Value()), aK1, aK2);
+                for (const TopoDS_Vertex& aC : {aC1, aC2})
+                {
+                  for (const TopoDS_Vertex& aK : {aK1, aK2})
+                  {
+                    if (aC.IsNull() || aK.IsNull())
+                    {
+                      continue;
+                    }
+                    const double aTol = BRep_Tool::Tolerance(aC) + BRep_Tool::Tolerance(aK);
+                    aMeets = aMeets || aC.IsSame(aK) || BRep_Tool::Pnt(aC).Distance(BRep_Tool::Pnt(aK)) <= aTol;
+                  }
+                }
+              }
+              if (aMeets)
+              {
+                aChain.Append(aCand);
+                aGrown = true;
+              }
+            }
+          }
+          const auto aKept = [&](const TopoDS_Shape& theEdge) {
+            for (NCollection_List<TopoDS_Shape>::Iterator itk(aChain); itk.More(); itk.Next())
+            {
+              if (theEdge.IsSame(itk.Value()))
+              {
+                return true;
+              }
+            }
+            return false;
+          };
           NCollection_List<TopoDS_Shape>::Iterator itlist1(L1);
           NCollection_List<TopoDS_Shape>::Iterator itlist2(L2);
 
           while (itlist1.More())
           {
             const TopoDS_Shape& anEdge = itlist1.Value();
-            if (anEdge.IsSame(MinAngleEdge))
+            if (aKept(anEdge))
             {
               itlist1.Next();
               itlist2.Next();
