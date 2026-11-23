@@ -1118,7 +1118,8 @@ void ChFi3d_Builder::PerformOneCorner(const int Index, const bool thePrepareOnSa
       GeomAdaptor_Curve              cur1(Ctrim->BasisCurve());
       GeomAdaptor_Curve              cur2(Cc);
       Extrema_ExtCC                  extCC(cur1, cur2);
-      if (extCC.IsDone() && extCC.NbExt() != 0)
+      // parallel extrema - a curve along the seam - hold no points and no crossing
+      if (extCC.IsDone() && !extCC.IsParallel() && extCC.NbExt() != 0)
       {
         int    imin     = 0;
         double distmin2 = RealLast();
@@ -1604,7 +1605,10 @@ void ChFi3d_Builder::PerformOneCorner(const int Index, const bool thePrepareOnSa
       BRepLib_MakeEdge  Bedge(zob3d);
       TopoDS_Edge       edg = Bedge.Edge();
       BRepExtrema_ExtCC extCC(edgecouture, edg);
-      if (extCC.IsDone() && extCC.NbExt() != 0)
+      // a curve along the seam does not cross it: its extrema are parallel and hold no points (the
+      // seam of the round face at the vertex of the root, the curve of the corner laid along it,
+      // threw NCollection_Sequence::Value)
+      if (extCC.IsDone() && !extCC.IsParallel() && extCC.NbExt() != 0)
       {
         for (int i = 1; i <= extCC.NbExt() && !intcouture; i++)
         {
@@ -5193,7 +5197,8 @@ void ChFi3d_Builder::IntersectMoreCorner(const int Index)
       GeomAdaptor_Curve              cur1(Ctrim->BasisCurve());
       GeomAdaptor_Curve              cur2(Cc);
       Extrema_ExtCC                  extCC(cur1, cur2);
-      if (extCC.IsDone() && extCC.NbExt() != 0)
+      // parallel extrema - a curve along the seam - hold no points and no crossing
+      if (extCC.IsDone() && !extCC.IsParallel() && extCC.NbExt() != 0)
       {
         int    imin     = 0;
         double dist2min = RealLast();
@@ -5640,49 +5645,64 @@ static void CutOneEnd(TopOpeBRepDS_DataStructure&       DStr,
   const double per = cop->Period();
   const double end = fiop.Parameter(isfirst);
   const double eps = 1.e-7 * per;
-  // only a stripe whose line on Fop ends where it leaves the face at end - the run on not laid yet:
-  // one laid already reaches past the exit (its line from -5.82 or -3.61 with the exit at 0.43) and
-  // is left as it is
-  if (std::abs(end - fiad.Parameter(isfirst)) > eps)
-  {
-    return;
-  }
   // the section of the vertex taken a whole number of periods over to just past the end, outward
+  const double exitAt   = fiad.Parameter(isfirst);
   const double outward = (onContact.LowerDistanceParameter() - end) * (isfirst ? -1. : 1.);
   const double ahead   = std::fmod(std::fmod(outward, per) + per, per);
-  if (ahead <= eps || per - ahead <= eps)
-  {
-    return;
-  }
-  const double wv  = isfirst ? end - ahead : end + ahead;
-  const double tex = end;
-  // the seam: where the line on Fop between the section and the exit leaves the bounds of the face
-  double u0, u1, v0, v1;
+  const bool   atVertex = ahead <= eps || per - ahead <= eps;
+  double       u0, u1, v0, v1;
   BRepTools::UVBounds(fop, u0, u1, v0, v1);
   const occ::handle<Geom2d_Curve>& onFace = fiop.PCurveOnFace();
   const auto                       uAt    = [&](const double t) { return onFace->Value(t).X(); };
-  const double                     ua     = uAt(wv);
-  const double                     ub     = uAt(tex);
-  const double                     bound =
-    (ua < u0 - Precision::PConfusion() || ub < u0 - Precision::PConfusion()) ? u0 : u1;
-  if (!((ua - bound) * (ub - bound) < 0.))
+  // the seam at the vertex: the line on Fop ends at the section of the vertex, on a bound of the
+  // face, and the stripe leaves the face at end short of it (the seam of a boss pushed from a
+  // circle standing on the vertex of its root: the line ending at 4.2487 with the exit at 3.6631) -
+  // the run on past the vertex, as long as the exit stands short of it, lies over the seam and is
+  // laid there as the near piece
+  // the exit inward of the end, within half a turn (atVertex holds a whole number of turns over)
+  const bool seamAtVertex = (end - exitAt) * (isfirst ? -1. : 1.) > eps
+                            && std::abs(end - exitAt) < 0.5 * per && atVertex
+                            && (std::abs(uAt(end) - u0) <= Precision::PConfusion()
+                                || std::abs(uAt(end) - u1) <= Precision::PConfusion());
+  // otherwise only a stripe whose line on Fop ends where it leaves the face at end - the run on not
+  // laid yet: one laid already reaches past the exit (its line from -5.82 or -3.61 with the exit at
+  // 0.43) and is left as it is
+  if (!seamAtVertex && (std::abs(end - exitAt) > eps || atVertex))
   {
     return;
   }
-  double lo = wv, hi = tex;
-  for (int k = 0; k < 80; k++)
+  const double run = std::abs(end - exitAt);
+  const double wv =
+    seamAtVertex ? (isfirst ? end - run : end + run) : (isfirst ? end - ahead : end + ahead);
+  const double tex = seamAtVertex ? exitAt : end;
+  double       ws  = end;
+  if (!seamAtVertex)
   {
-    const double m = 0.5 * (lo + hi);
-    if ((uAt(lo) - bound) * (uAt(m) - bound) <= 0.)
+    // the seam: where the line on Fop between the section and the exit leaves the bounds of the
+    // face
+    const double ua = uAt(wv);
+    const double ub = uAt(tex);
+    const double bound =
+      (ua < u0 - Precision::PConfusion() || ub < u0 - Precision::PConfusion()) ? u0 : u1;
+    if (!((ua - bound) * (ub - bound) < 0.))
     {
-      hi = m;
+      return;
     }
-    else
+    double lo = wv, hi = tex;
+    for (int k = 0; k < 80; k++)
     {
-      lo = m;
+      const double m = 0.5 * (lo + hi);
+      if ((uAt(lo) - bound) * (uAt(m) - bound) <= 0.)
+      {
+        hi = m;
+      }
+      else
+      {
+        lo = m;
+      }
     }
+    ws = 0.5 * (lo + hi);
   }
-  const double   ws   = 0.5 * (lo + hi);
   const gp_Pnt2d atWs = fiop.PCurveOnSurf()->Value(ws);
   const gp_Pnt   ps   = surf->Value(atWs.X(), atWs.Y());
   TopoDS_Edge    seam;
@@ -5791,10 +5811,19 @@ static void CutOneEnd(TopOpeBRepDS_DataStructure&       DStr,
   if (isfirst)
   {
     const double spV = sp->FirstParameter(1);
-    const double spS = spV + (ws - wv) / (tex - wv) * (fd->FirstSpineParam() - spV);
-    near->FirstSpineParam(spV);
-    near->LastSpineParam(spS);
-    fd->FirstSpineParam(spS);
+    if (seamAtVertex)
+    {
+      // the far piece as it is, the near one from the vertex on to it: within the spine
+      near->FirstSpineParam(spV);
+      near->LastSpineParam(fd->FirstSpineParam());
+    }
+    else
+    {
+      const double spS = spV + (ws - wv) / (tex - wv) * (fd->FirstSpineParam() - spV);
+      near->FirstSpineParam(spV);
+      near->LastSpineParam(spS);
+      fd->FirstSpineParam(spS);
+    }
     if (surplus > 0)
     {
       seq.Remove(1, surplus);
@@ -5804,10 +5833,18 @@ static void CutOneEnd(TopOpeBRepDS_DataStructure&       DStr,
   else
   {
     const double spV = sp->LastParameter(sp->NbEdges());
-    const double spS = spV - (wv - ws) / (wv - tex) * (spV - fd->LastSpineParam());
-    near->FirstSpineParam(spS);
-    near->LastSpineParam(spV);
-    fd->LastSpineParam(spS);
+    if (seamAtVertex)
+    {
+      near->FirstSpineParam(fd->LastSpineParam());
+      near->LastSpineParam(spV);
+    }
+    else
+    {
+      const double spS = spV - (wv - ws) / (wv - tex) * (spV - fd->LastSpineParam());
+      near->FirstSpineParam(spS);
+      near->LastSpineParam(spV);
+      fd->LastSpineParam(spS);
+    }
     if (surplus > 0)
     {
       seq.Remove(seq.Length() - surplus + 1, seq.Length());

@@ -583,14 +583,16 @@ TEST(BRepFilletAPI_MakeFilletTest, FourRoundingsMeetingInAPointAreCheckedToTheEn
 //! - where a modeller moves the seam off the ends of the edges it blends.
 //! How the bosses of PlateWithBossesOnItsCorners are made: cylinders whose seams face (0, 10),
 //! pushed up from circles, cylinders whose seams face +X - the stripe of the root of (0, 30) then
-//! runs on past the seam at its last end - or +Y, the line of contact at the end of the root of
-//! (-15, 0) touching the flat side at one point only.
+//! runs on past the seam at its last end - +Y, the line of contact at the end of the root of
+//! (-15, 0) touching the flat side at one point only - or -Y, the seam of (15, 0) on the vertex
+//! of its root.
 enum class BossSeam
 {
   Inward,
   Pushed,
   AlongX,
-  AlongY
+  AlongY,
+  AlongMinusY
 };
 
 static TopoDS_Shape PlateWithBossesOnItsCorners(const BossSeam theSeam = BossSeam::Inward)
@@ -620,13 +622,14 @@ static TopoDS_Shape PlateWithBossesOnItsCorners(const BossSeam theSeam = BossSea
     // or pushed up from a circle as a sketch makes it, its seam where the circle starts: the corner (15, 0) then
     // merges with its boss over u 0 .. 2 pi + 0.4636
     const TopoDS_Shape aBoss =
-      theSeam == BossSeam::AlongX || theSeam == BossSeam::AlongY
-        ? BRepPrimAPI_MakeCylinder(
-            gp_Ax2(gp_Pnt(C[i].X(), C[i].Y(), 0),
-                   gp_Dir(0, 0, 1),
-                   theSeam == BossSeam::AlongX ? gp_Dir(1, 0, 0) : gp_Dir(0, 1, 0)),
-            R,
-            10)
+      theSeam == BossSeam::AlongX || theSeam == BossSeam::AlongY || theSeam == BossSeam::AlongMinusY
+        ? BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(C[i].X(), C[i].Y(), 0),
+                                          gp_Dir(0, 0, 1),
+                                          theSeam == BossSeam::AlongX   ? gp_Dir(1, 0, 0)
+                                          : theSeam == BossSeam::AlongY ? gp_Dir(0, 1, 0)
+                                                                        : gp_Dir(0, -1, 0)),
+                                   R,
+                                   10)
             .Shape()
       : theSeam == BossSeam::Pushed
         ? BRepPrimAPI_MakePrism(
@@ -698,8 +701,9 @@ TEST(BRepFilletAPI_MakeFilletTest, RootOfABossOnARoundCornerEndsAgainstTheFlatSi
   // the seams in the middle of the roots; the bosses pushed from circles, the corner (-15, 0); the
   // seams along X, the corner (0, 30), its stripe run on past the seam at its last end; the seams
   // along Y, the corner (-15, 0), its line of contact touching the flat side at one point (red: no
-  // cap, every size). The part as a modeller hands it to the blend is tried below
-  // (RootsOfThePartAsAModellerHandsIt).
+  // cap, every size); the seams along -Y, the corner (15, 0), its seam on the vertex of its root
+  // (red: not done, NCollection_Sequence::Value). The part as a modeller hands it to the blend is
+  // tried below (RootsOfThePartAsAModellerHandsIt).
   struct Case
   {
     BossSeam seam;
@@ -707,14 +711,15 @@ TEST(BRepFilletAPI_MakeFilletTest, RootOfABossOnARoundCornerEndsAgainstTheFlatSi
     bool     onA;
   };
 
-  const Case aCases[5] = {{BossSeam::Inward, gp_Pnt2d(0, 30), true},
+  const Case aCases[6] = {{BossSeam::Inward, gp_Pnt2d(0, 30), true},
                           {BossSeam::Inward, gp_Pnt2d(-15, 0), false},
                           {BossSeam::Pushed, gp_Pnt2d(-15, 0), false},
                           {BossSeam::AlongX, gp_Pnt2d(0, 30), true},
-                          {BossSeam::AlongY, gp_Pnt2d(-15, 0), false}};
+                          {BossSeam::AlongY, gp_Pnt2d(-15, 0), false},
+                          {BossSeam::AlongMinusY, gp_Pnt2d(15, 0), false}};
   for (const Row& aRow : aRows)
   {
-    for (int k = 0; k < 5; ++k)
+    for (int k = 0; k < 6; ++k)
     {
       const TopoDS_Shape aBody = PlateWithBossesOnItsCorners(aCases[k].seam);
       GProp_GProps       aBefore;
