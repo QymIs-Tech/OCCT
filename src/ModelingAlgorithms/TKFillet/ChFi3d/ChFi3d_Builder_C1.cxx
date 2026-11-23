@@ -42,6 +42,7 @@
 #include <Extrema_ExtCC.hxx>
 #include <Extrema_ExtPC.hxx>
 #include <Extrema_ExtPS.hxx>
+#include <Extrema_ExtCS.hxx>
 #include <Extrema_LocateExtCC.hxx>
 #include <Extrema_POnCurv.hxx>
 #include <Geom2d_BSplineCurve.hxx>
@@ -179,6 +180,67 @@ static bool Update(const occ::handle<Adaptor3d_Surface>& fb,
     }
   }
   return false;
+}
+
+//=======================================================================
+// function : TouchAtEnd
+// purpose  : where the line of contact of a stripe end only touches the face at end, the point of
+//            touching nearest the end of the stripe, within half its range: the intersection
+//            finds a meeting at one point or not by the rounding of its walk. A rounding of the
+//            root of a boss on the round corner of a plate: the line of contact a circle on the
+//            wall of the boss, the flat side the root runs on into tangent to that wall. Taken
+//            where the two stand within the tolerance of a point; tried after the meeting and the
+//            extrema along an edge of tangency, so it decides only an end that had no cap.
+//=======================================================================
+
+static bool TouchAtEnd(const occ::handle<Adaptor3d_Surface>& fb,
+                       const occ::handle<Adaptor3d_Curve>&   ct,
+                       ChFiDS_FaceInterference&              fi,
+                       ChFiDS_CommonPoint&                   cp,
+                       gp_Pnt2d&                             p2dbout,
+                       const bool                            isfirst,
+                       double&                               wop)
+{
+  const double  uf = ct->FirstParameter(), ul = ct->LastParameter();
+  Extrema_ExtCS anExt(*ct, *fb, Precision::PConfusion(), Precision::PConfusion());
+  if (!anExt.IsDone() || anExt.IsParallel())
+  {
+    return false;
+  }
+  bool            aFound = false;
+  double          aDist = 0.5 * (ul - uf), aW = 0.;
+  Extrema_POnSurf aBest;
+  for (int i = 1; i <= anExt.NbExt(); i++)
+  {
+    if (anExt.SquareDistance(i) > Precision::SquareConfusion())
+    {
+      continue;
+    }
+    Extrema_POnCurv anOnC;
+    Extrema_POnSurf anOnS;
+    anExt.Points(i, anOnC, anOnS);
+    const double w =
+      ct->IsPeriodic() ? recadre(anOnC.Parameter(), wop, isfirst, uf, ul) : anOnC.Parameter();
+    if (std::abs(w - wop) < aDist)
+    {
+      aFound = true;
+      aDist  = std::abs(w - wop);
+      aW     = w;
+      aBest  = anOnS;
+    }
+  }
+  if (!aFound)
+  {
+    return false;
+  }
+  double u, v;
+  aBest.Parameter(u, v);
+  p2dbout.SetCoord(u, v);
+  fi.SetParameter(aW, isfirst);
+  cp.Reset();
+  cp.SetPoint(ct->Value(aW));
+  wop = aW;
+  return true;
 }
 
 //=======================================================================
@@ -356,7 +418,7 @@ static bool IntersUpdateOnSame(occ::handle<GeomAdaptor_Surface>& HGs,
 
   if (!ChFi3d::IsTangentFaces(Eprol, Fprol, Fop))
   {
-    return false;
+    return TouchAtEnd(HBs, Hc3df, FIop, CPop, FprolUV, isFirst, c3dU);
   }
 
   occ::handle<Geom2d_Curve> gpcprol = BRep_Tool::CurveOnSurface(Eprol, Fprol, uf, ul);
@@ -367,7 +429,8 @@ static bool IntersUpdateOnSame(occ::handle<GeomAdaptor_Surface>& HGs,
   occ::handle<Geom2dAdaptor_Curve> pcprol  = new Geom2dAdaptor_Curve(gpcprol);
   double                           partemp = BRep_Tool::Parameter(Vtx, Eprol);
 
-  return Update(HBs, pcprol, HGs, FIop, CPop, FprolUV, isFirst, partemp, c3dU, Tol);
+  return Update(HBs, pcprol, HGs, FIop, CPop, FprolUV, isFirst, partemp, c3dU, Tol)
+         || TouchAtEnd(HBs, Hc3df, FIop, CPop, FprolUV, isFirst, c3dU);
 }
 
 //=======================================================================
@@ -5022,6 +5085,10 @@ void ChFi3d_Builder::IntersectMoreCorner(const int Index)
       double                           partemp = BRep_Tool::Parameter(Vtx, Arcprol);
       inters =
         Update(HBs, pcprol, HGs, FiopArc, CPopArc, p2dbout, isfirst, partemp, wop, 10 * tolapp3d);
+    }
+    if (!inters)
+    {
+      inters = TouchAtEnd(HBs, Hc3df, FiopArc, CPopArc, p2dbout, isfirst, wop);
     }
     occ::handle<BRepAdaptor_Curve2d> pced = new BRepAdaptor_Curve2d();
     pced->Initialize(CPadArc.Arc(), Fv);
