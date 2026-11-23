@@ -938,6 +938,11 @@ void ChFi3d_Builder::PerformExtremity(const occ::handle<ChFiDS_Spine>& Spine)
       if (!sommetpourri && aLocNbG1Connections < 4)
       {
         sst = ChFi3d_EdgeState(E, myEFMap);
+        // a stripe ending where a face beside it runs on tangent into the face that cuts it runs on into that face
+        if (sst == ChFiDS_OnDiff && ChFi3d_EndsOnTangentExtension(E, myEFMap))
+        {
+          sst = ChFiDS_OnSame;
+        }
       }
       if (ii == 1)
       {

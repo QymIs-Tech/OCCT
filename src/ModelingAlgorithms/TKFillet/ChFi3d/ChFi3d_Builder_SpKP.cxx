@@ -20,6 +20,9 @@
 #include <BRepBlend_Line.hxx>
 #include <BRepTopAdaptor_TopolTool.hxx>
 #include <ChFi3d_Builder.hxx>
+#include <cmath>
+#include <Geom2dAPI_ProjectPointOnCurve.hxx>
+#include <Extrema_ExtPS.hxx>
 #include <ChFi3d_Builder_0.hxx>
 #include <ChFiDS_CommonPoint.hxx>
 #include <ChFiDS_Spine.hxx>
@@ -742,6 +745,86 @@ static void FillSD(TopOpeBRepDS_DataStructure&                               DSt
 }
 
 //=======================================================================
+// function : EdgeArc
+// purpose  : the arc [lo, hi] of the periodic line of contact `c` on the face `surf` that the edge `ed` of the spine
+//            covers: its ends and its middle taken to the face and onto the line; false where it cannot be read.
+//=======================================================================
+
+static bool EdgeArc(const occ::handle<Geom2d_Curve>&      c,
+                    const occ::handle<Adaptor3d_Surface>& surf,
+                    const BRepAdaptor_Curve&              ed,
+                    double&                               lo,
+                    double&                               hi)
+{
+  if (c.IsNull() || !c->IsPeriodic())
+  {
+    return false;
+  }
+  const auto param = [&](const double w, double& t) {
+    Extrema_ExtPS onface(ed.Value(w), *surf, Precision::PConfusion(), Precision::PConfusion());
+    if (!onface.IsDone() || onface.NbExt() == 0)
+    {
+      return false;
+    }
+    int best = 1;
+    for (int i = 2; i <= onface.NbExt(); ++i)
+    {
+      if (onface.SquareDistance(i) < onface.SquareDistance(best))
+      {
+        best = i;
+      }
+    }
+    double u, v;
+    onface.Point(best).Parameter(u, v);
+    Geom2dAPI_ProjectPointOnCurve online(gp_Pnt2d(u, v), c);
+    if (online.NbPoints() == 0)
+    {
+      return false;
+    }
+    t = online.LowerDistanceParameter();
+    return true;
+  };
+  double f, l, m;
+  if (!param(ed.FirstParameter(), f) || !param(ed.LastParameter(), l)
+      || !param(0.5 * (ed.FirstParameter() + ed.LastParameter()), m))
+  {
+    return false;
+  }
+  const double period = c->Period();
+  const auto   ahead  = [&](double from, double t) {
+    return from + std::fmod(std::fmod(t - from, period) + period, period);
+  };
+  // the arc from f to l through m, whichever way the line runs along the edge
+  lo = f;
+  hi = ahead(f, l);
+  if (ahead(f, m) > hi)
+  {
+    lo = l;
+    hi = ahead(l, f);
+  }
+  return hi - lo > Precision::PConfusion() && hi - lo < period - Precision::PConfusion();
+}
+
+//=======================================================================
+// function : OnArc
+// purpose  : whether the piece [f, l] of a periodic line of `period` meets the arc [lo, hi], by whole periods.
+//=======================================================================
+
+static bool OnArc(const double f, const double l, const double lo, const double hi, const double period)
+{
+  const double shift = period * std::floor((f - lo) / period);
+  for (int k = -1; k <= 1; ++k)
+  {
+    const double a = lo + shift + k * period;
+    if (f <= a + (hi - lo) + Precision::PConfusion() && a <= l + Precision::PConfusion())
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+//=======================================================================
 // function : SplitKPart
 // purpose  : Reconstruct SurfData depending on restrictions of faces.
 //=======================================================================
@@ -1028,6 +1111,14 @@ bool ChFi3d_Builder::SplitKPart(const occ::handle<ChFiDS_SurfData>&             
       }
     }
 
+    // A whole circle of contact is hatched round the whole circle, and the part of it inside the face would be laid on
+    // every edge of the spine the circle runs along: the root of a boss R5 rounded R1, its arc in two edges at the
+    // seam, took the torus twice, overlapping by 166 deg, 12.5 mm out of tolerance. A piece off the arc its edge covers
+    // belongs to another edge and is left out; the pieces on it keep their extensions.
+    double     arc1lo = 0., arc1hi = 0., arc2lo = 0., arc2hi = 0.;
+    const bool arc1   = period1 > 0. && EdgeArc(C1, S1, Spine->CurrentElementarySpine(Iedge), arc1lo, arc1hi);
+    const bool arc2   = period2 > 0. && EdgeArc(C2, S2, Spine->CurrentElementarySpine(Iedge), arc2lo, arc2hi);
+
     // Filling of SurfData
     NCollection_Sequence<int> ion1, ion2;
     for (int i = 1; i <= Nb1; i++)
@@ -1052,7 +1143,9 @@ bool ChFi3d_Builder::SplitKPart(const occ::handle<ChFiDS_SurfData>&             
           }
           for (int icoup2 = 1; icoup2 <= nbcoup2; icoup2++)
           {
-            if (f2 <= l1 && f1 <= l2)
+            const bool offArc = (arc1 && !OnArc(f1, l1, arc1lo, arc1hi, period1))
+                                || (arc2 && !OnArc(f2, l2, arc2lo, arc2hi, period2));
+            if (f2 <= l1 && f1 <= l2 && !offArc)
             {
               if (f1 >= f2 - tol2d)
               {

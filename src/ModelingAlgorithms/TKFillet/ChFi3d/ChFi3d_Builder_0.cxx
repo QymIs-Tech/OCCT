@@ -577,6 +577,47 @@ ChFiDS_State ChFi3d_EdgeState(TopoDS_Edge* E, const ChFiDS_Map& EFMap)
 }
 
 //=======================================================================
+// function : EndsOnTangentExtension
+// purpose  : the end of a stripe at a vertex where a face beside it runs on tangent into a face joined sharp to the
+//            other face of the edge blended: there the stripe runs on into that face and is cut by it (OnSame), as
+//            the end of a root of a boss standing on the round corner of a plate is. ChFi3d_EdgeState tells it OnDiff
+//            (one edge smooth), and the corner patch laid for OnDiff left the body 3 to 7 mm out of tolerance.
+//=======================================================================
+bool ChFi3d_EndsOnTangentExtension(TopoDS_Edge* E, const ChFiDS_Map& EFMap)
+{
+  TopoDS_Face F1, F2, F3, F4, F5, F6;
+  ChFi3d_conexfaces(E[0], F1, F2, EFMap);
+  ChFi3d_conexfaces(E[1], F3, F4, EFMap);
+  ChFi3d_conexfaces(E[2], F5, F6, EFMap);
+  if (F1.IsNull() || F2.IsNull() || F4.IsNull() || F6.IsNull() || F1.IsSame(F2))
+  {
+    return false;
+  }
+  // one edge smooth - its faces tangent along it - the other sharp
+  const bool smooth1 = !F3.IsSame(F4) && ChFi3d::IsTangentFaces(E[1], F3, F4);
+  const bool smooth2 = !F5.IsSame(F6) && ChFi3d::IsTangentFaces(E[2], F5, F6);
+  if (smooth1 == smooth2)
+  {
+    return false;
+  }
+  const TopoDS_Face& Ta = smooth1 ? F3 : F5;
+  const TopoDS_Face& Tb = smooth1 ? F4 : F6;
+  const TopoDS_Face& Sa = smooth1 ? F5 : F3;
+  const TopoDS_Face& Sb = smooth1 ? F6 : F4;
+  const auto base = [&](const TopoDS_Face& f) { return f.IsSame(F1) || f.IsSame(F2); };
+  // the smooth edge joins a face of E[0] (Fop) to a face Fv that is not one of them
+  if (base(Ta) == base(Tb))
+  {
+    return false;
+  }
+  const TopoDS_Face& Fop = base(Ta) ? Ta : Tb;
+  const TopoDS_Face& Fv  = base(Ta) ? Tb : Ta;
+  const TopoDS_Face& Fad = Fop.IsSame(F1) ? F2 : F1;
+  // the sharp edge joins Fv to the other face of E[0]
+  return (Sa.IsSame(Fv) && Sb.IsSame(Fad)) || (Sb.IsSame(Fv) && Sa.IsSame(Fad));
+}
+
+//=======================================================================
 // function : evalconti
 // purpose  : Method very fast to code regularities CN. It is necessary to
 //           refine the processing.

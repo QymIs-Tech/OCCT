@@ -111,6 +111,12 @@ void ChFi3d_conexfaces(const TopoDS_Edge& E,
 
 ChFiDS_State ChFi3d_EdgeState(TopoDS_Edge* E, const ChFiDS_Map& EFMap);
 
+//! Whether the end of a stripe at a vertex of three edges, E[0] the edge blended, runs on into the extension of one
+//! of its faces: one other edge of the vertex is smooth - a face Fv beside it runs on tangent from a face of E[0] -
+//! and the third edge is sharp, joining Fv to the other face of E[0]. A boss standing on the round corner of a plate:
+//! the root of the boss ends where its wall runs on tangent into the flat side of the plate.
+bool ChFi3d_EndsOnTangentExtension(TopoDS_Edge* E, const ChFiDS_Map& EFMap);
+
 bool ChFi3d_KParticular(const occ::handle<ChFiDS_Spine>& Spine,
                         const int                        IE,
                         const BRepAdaptor_Surface&       S1,

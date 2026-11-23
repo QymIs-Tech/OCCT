@@ -12,6 +12,9 @@
 // commercial license or contractual agreement.
 
 #include <cmath>
+#include <BRepAdaptor_Curve.hxx>
+#include <gp_Circ.hxx>
+#include <BRepFilletAPI_MakeChamfer.hxx>
 
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
@@ -563,4 +566,127 @@ TEST(BRepFilletAPI_MakeFilletTest, FourRoundingsMeetingInAPointAreCheckedToTheEn
     (void)aChecker.IsValid();
   }
   SUCCEED() << "the rounding and the check of what it made returned";
+}
+
+
+//! The part of a plate 5 thick whose outline is three circles R5 about (-15, 0), (15, 0) and (0, 30) joined by the
+//! lines touching them, with a boss R5 10 high united on each corner about the same centre: the wall of a boss and the
+//! round corner of the plate are one cylinder, which runs on tangent into the flat sides of the plate. The bosses
+//! start towards (0, 10), so the seam of each cylinder stands in the middle of the arc where its boss meets the plate
+//! - where a modeller moves the seam off the ends of the edges it blends.
+static TopoDS_Shape PlateWithBossesOnItsCorners()
+{
+  const double   R    = 5.0;
+  const gp_Pnt2d C[3] = {gp_Pnt2d(-15, 0), gp_Pnt2d(15, 0), gp_Pnt2d(0, 30)};
+  const auto     inward = [&](const gp_Pnt2d& c) {
+    const double dx = -c.X(), dy = 10.0 - c.Y(), l = std::hypot(dx, dy);
+    return gp_Ax2(gp_Pnt(c.X(), c.Y(), 0), gp_Dir(0, 0, 1), gp_Dir(dx / l, dy / l, 0));
+  };
+  BRepBuilderAPI_MakeWire aWire;
+  for (int i = 0; i < 3; ++i)
+  {
+    const gp_Pnt2d a = C[i], b = C[(i + 1) % 3], c = C[(i + 2) % 3];
+    const double   dx = b.X() - a.X(), dy = b.Y() - a.Y(), l = std::hypot(dx, dy);
+    const gp_Pnt   p0(a.X() + R * dy / l, a.Y() - R * dx / l, 0), p1(b.X() + R * dy / l, b.Y() - R * dx / l, 0);
+    aWire.Add(BRepBuilderAPI_MakeEdge(p0, p1).Edge());
+    const double ex = c.X() - b.X(), ey = c.Y() - b.Y(), el = std::hypot(ex, ey);
+    const gp_Pnt q(b.X() + R * ey / el, b.Y() - R * ex / el, 0);
+    const gp_Circ aCirc(gp_Ax2(gp_Pnt(b.X(), b.Y(), 0), gp_Dir(0, 0, 1)), R);
+    aWire.Add(BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(aCirc, p1, q, true).Value()).Edge());
+  }
+  TopoDS_Shape aBody =
+    BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(aWire.Wire()).Face(), gp_Vec(0, 0, 5)).Shape();
+  for (int i = 0; i < 3; ++i)
+  {
+    aBody = BRepAlgoAPI_Fuse(aBody, BRepPrimAPI_MakeCylinder(inward(C[i]), R, 10).Shape()).Shape();
+  }
+  ShapeUpgrade_UnifySameDomain aUnify(aBody, true, true, false);
+  aUnify.Build();
+  return aUnify.Shape();
+}
+
+//! The edges where the boss about `theCentre` meets the top of the plate: arcs of its circle at z = 5, over the plate.
+static NCollection_List<TopoDS_Shape> RootOf(const TopoDS_Shape& theBody, const gp_Pnt2d& theCentre)
+{
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> anEdges;
+  TopExp::MapShapes(theBody, TopAbs_EDGE, anEdges);
+  NCollection_List<TopoDS_Shape> aRoot;
+  const gp_Pnt                   aCentre(theCentre.X(), theCentre.Y(), 5.0);
+  for (int i = 1; i <= anEdges.Extent(); ++i)
+  {
+    const TopoDS_Edge& anEdge = TopoDS::Edge(anEdges(i));
+    GProp_GProps       aProps;
+    BRepGProp::LinearProperties(anEdge, aProps);
+    const gp_Pnt aMiddle = aProps.CentreOfMass();
+    const gp_Pnt aFirst  = BRep_Tool::Pnt(TopExp::FirstVertex(anEdge));
+    const bool   inner   = aMiddle.Distance(gp_Pnt(0, 10, 5)) < aCentre.Distance(gp_Pnt(0, 10, 5));
+    if (BRepAdaptor_Curve(anEdge).GetType() == GeomAbs_Circle && std::abs(aFirst.Z() - 5.0) < 1.e-6
+        && std::abs(aMiddle.Z() - 5.0) < 1.e-6
+        && std::abs(aCentre.Distance(aFirst) - 5.0) < 1.e-6 && inner)
+    {
+      aRoot.Append(anEdge);
+    }
+  }
+  return aRoot;
+}
+
+// The root of a boss standing on a round corner of a plate - an arc over the plate whose ends stand where the wall of
+// the boss runs on tangent into the flat sides - rounded and bevelled at every size. The stripe runs on past each end
+// into the flat side and is cut by it, as other modellers end it. Red: each end was taken for a corner of a face
+// beside it and patched, the body 3 to 7 mm out of tolerance and its volume off. The volumes added are those of the
+// same blend on a plate wide enough to hold it, cut by the outline.
+TEST(BRepFilletAPI_MakeFilletTest, RootOfABossOnARoundCornerEndsAgainstTheFlatSides)
+{
+  struct Row
+  {
+    const char* name;
+    double      size;
+    bool        round;
+    double      onA;
+    double      onB;
+  };
+  const Row aRows[] = {{"rounded", 0.5, true, 1.0117, 1.0611},   {"rounded", 1.0, true, 3.9618, 4.1634},
+                       {"rounded", 2.0, true, 15.5230, 16.3639}, {"rounded", 3.0, true, 34.6158, 36.5854},
+                       {"bevelled", 0.5, false, 2.3223, 2.4385}, {"bevelled", 1.0, false, 9.0817, 9.5613},
+                       {"bevelled", 2.0, false, 35.6675, 37.7059}};
+  const TopoDS_Shape aBody = PlateWithBossesOnItsCorners();
+  GProp_GProps       aBefore;
+  BRepGProp::VolumeProperties(aBody, aBefore);
+  const gp_Pnt2d aCorners[2] = {gp_Pnt2d(0, 30), gp_Pnt2d(-15, 0)};
+  for (const Row& aRow : aRows)
+  {
+    for (int k = 0; k < 2; ++k)
+    {
+      const NCollection_List<TopoDS_Shape> aRoot = RootOf(aBody, aCorners[k]);
+      ASSERT_FALSE(aRoot.IsEmpty()) << "the root of corner " << k;
+      TopoDS_Shape aMade;
+      if (aRow.round)
+      {
+        BRepFilletAPI_MakeFillet aBlend(aBody);
+        for (NCollection_List<TopoDS_Shape>::Iterator anIt(aRoot); anIt.More(); anIt.Next())
+        {
+          aBlend.Add(aRow.size, TopoDS::Edge(anIt.Value()));
+        }
+        aBlend.Build();
+        ASSERT_TRUE(aBlend.IsDone()) << aRow.name << " " << aRow.size << " at corner " << k;
+        aMade = aBlend.Shape();
+      }
+      else
+      {
+        BRepFilletAPI_MakeChamfer aBevel(aBody);
+        for (NCollection_List<TopoDS_Shape>::Iterator anIt(aRoot); anIt.More(); anIt.Next())
+        {
+          aBevel.Add(aRow.size, TopoDS::Edge(anIt.Value()));
+        }
+        aBevel.Build();
+        ASSERT_TRUE(aBevel.IsDone()) << aRow.name << " " << aRow.size << " at corner " << k;
+        aMade = aBevel.Shape();
+      }
+      EXPECT_TRUE(BRepCheck_Analyzer(aMade).IsValid()) << aRow.name << " " << aRow.size << " at corner " << k;
+      GProp_GProps anAfter;
+      BRepGProp::VolumeProperties(aMade, anAfter);
+      EXPECT_NEAR(anAfter.Mass() - aBefore.Mass(), k == 0 ? aRow.onA : aRow.onB, 1.e-3)
+        << aRow.name << " " << aRow.size << " at corner " << k;
+    }
+  }
 }

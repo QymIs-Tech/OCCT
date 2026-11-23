@@ -241,7 +241,37 @@ static bool Update(const occ::handle<Adaptor3d_Surface>& fb,
     }
     if (isol == 0 && isolbis == 0)
     {
-      return false;
+      // ON A PERIODIC CURVE A MEETING PAST THE END OF THE PERIOD IS THE SAME POINT: the line of contact of a rounding
+      // along the root of a boss R5, a whole circle, meets the extension of the flat side at the last end of the stripe
+      // at 0.4636, which brought next to the end of the stripe (5.97) is 6.746 - past 2 pi, refused as off the curve,
+      // and the end was left with no cap. The meeting nearest the end of the stripe, within half a period of it, is
+      // taken with its parameter as brought there.
+      if (!isperiodic)
+      {
+        return false;
+      }
+      const double half = 0.5 * (ul - uf);
+      for (i = 1; i <= nbp; i++)
+      {
+        w = recadre(Intersection.Point(i).W(), wop, isfirst, uf, ul);
+        if (std::abs(w - wop) < std::min(dist, half))
+        {
+          isol = i;
+          dist = std::abs(w - wop);
+          wbis = w;
+        }
+      }
+      if (isol == 0)
+      {
+        return false;
+      }
+      IntCurveSurface_IntersectionPoint pint = Intersection.Point(isol);
+      p2dbout.SetCoord(pint.U(), pint.V());
+      fi.SetParameter(wbis, isfirst);
+      cp.Reset();
+      cp.SetPoint(ct->Value(wbis));
+      wop = wbis;
+      return true;
     }
     if (!recadrebis)
     {
