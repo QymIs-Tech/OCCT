@@ -8,6 +8,7 @@ set(OCCT_TKGeomAlgo_GTests_FILES
   GeomFill_BSplineCurves_Test.cxx
   GeomFill_NSections_Test.cxx
   Geom2dHatch_Elements_Test.cxx
+  Geom2dHatch_Hatcher_Test.cxx
   Geom2dHatch_Intersector_Test.cxx
   GeomAPI_PointsToBSplineSurface_Test.cxx
   GeomAPI_PointsToBSpline_Test.cxx

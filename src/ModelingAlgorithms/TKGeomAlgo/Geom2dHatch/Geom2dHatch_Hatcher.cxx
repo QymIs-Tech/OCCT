@@ -155,8 +155,9 @@ void Geom2dHatch_Hatcher::KeepSegments(const bool Keep)
 int Geom2dHatch_Hatcher::AddElement(const Geom2dAdaptor_Curve& Curve,
                                     const TopAbs_Orientation   Orientation)
 {
-  // the first free index: past the last where none is free below it, which the count of the map tells at once (the
-  // walk through every bound index was the cubic part of a rounding of 1568 edges: 626 thousand calls, 6.7 us each)
+  // the first free index: past the last where none is free below it, which the count of the map tells at once - every
+  // bound index lies in [1, myNbElements], so as many bound as that leaves none free (a walk through every bound index
+  // is the cubic part of a rounding of 1568 edges: 626 thousand calls, 6.7 us each)
   int IndE = myElements.Extent() == myNbElements ? myNbElements + 1 : 1;
   for (; IndE <= myNbElements && myElements.IsBound(IndE); IndE++)
   {
