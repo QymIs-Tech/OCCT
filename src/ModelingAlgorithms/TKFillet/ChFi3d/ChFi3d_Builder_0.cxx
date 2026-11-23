@@ -2610,18 +2610,35 @@ static bool findIndexPoint(const TopOpeBRepDS_DataStructure&   DStr,
   return false;
 }
 
-//=======================================================================
-// function : JunctionAlongS1
-// purpose  : the junction from `theU1` on the line of S1 to `theU2` on the line of S2 on the surface of a stripe, when
-//            the piece before it has no line on S2: a quadratic Bezier along S1 (its first pole leg keeps the second
-//            parameter of `theU1`) and up to `theU2`, inside the piece.
-//=======================================================================
+//! The side of `theSd` with no line on its face, a piece laid on the round face alone at the end of
+//! a stripe (ChFi3d_Builder::CutAtSeamOnTangentEnd): 1 or 2, or 0 for a piece with a line on both.
+//! Only a side that has its face: a piece drawn to a point by ChFi3d_Purge has no line on the side
+//! it lost the face of, and is no such piece. The near piece is bare on one side only, so the two
+//! sides of a junction never name two.
+static int SideWithNoLine(const occ::handle<ChFiDS_SurfData>& theSd)
+{
+  for (int side = 1; side <= 2; side++)
+  {
+    if (theSd->Interference(side).LineIndex() == 0 && theSd->Index(side) != 0)
+    {
+      return side;
+    }
+  }
+  return 0;
+}
 
-static occ::handle<Geom2d_Curve> JunctionAlongS1(const gp_Pnt2d& theU1, const gp_Pnt2d& theU2)
+//! The junction from `theU1` on S1 to `theU2` on S2 of the surface of a piece beside one with no
+//! line on the side `theBare`: along the line on the other side, the round face, then across to the
+//! point on the bare one - the same curve as laid on that piece. A quadratic Bezier on the surface:
+//! the straight segment between the two ran out past the cut at the exit, the face of a bevel 2
+//! self-intersecting.
+static occ::handle<Geom2d_Curve> JunctionAlongTheRoundSide(const gp_Pnt2d& theU1,
+                                                           const gp_Pnt2d& theU2,
+                                                           const int       theBare)
 {
   NCollection_Array1<gp_Pnt2d> aPoles(1, 3);
   aPoles(1) = theU1;
-  aPoles(2) = gp_Pnt2d(theU2.X(), theU1.Y());
+  aPoles(2) = theBare == 2 ? gp_Pnt2d(theU2.X(), theU1.Y()) : gp_Pnt2d(theU1.X(), theU2.Y());
   aPoles(3) = theU2;
   return new Geom2d_BezierCurve(aPoles);
 }
@@ -3001,11 +3018,12 @@ void ChFi3d_FilDS(const int                         SolidIndex,
           regfilfil.SetS2(Isurf, false);
           reglist.Append(regfilfil);
           double tolreached = tol3d;
-          if (j > 1 && SeqFil(j - 1)->InterferenceOnS2().LineIndex() == 0)
+          const int aBare = std::max(j > 1 ? SideWithNoLine(SeqFil(j - 1)) : 0, SideWithNoLine(Fd));
+          if (aBare != 0)
           {
-            // the junction after a piece with no line on S2 (ChFi3d_Builder::CutAtSeamOnTangentEnd): the same curve
-            // as laid on that piece, along S1 and up to the point on S2
-            PCurv = JunctionAlongS1(UV1, UV2);
+            // the junction after a piece with no line on a side
+            // (ChFi3d_Builder::CutAtSeamOnTangentEnd)
+            PCurv = JunctionAlongTheRoundSide(UV1, UV2, aBare);
           }
           else
           {
@@ -3287,14 +3305,16 @@ void ChFi3d_FilDS(const int                         SolidIndex,
 
         occ::handle<Geom_Curve> C3d;
         double                  tolreached;
-        if (Fd->InterferenceOnS2().LineIndex() == 0)
+        const int               aBare =
+          std::max(SideWithNoLine(Fd), j < SeqFil.Length() ? SideWithNoLine(SeqFil(j + 1)) : 0);
+        if (aBare != 0)
         {
-          // A PIECE WITH NO LINE ON S2 (ChFi3d_Builder::CutAtSeamOnTangentEnd) ends along S1 and then up to the point
-          // on S2, inside the piece: the straight segment between the two on the surface ran out past the cut at the
-          // exit, the face of a bevel 2 self-intersecting
+          // A PIECE WITH NO LINE ON A SIDE, before or after the junction
+          // (ChFi3d_Builder::CutAtSeamOnTangentEnd), ends along the round side and then across to
+          // the point on the bare one, inside the piece
           const gp_Pnt2d U1 = Fd->InterferenceOnS1().PCurveOnSurf()->Value(Fd->InterferenceOnS1().LastParameter());
           const gp_Pnt2d U2 = Fd->InterferenceOnS2().PCurveOnSurf()->Value(Fd->InterferenceOnS2().LastParameter());
-          PCurv = JunctionAlongS1(U1, U2);
+          PCurv                                 = JunctionAlongTheRoundSide(U1, U2, aBare);
           const occ::handle<Geom_Surface> aSurf = DStr.Surface(Fd->Surf()).Surface();
           const int                       aNb   = 41;
           NCollection_Array1<gp_Pnt>      aPts(1, aNb);

@@ -1545,7 +1545,13 @@ void ChFi3d_Builder::PerformOneCorner(const int Index, const bool thePrepareOnSa
       {
         for (int i = 1; i <= extCC.NbExt() && !intcouture; i++)
         {
-          if (extCC.SquareDistance(i) <= 1.e-8)
+          // a meeting at an end of the curve, within the tolerance of the point of the cut, is no
+          // crossing of the seam: the curve only touches it there, and a cut there leaves a piece
+          // of no length (Geom_TrimmedCurve U1 == U2; a corner of a boss on the round corner of a
+          // plate, the seam of the round face at -pi/2 where the curve on it ends)
+          if (extCC.SquareDistance(i) <= 1.e-8
+              && extCC.PointOnE2(i).Distance(zob3d->Value(Udeb)) > 1.e-4
+              && extCC.PointOnE2(i).Distance(zob3d->Value(Ufin)) > 1.e-4)
           {
             par1                  = extCC.ParameterOnE1(i);
             par2                  = extCC.ParameterOnE2(i);
@@ -5485,212 +5491,276 @@ void ChFi3d_Builder::IntersectMoreCorner(const int Index)
 
 //=======================================================================
 // function : CutAtSeamOnTangentEnd
-// purpose  : THE FIRST END OF A STRIPE RUN ON PAST THE SEAM OF ITS ROUND FACE, laid out in two pieces at the seam. A
-//            boss standing on the round corner of a plate, its seam where the root of the boss runs on to end against
-//            the flat side: the stripe was carried over the seam uncut and the wall of the boss above the rounding was
-//            lost (a body BRepCheck refuses, 413 mm^3 short at R1). The near piece runs from the section of the vertex
-//            to the seam on the round face and has no line on the face the stripe leaves; the far piece, the stripe as
-//            laid, starts at the seam; the corner (PerformOneCorner) ends the near piece against the face at end.
+// purpose  : AN END OF A STRIPE RUN ON PAST THE SEAM OF ITS ROUND FACE, laid out in two pieces at
+// the seam. A boss
+//            standing on the round corner of a plate, its seam where the root of the boss runs on
+//            to end against the flat side: the stripe was carried over the seam uncut and the wall
+//            of the boss above the rounding was lost (a body BRepCheck refuses, 413 mm^3 short at
+//            R1). The near piece runs from the section of the vertex to the seam on the round face
+//            and has no line on the face the stripe leaves; the far piece, the stripe as laid,
+//            meets the near piece at the seam; the corner (PerformOneCorner) ends the near piece
+//            against the face at end. Either end of the stripe, the near piece before the far one
+//            at the first, after it at the last.
 //=======================================================================
 
-void ChFi3d_Builder::CutAtSeamOnTangentEnd()
+static void CutOneEnd(TopOpeBRepDS_DataStructure&       DStr,
+                      const occ::handle<ChFiDS_Stripe>& st,
+                      const bool                        isfirst)
 {
-  TopOpeBRepDS_DataStructure& DStr = myDS->ChangeDS();
-  for (NCollection_List<occ::handle<ChFiDS_Stripe>>::Iterator it(myListStripe); it.More(); it.Next())
+  const occ::handle<ChFiDS_Spine>& sp = st->Spine();
+  if ((isfirst ? sp->FirstStatus() : sp->LastStatus()) != ChFiDS_OnSame)
   {
-    const occ::handle<ChFiDS_Stripe>& st = it.Value();
-    const occ::handle<ChFiDS_Spine>&  sp = st->Spine();
-    if (sp.IsNull() || sp->FirstStatus() != ChFiDS_OnSame || st->SetOfSurfData().IsNull())
+    return;
+  }
+  NCollection_Sequence<occ::handle<ChFiDS_SurfData>>& seq =
+    st->ChangeSetOfSurfData()->ChangeSequence();
+  // the pieces at the end with no face on a side are the surplus the corner removes too: passed
+  // over here, and taken out only when the end is cut - the other ways of ending a stripe read them
+  const auto atEnd   = [&](const int k) { return isfirst ? seq(1 + k) : seq(seq.Length() - k); };
+  int        surplus = 0;
+  while (surplus < seq.Length() - 1
+         && (atEnd(surplus)->IndexOfS1() == 0 || atEnd(surplus)->IndexOfS2() == 0))
+  {
+    surplus++;
+  }
+  if (seq.IsEmpty())
+  {
+    return;
+  }
+  occ::handle<ChFiDS_SurfData> fd = atEnd(surplus);
+  // the round face on the side not ending on an arc, the stripe leaving the face on the other at an
+  // arc
+  int iop = 0;
+  for (int side = 1; side <= 2 && iop == 0; side++)
+  {
+    if (fd->Vertex(isfirst, 3 - side).IsOnArc() && !fd->Vertex(isfirst, side).IsOnArc())
+    {
+      iop = side;
+    }
+  }
+  if (iop == 0)
+  {
+    return;
+  }
+  const int                       iad = 3 - iop;
+  const TopoDS_Face               fop = TopoDS::Face(DStr.Shape(fd->Index(iop)));
+  TopLoc_Location                 fopAt;
+  const occ::handle<Geom_Surface> fopSurf = BRep_Tool::Surface(fop, fopAt);
+  if (fopSurf.IsNull() || !fopSurf->IsUPeriodic())
+  {
+    return;
+  }
+  const occ::handle<Geom_Surface> surf = DStr.Surface(fd->Surf()).Surface();
+  const ChFiDS_FaceInterference&  fiop = fd->Interference(iop);
+  const ChFiDS_FaceInterference&  fiad = fd->Interference(iad);
+  occ::handle<Geom_Curve>         cop  = DStr.Curve(fiop.LineIndex()).Curve();
+  occ::handle<Geom_TrimmedCurve>  tc   = occ::down_cast<Geom_TrimmedCurve>(cop);
+  if (!tc.IsNull())
+  {
+    cop = tc->BasisCurve();
+  }
+  if (cop.IsNull() || !cop->IsPeriodic())
+  {
+    return;
+  }
+  GeomAPI_ProjectPointOnCurve onContact(
+    BRep_Tool::Pnt(isfirst ? sp->FirstVertex() : sp->LastVertex()),
+    cop);
+  if (onContact.NbPoints() == 0)
+  {
+    return;
+  }
+  const double per = cop->Period();
+  const double end = fiop.Parameter(isfirst);
+  const double eps = 1.e-7 * per;
+  // only a stripe whose line on Fop ends where it leaves the face at end - the run on not laid yet:
+  // one laid already reaches past the exit (its line from -5.82 or -3.61 with the exit at 0.43) and
+  // is left as it is
+  if (std::abs(end - fiad.Parameter(isfirst)) > eps)
+  {
+    return;
+  }
+  // the section of the vertex taken a whole number of periods over to just past the end, outward
+  const double outward = (onContact.LowerDistanceParameter() - end) * (isfirst ? -1. : 1.);
+  const double ahead   = std::fmod(std::fmod(outward, per) + per, per);
+  if (ahead <= eps || per - ahead <= eps)
+  {
+    return;
+  }
+  const double wv  = isfirst ? end - ahead : end + ahead;
+  const double tex = end;
+  // the seam: where the line on Fop between the section and the exit leaves the bounds of the face
+  double u0, u1, v0, v1;
+  BRepTools::UVBounds(fop, u0, u1, v0, v1);
+  const occ::handle<Geom2d_Curve>& onFace = fiop.PCurveOnFace();
+  const auto                       uAt    = [&](const double t) { return onFace->Value(t).X(); };
+  const double                     ua     = uAt(wv);
+  const double                     ub     = uAt(tex);
+  const double                     bound =
+    (ua < u0 - Precision::PConfusion() || ub < u0 - Precision::PConfusion()) ? u0 : u1;
+  if (!((ua - bound) * (ub - bound) < 0.))
+  {
+    return;
+  }
+  double lo = wv, hi = tex;
+  for (int k = 0; k < 80; k++)
+  {
+    const double m = 0.5 * (lo + hi);
+    if ((uAt(lo) - bound) * (uAt(m) - bound) <= 0.)
+    {
+      hi = m;
+    }
+    else
+    {
+      lo = m;
+    }
+  }
+  const double   ws   = 0.5 * (lo + hi);
+  const gp_Pnt2d atWs = fiop.PCurveOnSurf()->Value(ws);
+  const gp_Pnt   ps   = surf->Value(atWs.X(), atWs.Y());
+  TopoDS_Edge    seam;
+  double         parSeam = 0.;
+  for (TopExp_Explorer ex(fop, TopAbs_EDGE); ex.More() && seam.IsNull(); ex.Next())
+  {
+    const TopoDS_Edge& e = TopoDS::Edge(ex.Current());
+    if (!BRep_Tool::IsClosed(e, fop))
     {
       continue;
     }
-    NCollection_Sequence<occ::handle<ChFiDS_SurfData>>& seq = st->ChangeSetOfSurfData()->ChangeSequence();
-    // the pieces left at the start with no face on a side are the surplus the corner removes too
-    while (seq.Length() > 1 && (seq.First()->IndexOfS1() == 0 || seq.First()->IndexOfS2() == 0))
-    {
-      seq.Remove(1);
-    }
-    if (seq.IsEmpty())
+    // a seam runs across the period, along v: a face merged over more than a period also holds a
+    // closed edge along u, where its two turns meet, which is no seam
+    double                    pf, pl;
+    occ::handle<Geom2d_Curve> pc = BRep_Tool::CurveOnSurface(e, fop, pf, pl);
+    if (pc.IsNull() || std::abs(pc->Value(pf).X() - pc->Value(pl).X()) > Precision::PConfusion())
     {
       continue;
     }
-    occ::handle<ChFiDS_SurfData> fd = seq.First();
-    // the round face on S1, the stripe leaving the face on S2 at an arc
-    const int iop = 1;
-    const int iad = 2;
-    if (!fd->Vertex(true, iad).IsOnArc() || fd->Vertex(true, iop).IsOnArc())
+    double                  f, l;
+    occ::handle<Geom_Curve> c = BRep_Tool::Curve(e, f, l);
+    if (c.IsNull())
     {
       continue;
     }
-    const TopoDS_Face fop = TopoDS::Face(DStr.Shape(fd->Index(iop)));
-    TopLoc_Location   fopAt;
-    const occ::handle<Geom_Surface> fopSurf = BRep_Tool::Surface(fop, fopAt);
-    if (fopSurf.IsNull() || !fopSurf->IsUPeriodic())
+    GeomAPI_ProjectPointOnCurve onSeam(ps, c, f - 10., l + 10.);
+    if (onSeam.NbPoints() > 0 && onSeam.LowerDistance() < 1.e-6)
     {
-      continue;
+      seam    = e;
+      parSeam = onSeam.LowerDistanceParameter();
     }
-    const occ::handle<Geom_Surface>  surf = DStr.Surface(fd->Surf()).Surface();
-    const ChFiDS_FaceInterference&   fiop = fd->Interference(iop);
-    const ChFiDS_FaceInterference&   fiad = fd->Interference(iad);
-    occ::handle<Geom_Curve>          cop  = DStr.Curve(fiop.LineIndex()).Curve();
-    occ::handle<Geom_TrimmedCurve>   tc   = occ::down_cast<Geom_TrimmedCurve>(cop);
-    if (!tc.IsNull())
+  }
+  if (seam.IsNull())
+  {
+    return;
+  }
+  const gp_Pnt2d pvOnSurf = fiop.PCurveOnSurf()->Value(wv);
+  const gp_Pnt   pv       = surf->Value(pvOnSurf.X(), pvOnSurf.Y());
+  // the near piece: a copy of the stripe's surface, its line on Fop between the section and the
+  // seam - moved a period into the bounds of the face - and no line on the face it leaves, the exit
+  // as both ends there
+  occ::handle<ChFiDS_SurfData> near = new ChFiDS_SurfData();
+  const TopOpeBRepDS_Surface&  tos  = DStr.Surface(fd->Surf());
+  near->ChangeSurf(DStr.AddSurface(
+    TopOpeBRepDS_Surface(occ::down_cast<Geom_Surface>(tos.Surface()->Copy()), tos.Tolerance())));
+  near->ChangeOrientation() = fd->Orientation();
+  near->ChangeIndexOfS1(fd->IndexOfS1());
+  near->ChangeIndexOfS2(fd->IndexOfS2());
+  ChFiDS_FaceInterference a = fiop;
+  {
+    const TopOpeBRepDS_Curve& toc = DStr.Curve(fiop.LineIndex());
+    a.SetLineIndex(DStr.AddCurve(
+      TopOpeBRepDS_Curve(occ::down_cast<Geom_Curve>(toc.Curve()->Copy()), toc.Tolerance())));
+    a.ChangePCurveOnFace() = occ::down_cast<Geom2d_Curve>(fiop.PCurveOnFace()->Copy());
+    a.ChangePCurveOnSurf() = occ::down_cast<Geom2d_Curve>(fiop.PCurveOnSurf()->Copy());
+    double       shift     = 0.;
+    const double um        = uAt(0.5 * (wv + ws));
+    while (um + shift < u0 - Precision::PConfusion())
     {
-      cop = tc->BasisCurve();
+      shift += per;
     }
-    if (cop.IsNull() || !cop->IsPeriodic())
+    while (um + shift > u1 + Precision::PConfusion())
     {
-      continue;
+      shift -= per;
     }
-    // the section of the vertex: the point of the contact on Fop nearest the vertex, before the first parameter
-    GeomAPI_ProjectPointOnCurve onContact(BRep_Tool::Pnt(sp->FirstVertex()), cop);
-    if (onContact.NbPoints() == 0)
+    if (shift != 0.)
     {
-      continue;
+      a.ChangePCurveOnFace()->Translate(gp_Vec2d(shift, 0.));
     }
-    const double per   = cop->Period();
-    const double first = fiop.FirstParameter();
-    const double eps   = 1.e-7 * per;
-    // only a stripe whose line on Fop starts where it leaves the face at end - the run on not laid yet: one laid
-    // already reaches below the exit (its line from -5.82 or -3.61 with the exit at 0.43) and is left as it is
-    if (std::abs(first - fiad.FirstParameter()) > eps)
-    {
-      continue;
-    }
-    // the section of the vertex taken a whole number of periods over to just before the first parameter
-    const double ahead = std::fmod(std::fmod(onContact.LowerDistanceParameter() - first, per) + per, per);
-    if (ahead <= eps || per - ahead <= eps)
-    {
-      continue;
-    }
-    const double wv = first - (per - ahead);
-    const double tex = fiad.FirstParameter();
-    // the seam: where the line on Fop between the section and the exit leaves the bounds of the face
-    double u0, u1, v0, v1;
-    BRepTools::UVBounds(fop, u0, u1, v0, v1);
-    const occ::handle<Geom2d_Curve>& onFace = fiop.PCurveOnFace();
-    const auto                       uAt    = [&](const double t) { return onFace->Value(t).X(); };
-    const double                     ua     = uAt(wv);
-    const double                     ub     = uAt(tex);
-    const double                     bound  = (ua < u0 - Precision::PConfusion() || ub < u0 - Precision::PConfusion()) ? u0 : u1;
-    if (!((ua - bound) * (ub - bound) < 0.))
-    {
-      continue;
-    }
-    double lo = wv, hi = tex;
-    for (int k = 0; k < 80; k++)
-    {
-      const double m = 0.5 * (lo + hi);
-      if ((uAt(lo) - bound) * (uAt(m) - bound) <= 0.)
-      {
-        hi = m;
-      }
-      else
-      {
-        lo = m;
-      }
-    }
-    const double   ws   = 0.5 * (lo + hi);
-    const gp_Pnt2d atWs = fiop.PCurveOnSurf()->Value(ws);
-    const gp_Pnt   ps   = surf->Value(atWs.X(), atWs.Y());
-    TopoDS_Edge    seam;
-    double         parSeam = 0.;
-    for (TopExp_Explorer ex(fop, TopAbs_EDGE); ex.More() && seam.IsNull(); ex.Next())
-    {
-      const TopoDS_Edge& e = TopoDS::Edge(ex.Current());
-      if (!BRep_Tool::IsClosed(e, fop))
-      {
-        continue;
-      }
-      // a seam runs across the period, along v: a face merged over more than a period also holds a closed edge
-      // along u, where its two turns meet, which is no seam
-      double                    pf, pl;
-      occ::handle<Geom2d_Curve> pc = BRep_Tool::CurveOnSurface(e, fop, pf, pl);
-      if (pc.IsNull() || std::abs(pc->Value(pf).X() - pc->Value(pl).X()) > Precision::PConfusion())
-      {
-        continue;
-      }
-      double                  f, l;
-      occ::handle<Geom_Curve> c = BRep_Tool::Curve(e, f, l);
-      if (c.IsNull())
-      {
-        continue;
-      }
-      GeomAPI_ProjectPointOnCurve onSeam(ps, c, f - 10., l + 10.);
-      if (onSeam.NbPoints() > 0 && onSeam.LowerDistance() < 1.e-6)
-      {
-        seam    = e;
-        parSeam = onSeam.LowerDistanceParameter();
-      }
-    }
-    if (seam.IsNull())
-    {
-      continue;
-    }
-    const gp_Pnt2d pvOnSurf = fiop.PCurveOnSurf()->Value(wv);
-    const gp_Pnt   pv       = surf->Value(pvOnSurf.X(), pvOnSurf.Y());
-    // the near piece: a copy of the stripe's surface, its line on Fop from the section to the seam - moved a period
-    // into the bounds of the face - and no line on the face it leaves, the exit as both ends there
-    occ::handle<ChFiDS_SurfData> near = new ChFiDS_SurfData();
-    const TopOpeBRepDS_Surface&  tos  = DStr.Surface(fd->Surf());
-    near->ChangeSurf(
-      DStr.AddSurface(TopOpeBRepDS_Surface(occ::down_cast<Geom_Surface>(tos.Surface()->Copy()), tos.Tolerance())));
-    near->ChangeOrientation() = fd->Orientation();
-    near->ChangeIndexOfS1(fd->IndexOfS1());
-    near->ChangeIndexOfS2(fd->IndexOfS2());
-    ChFiDS_FaceInterference a = fiop;
-    {
-      const TopOpeBRepDS_Curve& toc = DStr.Curve(fiop.LineIndex());
-      a.SetLineIndex(DStr.AddCurve(
-        TopOpeBRepDS_Curve(occ::down_cast<Geom_Curve>(toc.Curve()->Copy()), toc.Tolerance())));
-      a.ChangePCurveOnFace() = occ::down_cast<Geom2d_Curve>(fiop.PCurveOnFace()->Copy());
-      a.ChangePCurveOnSurf() = occ::down_cast<Geom2d_Curve>(fiop.PCurveOnSurf()->Copy());
-      double       shift = 0.;
-      const double um    = uAt(0.5 * (wv + ws));
-      while (um + shift < u0 - Precision::PConfusion())
-      {
-        shift += per;
-      }
-      while (um + shift > u1 + Precision::PConfusion())
-      {
-        shift -= per;
-      }
-      if (shift != 0.)
-      {
-        a.ChangePCurveOnFace()->Translate(gp_Vec2d(shift, 0.));
-      }
-      a.SetFirstParameter(wv);
-      a.SetLastParameter(ws);
-    }
-    near->ChangeInterference(iop) = a;
-    ChFiDS_FaceInterference b     = fiad;
-    b.ChangePCurveOnFace()        = occ::down_cast<Geom2d_Curve>(fiad.PCurveOnFace()->Copy());
-    b.ChangePCurveOnSurf()        = occ::down_cast<Geom2d_Curve>(fiad.PCurveOnSurf()->Copy());
-    b.SetLineIndex(0);
-    b.SetFirstParameter(tex);
-    b.SetLastParameter(tex);
-    near->ChangeInterference(iad) = b;
-    const double tolArc           = Precision::PIntersection();
-    const gp_Pnt exit             = fd->Vertex(true, iad).Point();
-    near->ChangeVertex(true, iop).Reset();
-    near->ChangeVertex(true, iop).SetPoint(pv);
-    near->ChangeVertex(true, iad) = fd->Vertex(true, iad);
-    near->ChangeVertex(false, iop).Reset();
-    near->ChangeVertex(false, iop).SetPoint(ps);
-    near->ChangeVertex(false, iop).SetArc(tolArc, seam, parSeam, TopAbs_FORWARD);
-    // the exit is no point on an arc at the junction: there the joint would follow the tangents of the arcs (0.245)
-    near->ChangeVertex(false, iad).Reset();
-    near->ChangeVertex(false, iad).SetPoint(exit);
-    // the far piece starts at the seam
+    a.SetFirstParameter(isfirst ? wv : ws);
+    a.SetLastParameter(isfirst ? ws : wv);
+  }
+  near->ChangeInterference(iop) = a;
+  ChFiDS_FaceInterference b     = fiad;
+  b.ChangePCurveOnFace()        = occ::down_cast<Geom2d_Curve>(fiad.PCurveOnFace()->Copy());
+  b.ChangePCurveOnSurf()        = occ::down_cast<Geom2d_Curve>(fiad.PCurveOnSurf()->Copy());
+  b.SetLineIndex(0);
+  b.SetFirstParameter(tex);
+  b.SetLastParameter(tex);
+  near->ChangeInterference(iad) = b;
+  const double tolArc           = Precision::PIntersection();
+  const gp_Pnt exit             = fd->Vertex(isfirst, iad).Point();
+  // at the vertex: the section on Fop, the exit on its arc on the face left
+  near->ChangeVertex(isfirst, iop).Reset();
+  near->ChangeVertex(isfirst, iop).SetPoint(pv);
+  near->ChangeVertex(isfirst, iad) = fd->Vertex(isfirst, iad);
+  // at the junction: the seam on Fop; the exit is no point on an arc there, else the joint would
+  // follow the tangents of the arcs (0.245)
+  near->ChangeVertex(!isfirst, iop).Reset();
+  near->ChangeVertex(!isfirst, iop).SetPoint(ps);
+  near->ChangeVertex(!isfirst, iop).SetArc(tolArc, seam, parSeam, TopAbs_FORWARD);
+  near->ChangeVertex(!isfirst, iad).Reset();
+  near->ChangeVertex(!isfirst, iad).SetPoint(exit);
+  // the far piece ends at the seam
+  if (isfirst)
+  {
     fd->ChangeInterference(iop).SetFirstParameter(ws);
-    fd->ChangeVertex(true, iop).Reset();
-    fd->ChangeVertex(true, iop).SetPoint(ps);
-    fd->ChangeVertex(true, iop).SetArc(tolArc, seam, parSeam, TopAbs_FORWARD);
+  }
+  else
+  {
+    fd->ChangeInterference(iop).SetLastParameter(ws);
+  }
+  fd->ChangeVertex(isfirst, iop).Reset();
+  fd->ChangeVertex(isfirst, iop).SetPoint(ps);
+  fd->ChangeVertex(isfirst, iop).SetArc(tolArc, seam, parSeam, TopAbs_FORWARD);
+  if (isfirst)
+  {
     const double spV = sp->FirstParameter(1);
     const double spS = spV + (ws - wv) / (tex - wv) * (fd->FirstSpineParam() - spV);
     near->FirstSpineParam(spV);
     near->LastSpineParam(spS);
     fd->FirstSpineParam(spS);
+    if (surplus > 0)
+    {
+      seq.Remove(1, surplus);
+    }
     seq.Prepend(near);
+  }
+  else
+  {
+    const double spV = sp->LastParameter(sp->NbEdges());
+    const double spS = spV - (wv - ws) / (wv - tex) * (spV - fd->LastSpineParam());
+    near->FirstSpineParam(spS);
+    near->LastSpineParam(spV);
+    fd->LastSpineParam(spS);
+    if (surplus > 0)
+    {
+      seq.Remove(seq.Length() - surplus + 1, seq.Length());
+    }
+    seq.Append(near);
+  }
+}
+
+void ChFi3d_Builder::CutAtSeamOnTangentEnd()
+{
+  TopOpeBRepDS_DataStructure& DStr = myDS->ChangeDS();
+  for (NCollection_List<occ::handle<ChFiDS_Stripe>>::Iterator it(myListStripe); it.More();
+       it.Next())
+  {
+    const occ::handle<ChFiDS_Stripe>& st = it.Value();
+    if (st->Spine().IsNull() || st->SetOfSurfData().IsNull())
+    {
+      continue;
+    }
+    CutOneEnd(DStr, st, true);
+    CutOneEnd(DStr, st, false);
   }
 }
