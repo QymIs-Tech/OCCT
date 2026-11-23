@@ -68,6 +68,13 @@ int BRepFilletAPI_MakeChamfer::NbFaultyVertices() const
 
 //=================================================================================================
 
+TopoDS_Vertex BRepFilletAPI_MakeChamfer::FaultyVertex(const int IV) const
+{
+  return myBuilder.FaultyVertex(IV);
+}
+
+//=================================================================================================
+
 ChFiDS_ErrorStatus BRepFilletAPI_MakeChamfer::StripeStatus(const int IC) const
 {
   return myBuilder.StripeStatus(IC);

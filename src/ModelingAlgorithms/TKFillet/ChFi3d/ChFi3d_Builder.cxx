@@ -290,6 +290,11 @@ void ChFi3d_Builder::Compute()
     }
     if (!done)
     {
+      // a stripe that failed without an exception still names its contour, by a status of its own
+      if (!itel.Value()->Spine().IsNull() && itel.Value()->Spine()->ErrorStatus() == ChFiDS_Ok)
+      {
+        itel.Value()->Spine()->SetErrorStatus(ChFiDS_Error);
+      }
       badstripes.Append(itel.Value());
     }
     done = true;
@@ -383,12 +388,26 @@ void ChFi3d_Builder::Compute()
 #ifdef OCCT_DEBUG
           std::cout << "EXCEPTION Fillets compute " << anException << std::endl;
 #endif
-          // The stripes met here may carry no spine any more: the words are kept only beside a live one.
-          if (!itel.Value()->Spine().IsNull())
+          // The stripes met here may carry no spine any more: the words are kept only beside a live one. Both of
+          // the pair are named, each with the status of crossing: the one walked first is not the one to blame more
+          // than the other (measured: of two roundings R6 and R1 crossing, the first named was the edge of R1).
+          for (const occ::handle<ChFiDS_Stripe>& crossed : {st, aCheckStripe})
           {
-            itel.Value()->Spine()->SetErrorMessage(anException.what());
+            if (!crossed->Spine().IsNull())
+            {
+              crossed->Spine()->SetErrorMessage(anException.what());
+              crossed->Spine()->SetErrorStatus(ChFiDS_StripesCross);
+            }
+            bool listed = false;
+            for (NCollection_List<occ::handle<ChFiDS_Stripe>>::Iterator bad(badstripes); bad.More(); bad.Next())
+            {
+              listed = listed || bad.Value() == crossed;
+            }
+            if (!listed)
+            {
+              badstripes.Append(crossed);
+            }
           }
-          badstripes.Append(itel.Value());
           hasresult = false;
           done      = false;
           break;

@@ -422,3 +422,26 @@ TEST(ChFi3d_BuilderTest, EdgeAskedAgainKeepsItsContourAndItsSection)
   EXPECT_NEAR(aRound(true, aTwice), aFirst, 1.e-9);
   EXPECT_EQ(aTwice, aOnce);
 }
+
+// Roundings of neighbouring contours that cross are both named, each with the status of crossing: a plate 20 x 20 x 2,
+// every edge rounded R1 (its thickness is two radii, so the roundings of the top and of the bottom meet), was named by
+// one contour of the pair with the status Ok.
+TEST(ChFi3d_BuilderTest, CrossingRoundingsAreBothNamedAsCrossing)
+{
+  const TopoDS_Shape aPlate = BRepPrimAPI_MakeBox(20.0, 20.0, 2.0).Shape();
+  BRepFilletAPI_MakeFillet aFillet(aPlate);
+  for (TopExp_Explorer anExp(aPlate, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    aFillet.Add(1.0, TopoDS::Edge(anExp.Current()));
+  }
+  aFillet.Build();
+  ASSERT_FALSE(aFillet.IsDone());
+  ASSERT_GE(aFillet.NbFaultyContours(), 2);
+  for (int i = 1; i <= aFillet.NbFaultyContours(); ++i)
+  {
+    const int aContour = aFillet.FaultyContour(i);
+    ASSERT_GE(aContour, 1);
+    ASSERT_LE(aContour, aFillet.NbContours());
+    EXPECT_EQ(aFillet.StripeStatus(aContour), ChFiDS_StripesCross);
+  }
+}

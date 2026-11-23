@@ -24,7 +24,9 @@ enum ChFiDS_ErrorStatus
   ChFiDS_Error,
   ChFiDS_WalkingFailure,
   ChFiDS_StartsolFailure,
-  ChFiDS_TwistedSurface
+  ChFiDS_TwistedSurface,
+  //! The stripe was built, and it crosses the stripe of a neighbouring contour: both of the pair carry this status.
+  ChFiDS_StripesCross
 };
 
 #endif // _ChFiDS_ErrorStatus_HeaderFile

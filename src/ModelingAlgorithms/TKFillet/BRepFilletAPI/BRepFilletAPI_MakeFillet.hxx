@@ -403,6 +403,7 @@ public:
   //! ChFiDS_TwistedSurface : the computation failed because of a twisted
   //! surface
   //! ChFiDS_WalkingFailure : there is a problem in the walking
+  //! ChFiDS_StripesCross : the stripe crosses the stripe of a neighbouring contour
   //! ChFiDS_Error: other error different from above
   Standard_EXPORT ChFiDS_ErrorStatus StripeStatus(const int IC) const;
 
