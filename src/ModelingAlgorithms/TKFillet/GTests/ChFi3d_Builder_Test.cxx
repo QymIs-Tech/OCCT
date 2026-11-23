@@ -444,3 +444,62 @@ TEST(ChFi3d_BuilderTest, CrossingRoundingsAreBothNamedAsCrossing)
     EXPECT_EQ(aFillet.StripeStatus(aContour), ChFiDS_StripesCross);
   }
 }
+
+// A corner set back past the edge beside it is refused at its vertex with the words of the refusal kept: the three
+// edges at a corner of a block of 10 rounded or bevelled 1, set back 9 builds, set back 10 and 11 names the corner and
+// says why, and no contour; every edge set back 11 names every corner, each with the same words.
+TEST(ChFi3d_BuilderTest, FaultyVertexKeepsTheWordsOfItsRefusal)
+{
+  const TopoDS_Shape aBlock  = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
+  const gp_Pnt       aCorner(10.0, 10.0, 10.0);
+  const char*        aWords = "a corner set back past the edge beside it";
+  for (const bool aRound : {true, false})
+  {
+    for (const double aSetback : {9.0, 10.0, 11.0})
+    {
+      BRepFilletAPI_MakeFillet  aFillet(aBlock);
+      BRepFilletAPI_MakeChamfer aChamfer(aBlock);
+      for (const TopoDS_Edge& anEdge : EdgesAt(aBlock, aCorner))
+      {
+        if (aRound)
+          aFillet.Add(1.0, anEdge);
+        else
+          aChamfer.Add(1.0, anEdge);
+      }
+      aFillet.SetCornerSetback(aSetback);
+      aChamfer.SetCornerSetback(aSetback);
+      if (aRound)
+        aFillet.Build();
+      else
+        aChamfer.Build();
+      const bool aDone = aRound ? aFillet.IsDone() : aChamfer.IsDone();
+      if (aSetback < 10.0)
+      {
+        EXPECT_TRUE(aDone) << "set back " << aSetback;
+        continue;
+      }
+      ASSERT_FALSE(aDone) << "set back " << aSetback;
+      const int aVertices = aRound ? aFillet.NbFaultyVertices() : aChamfer.NbFaultyVertices();
+      ASSERT_EQ(aVertices, 1);
+      const TopoDS_Vertex aVertex = aRound ? aFillet.FaultyVertex(1) : aChamfer.FaultyVertex(1);
+      EXPECT_LT(BRep_Tool::Pnt(aVertex).Distance(aCorner), 1.e-6);
+      const TCollection_AsciiString aSaid =
+        aRound ? aFillet.FaultyVertexMessage(1) : aChamfer.FaultyVertexMessage(1);
+      EXPECT_STREQ(aSaid.ToCString(), aWords);
+      EXPECT_EQ(aRound ? aFillet.NbFaultyContours() : aChamfer.NbFaultyContours(), 0);
+    }
+  }
+  BRepFilletAPI_MakeFillet anEvery(aBlock);
+  for (TopExp_Explorer anExp(aBlock, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    anEvery.Add(1.0, TopoDS::Edge(anExp.Current()));
+  }
+  anEvery.SetCornerSetback(11.0);
+  anEvery.Build();
+  ASSERT_FALSE(anEvery.IsDone());
+  ASSERT_EQ(anEvery.NbFaultyVertices(), 8);
+  for (int i = 1; i <= anEvery.NbFaultyVertices(); ++i)
+  {
+    EXPECT_STREQ(anEvery.FaultyVertexMessage(i).ToCString(), aWords) << "vertex " << i;
+  }
+}
