@@ -849,9 +849,8 @@ void BRepBlend_RstRstEvolRad::Section(const Blend_Point&            P,
     nplan.Reverse();
   }
 
-  if (!mySFamily.IsCircle())
+  if (!mySFamily.IsCircle() && FamilyAt(prm, u, v, Poles, Weights))
   {
-    FamilyAt(prm, u, v, Poles, Weights);
     return;
   }
   BlendFunc::SectionOf(mySFamily,
@@ -869,46 +868,48 @@ void BRepBlend_RstRstEvolRad::Section(const Blend_Point&            P,
 
 //=================================================================================================
 
-void BRepBlend_RstRstEvolRad::FamilyAt(const double                Prm,
+bool BRepBlend_RstRstEvolRad::FamilyAt(const double                Prm,
                                 const double                U,
                                 const double                V,
                                 NCollection_Array1<gp_Pnt>& Poles,
                                 NCollection_Array1<double>& Weights)
 {
-  // the radius of the state: the centre of the circle through the two points is read with it
-  const double kept = ray;
-  ray               = tevol->Value(Prm);
+  // the radius of the state: the centre of the circle through the two points is read with it, the radius of the
+  // function given back however the section ends
+  struct Kept
+  {
+    double& Ray;
+    double  Was;
+    ~Kept() { Ray = Was; }
+  } kept{ray, ray};
+  ray = tevol->Value(Prm);
   gp_Pnt       guidePnt, center;
   gp_Vec       guideD1, notUsed;
   tguide->D1(Prm, guidePnt, guideD1);
-  const gp_Vec spine = guideD1.Normalized();
+  const gp_Vec spine   = guideD1.Normalized();
   const gp_Pnt onEdge1 = cons1.Value(U);
   const gp_Pnt onEdge2 = cons2.Value(V);
-  CenterCircleRst1Rst2(onEdge1, onEdge2, spine, center, notUsed);
+  if (!CenterCircleRst1Rst2(onEdge1, onEdge2, spine, center, notUsed))
+  {
+    return false;
+  }
   // the reference faces at the points of the edges: their normals in the plane of the section
   BlendFunc_SectionContacts contacts;
   const auto reference = [&](const occ::handle<Adaptor3d_Surface>& theRef,
                              const occ::handle<Adaptor2d_Curve2d>& theRst,
                              const double                          theW,
                              BlendFunc_SectionContact&             theContact) {
-    gp_Vec nref(0.0, 0.0, 0.0);
     if (theRef.IsNull() || theRst.IsNull())
     {
-      return nref;
+      return gp_Vec(0.0, 0.0, 0.0);
     }
     double u, v;
     theRst->Value(theW).Coord(u, v);
     gp_Pnt onRef;
     gp_Vec du, dv;
     theRef->D1(u, v, onRef, du, dv);
-    const gp_Vec n    = du.Crossed(dv);
-    const double nlen = spine.Crossed(n).Magnitude();
-    if (nlen > gp::Resolution())
-    {
-      nref.SetLinearForm(spine.Dot(n) / nlen, spine, -1. / nlen, n);
-    }
     theContact = {theRef.get(), u, v, 0.0, 0.0, 0.0, 0.0};
-    return nref;
+    return BlendFunc::NormalInPlane(du.Crossed(dv), spine);
   };
   const gp_Vec nref1 = reference(surfref1, rstref1, U, contacts.First);
   const gp_Vec nref2 = reference(surfref2, rstref2, V, contacts.Last);
@@ -921,7 +922,7 @@ void BRepBlend_RstRstEvolRad::FamilyAt(const double                Prm,
                                  Poles,
                                  Weights,
                                  &contacts);
-  ray = kept;
+  return true;
 }
 
 //=================================================================================================
@@ -1118,11 +1119,19 @@ bool BRepBlend_RstRstEvolRad::Section(const Blend_Point&            P,
     NCollection_Array1<gp_Pnt> behind(Poles.Lower(), Poles.Upper());
     NCollection_Array1<double> aheadW(Weights.Lower(), Weights.Upper());
     NCollection_Array1<double> behindW(Weights.Lower(), Weights.Upper());
-    FamilyAt(prm, sol(1), sol(2), Poles, Weights);
-    FamilyAt(prm + h, sol(1) + h * secmember(1), sol(2) + h * secmember(2), ahead, aheadW);
-    FamilyAt(prm - h, sol(1) - h * secmember(1), sol(2) - h * secmember(2), behind, behindW);
-    BlendFunc::DerivativesAcross(ahead, aheadW, behind, behindW, h, DPoles, DWeights);
-    return true;
+    if (FamilyAt(prm, sol(1), sol(2), Poles, Weights)
+        && FamilyAt(prm + h, sol(1) + h * secmember(1), sol(2) + h * secmember(2), ahead, aheadW)
+        && FamilyAt(prm - h, sol(1) - h * secmember(1), sol(2) - h * secmember(2), behind, behindW))
+    {
+      BlendFunc::DerivativesAcross(ahead, aheadW, behind, behindW, h, DPoles, DWeights);
+      return true;
+    }
+    return false;
+  }
+  // at a point of tangency the derivatives are none; the section is the one D0 lays
+  if (istgt && !mySFamily.IsCircle() && FamilyAt(prm, sol(1), sol(2), Poles, Weights))
+  {
+    return false;
   }
   if (!istgt)
   {

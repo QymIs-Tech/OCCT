@@ -131,6 +131,10 @@ public:
                                                   NCollection_Array1<double>&        Weights,
                                                   const BlendFunc_SectionContacts*   Contacts = nullptr);
 
+  //! The normal `Normal` of a face as it lies in the plane of the section square to `Spine`; null
+  //! where the face lies in that plane.
+  Standard_EXPORT static gp_Vec NormalInPlane(const gp_Vec& Normal, const gp_Vec& Spine);
+
   //! The section of a family other than the circle at the state `State` of a fillet whose second
   //! end runs on an edge (`RestrictedSectionOf` with the circle of the state).
   Standard_EXPORT static void RestrictedSectionAt(const BlendFunc_SectionFamily&     Family,
@@ -139,11 +143,11 @@ public:
                                                   NCollection_Array1<gp_Pnt>&        Poles,
                                                   NCollection_Array1<double>&        Weights);
 
-  //! The step along the spine the derivatives of a family cut at an edge are read across: the
-  //! states either side carried along the tangent of the state, their error of the second order
-  //! (1e-5 mm: the poles a step apart move by 1e-5 of their speed, well over the rounding of the
-  //! evaluation; the joint of a stripe onto the edge of a plate under a ball of 10 meets to
-  //! 0.000 deg).
+  //! The step of the parameter of the spine the derivatives of a family cut at an edge are read
+  //! across: the states either side carried along the tangent of the state, their error of the
+  //! second order and the same either side (1e-5: the poles a step apart move by 1e-5 of their speed,
+  //! well over the rounding of the evaluation; the joint of a stripe onto the edge of a plate under a
+  //! ball of 10 meets to 0.000 deg).
   static constexpr double RestrictedStep = 1.e-5;
 
   //! The derivatives along the spine of a section cut at an edge, read from the sections `Ahead` and

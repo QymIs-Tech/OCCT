@@ -1070,6 +1070,12 @@ bool BRepBlend_SurfRstConstRad::Section(const Blend_Point&            P,
                                    DWeights);
     return true;
   }
+  // at a point of tangency the derivatives are none; the section is the one D0 lays
+  if (istgt && !mySFamily.IsCircle())
+  {
+    BlendFunc::RestrictedSectionAt(mySFamily, myTConv, StateAt(prm, sol(1), sol(2), sol(3)), Poles, Weights);
+    return false;
+  }
   if (!istgt)
   {
     BlendFunc_SectionContacts contacts;

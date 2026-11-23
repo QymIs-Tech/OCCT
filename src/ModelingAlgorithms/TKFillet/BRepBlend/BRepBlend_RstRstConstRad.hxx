@@ -231,8 +231,9 @@ public:
 private:
   //! The section of a family other than the circle at the state `Prm`, `U` on the first edge and `V`
   //! on the second: the family laid between where the circle would touch the reference faces carried
-  //! past the edges, cut at the edges (`BlendFunc::RestrictedSectionOf`).
-  void FamilyAt(const double                Prm,
+  //! past the edges, cut at the edges (`BlendFunc::RestrictedSectionOf`); false where the circle
+  //! through the two points has no centre.
+  bool FamilyAt(const double                Prm,
                 const double                U,
                 const double                V,
                 NCollection_Array1<gp_Pnt>& Poles,
