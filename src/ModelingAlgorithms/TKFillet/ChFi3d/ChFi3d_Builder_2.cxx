@@ -4006,7 +4006,14 @@ static void ChFi3d_EndStoppedAtPoint(occ::handle<ChFiDS_Stripe>& Stripe,
     }
     const occ::handle<ChFiDS_SurfData>& aSD   = aSeq.Value(aK);
     const occ::handle<Geom_Surface>&    aSurf = DStr.Surface(aSD->Surf()).Surface();
-    double                              u0, u1, v0, v1;
+    // only a surface the walking approximated runs out: its v is the walking's parameter and its u spans the section.
+    // A surface of a particular case (a cylinder between two planes) lies in the data untrimmed, u over the whole
+    // turn: its two ends in u meet at every v, and read so every such stripe stopped at a vertex was taken run out
+    if (occ::down_cast<Geom_BSplineSurface>(aSurf).IsNull())
+    {
+      continue;
+    }
+    double u0, u1, v0, v1;
     aSurf->Bounds(u0, u1, v0, v1);
     if (aEnd < v0 - tolesp || aEnd > v1 + tolesp)
     {

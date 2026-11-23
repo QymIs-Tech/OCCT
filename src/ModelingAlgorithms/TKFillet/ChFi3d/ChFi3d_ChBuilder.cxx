@@ -330,7 +330,8 @@ void ChFi3d_ChBuilder::Add(const double       Dis1,
                            const TopoDS_Edge& E,
                            const TopoDS_Face& F)
 {
-  const TopoDS_Edge aStart = AskEdge(E);
+  // the edge is asked; the contour is begun on E itself, on the face F given
+  AskEdge(E);
   if (!Contains(E) && myEFMap.Contains(E))
   {
 
@@ -450,7 +451,8 @@ void ChFi3d_ChBuilder::AddDA(const double       Dis1,
                              const TopoDS_Edge& E,
                              const TopoDS_Face& F)
 {
-  const TopoDS_Edge aStart = AskEdge(E);
+  // the edge is asked; the contour is begun on E itself, on the face F given
+  AskEdge(E);
   if (!Contains(E) && myEFMap.Contains(E))
   {
 

@@ -18,6 +18,7 @@
 // 30/12/1996 PMN Ajout de GetMinimalWeight
 // 23/09/1997 PMN Supprimme GetCircle et GetTol (passe dans GeomFill)
 
+#include <Standard_ConstructionError.hxx>
 #include <BlendFunc.hxx>
 
 #include <cmath>
@@ -317,11 +318,21 @@ Jet ContactCurvature(const BlendFunc_SectionContact& C,
   const Jet tu  = Dot(Tangent, su);
   const Jet tv  = Dot(Tangent, sv);
   const Jet det = e * g - f * f;
+  // a point where the face's parameters degenerate (the pole of a ball, the apex of a cone) or the face turns edge-on
+  // to the section has no curvature across the line of contact to read: the section is not bent there
+  if (det.V <= Precision::SquareConfusion() || cs.V <= Precision::Angular())
+  {
+    return Jet{0.0, 0.0, 0.0};
+  }
   const Jet a   = (g * tu - f * tv) / det;
   const Jet b   = (e * tv - f * tu) / det;
   const Jet two{2.0, 0.0, 0.0};
   const Jet second = a * a * Dot(suu, n) + two * a * b * Dot(suv, n) + b * b * Dot(svv, n);
   const Jet first  = a * a * e + two * a * b * f + b * b * g;
+  if (first.V <= Precision::SquareConfusion())
+  {
+    return Jet{0.0, 0.0, 0.0};
+  }
   return second / (first * cs);
 }
 } // namespace
@@ -433,6 +444,11 @@ void BlendFunc::FamilySection(const BlendFunc_SectionFamily&   Family,
   Poles(l + 4)   = Arc.Poles[2];
   Weights.Init(1.0);
   Weights(l + 2) = QuarticWeight(a, Arc.Weight);
+  // past about 164 deg at a leg of 0.15 the middle weight is no weight: such a section is not laid
+  if (!(Weights(l + 2) > 0.0))
+  {
+    throw Standard_ConstructionError("BlendFunc::FamilySection: the arc opens past what a curvature-continuous section of this leg holds");
+  }
   // the middle pole off the meeting of the tangents, so the section bends at each contact point as
   // its face does across the line of contact: the curvature of the rational quartic (weights 1, 1,
   // wq, 1, 1) at its first pole is (3/4) wq h / (a L)^2, h the distance of the middle pole from the
@@ -470,9 +486,13 @@ void BlendFunc::FamilySection(const BlendFunc_SectionFamily&   Family,
     const Jet  h2 = lever * k2 * Dot(t2, t2) / wq;
     const Jet  c  = Dot(m1, m2);
     const Jet  sn = Jet{1.0, 0.0, 0.0} - c * c;
-    bend          = ((h1 - c * h2) / sn) * m1 + ((h2 - c * h1) / sn) * m2;
-    bent          = true;
-    Poles(l + 2).ChangeCoord() += bend.V;
+    // the two moved tangent lines parallel (the faces nearly tangent) meet nowhere: the section is not bent
+    if (sn.V > Precision::Angular())
+    {
+      bend = ((h1 - c * h2) / sn) * m1 + ((h2 - c * h1) / sn) * m2;
+      bent = true;
+      Poles(l + 2).ChangeCoord() += bend.V;
+    }
   }
   if (first)
   {

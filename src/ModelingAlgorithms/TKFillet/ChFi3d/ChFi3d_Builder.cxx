@@ -283,7 +283,7 @@ void ChFi3d_Builder::Compute()
       }
       badstripes.Append(itel.Value());
       done = true;
-      if (itel.Value()->Spine()->ErrorStatus() == ChFiDS_Ok)
+      if (!itel.Value()->Spine().IsNull() && itel.Value()->Spine()->ErrorStatus() == ChFiDS_Ok)
       {
         itel.Value()->Spine()->SetErrorStatus(ChFiDS_Error);
       }

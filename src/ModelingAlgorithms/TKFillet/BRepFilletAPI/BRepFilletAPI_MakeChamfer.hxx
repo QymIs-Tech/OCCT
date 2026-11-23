@@ -56,9 +56,6 @@ public:
   //! The edges on which chamfers are built are defined using the Add function.
   Standard_EXPORT BRepFilletAPI_MakeChamfer(const TopoDS_Shape& S);
 
-  //! Adds edge E to the table of edges used by this
-  //! algorithm to build chamfers, where the parameters
-  //! of the chamfer must be set after the
   //! Sets whether an edge added takes along the edges tangent to it (on by default). Off, only the edges added are
   //! chamfered: tangent edges added join one contour (with the distances of the first), and a contour stops where its
   //! neighbour is tangent and not added. Set before the first edge is added.
@@ -88,6 +85,9 @@ public:
   //! Returns the words of the failure of the contour IC; empty when it did not fail or said nothing.
   Standard_EXPORT TCollection_AsciiString StripeMessage(const int IC) const;
 
+  //! Adds edge E to the table of edges used by this
+  //! algorithm to build chamfers, where the parameters
+  //! of the chamfer must be set after the
   Standard_EXPORT void Add(const TopoDS_Edge& E) override;
 
   //! Adds edge E to the table of edges used by this

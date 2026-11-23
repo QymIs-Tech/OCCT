@@ -600,8 +600,8 @@ TopoDS_Edge ChFi3d_Builder::AskEdge(const TopoDS_Edge& E)
       }
     }
   }
-  // a spine begun on an arc and stopped there did not walk (stand of 22.11 on a box with a rounded corner: the arc
-  // then the straight edge failed with "Path failed", the straight edge then the arc built, whichever was asked first)
+  // a spine begun on an arc and stopped there does not walk: on a box with a rounded corner, the arc asked before the
+  // straight edge failed with "Path failed", the straight edge before the arc built
   if (BRepAdaptor_Curve(E).GetType() != GeomAbs_Line)
   {
     for (NCollection_List<TopoDS_Shape>::Iterator anIt(aTaken); anIt.More(); anIt.Next())
@@ -1322,6 +1322,8 @@ bool ChFi3d_Builder::PerformElement(const occ::handle<ChFiDS_Spine>& Spine,
 
 void ChFi3d_Builder::Remove(const TopoDS_Edge& E)
 {
+  // an edge taken out of the blend is no more one asked: a tangent neighbour stops at it again
+  myAskedEdges.Remove(E);
   NCollection_List<occ::handle<ChFiDS_Stripe>>::Iterator itel(myListStripe);
 
   for (; itel.More(); itel.Next())

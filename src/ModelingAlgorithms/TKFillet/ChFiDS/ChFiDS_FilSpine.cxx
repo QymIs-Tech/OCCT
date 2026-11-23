@@ -1016,6 +1016,16 @@ double ChFiDS_FilSpine::MaxRadFromSeqAndLaws() const
 
 void ChFiDS_FilSpine::SetSection(const BlendFunc_SectionFamily& Family)
 {
+  // a conic's shoulder lies strictly between the chord and the meeting of the tangents: at 1 its weight divides by
+  // nought, at 0 or below the weight is no weight; a curvature-continuous leg lies strictly inside half the tangent
+  if (Family.Kind == BlendFunc_ConicSection && !(Family.Rho > 0.0 && Family.Rho < 1.0))
+  {
+    throw Standard_DomainError("ChFiDS_FilSpine::SetSection: the shoulder of a conic out of (0, 1)");
+  }
+  if (Family.Kind == BlendFunc_CurvatureContinuousSection && !(Family.Leg > 0.0 && Family.Leg < 0.5))
+  {
+    throw Standard_DomainError("ChFiDS_FilSpine::SetSection: the leg of a curvature-continuous section out of (0, 0.5)");
+  }
   section = Family;
 }
 
