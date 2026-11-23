@@ -424,8 +424,7 @@ TEST(ChFi3d_BuilderTest, EdgeAskedAgainKeepsItsContourAndItsSection)
 }
 
 // Roundings of neighbouring contours that cross are both named, each with the status of crossing: a plate 20 x 20 x 2,
-// every edge rounded R1 (its thickness is two radii, so the roundings of the top and of the bottom meet), was named by
-// one contour of the pair with the status Ok.
+// every edge rounded R1 - its thickness is two radii, so the roundings of the top and of the bottom meet.
 TEST(ChFi3d_BuilderTest, CrossingRoundingsAreBothNamedAsCrossing)
 {
   const TopoDS_Shape aPlate = BRepPrimAPI_MakeBox(20.0, 20.0, 2.0).Shape();

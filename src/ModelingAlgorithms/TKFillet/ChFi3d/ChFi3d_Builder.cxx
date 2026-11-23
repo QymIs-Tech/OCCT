@@ -390,7 +390,7 @@ void ChFi3d_Builder::Compute()
 #endif
           // The stripes met here may carry no spine any more: the words are kept only beside a live one. Both of
           // the pair are named, each with the status of crossing: the one walked first is not the one to blame more
-          // than the other (measured: of two roundings R6 and R1 crossing, the first named was the edge of R1).
+          // than the other (measured: of two roundings R6 and R1 crossing, the one walked first is the edge of R1).
           for (const occ::handle<ChFiDS_Stripe>& crossed : {st, aCheckStripe})
           {
             if (!crossed->Spine().IsNull())
