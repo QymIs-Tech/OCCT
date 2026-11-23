@@ -300,6 +300,18 @@ void ChFi3d_Builder::Compute()
     done = true;
   }
   done = (badstripes.IsEmpty());
+  if (done)
+  {
+    try
+    {
+      OCC_CATCH_SIGNALS
+      CutAtSeamOnTangentEnd();
+    }
+    catch (Standard_Failure const&)
+    {
+      // the stripes stay as they were laid
+    }
+  }
 
 #ifdef OCCT_DEBUG // perf
   ChFi3d_ResultChron(cl_perfsetofsurf, t_perfsetofsurf);

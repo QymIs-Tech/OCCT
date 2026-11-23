@@ -810,6 +810,11 @@ private:
 
   Standard_EXPORT void PerformSingularCorner(const int Index);
 
+  //! The first end of a stripe that runs on, OnSame, into the face at its end past the seam of the round face it
+  //! rests on: laid out as two pieces split at the seam - the near one from the section of the vertex to the seam,
+  //! with no line on the face the stripe leaves - so the run on does not carry the stripe over the seam uncut.
+  Standard_EXPORT void CutAtSeamOnTangentEnd();
+
   Standard_EXPORT void PerformOneCorner(const int Index, const bool PrepareOnSame = false);
 
   Standard_EXPORT void IntersectMoreCorner(const int Index);

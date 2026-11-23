@@ -2610,6 +2610,22 @@ static bool findIndexPoint(const TopOpeBRepDS_DataStructure&   DStr,
   return false;
 }
 
+//=======================================================================
+// function : JunctionAlongS1
+// purpose  : the junction from `theU1` on the line of S1 to `theU2` on the line of S2 on the surface of a stripe, when
+//            the piece before it has no line on S2: a quadratic Bezier along S1 (its first pole leg keeps the second
+//            parameter of `theU1`) and up to `theU2`, inside the piece.
+//=======================================================================
+
+static occ::handle<Geom2d_Curve> JunctionAlongS1(const gp_Pnt2d& theU1, const gp_Pnt2d& theU2)
+{
+  NCollection_Array1<gp_Pnt2d> aPoles(1, 3);
+  aPoles(1) = theU1;
+  aPoles(2) = gp_Pnt2d(theU2.X(), theU1.Y());
+  aPoles(3) = theU2;
+  return new Geom2d_BezierCurve(aPoles);
+}
+
 //=================================================================================================
 
 void ChFi3d_FilDS(const int                         SolidIndex,
@@ -2984,16 +3000,25 @@ void ChFi3d_FilDS(const int                         SolidIndex,
         {
           regfilfil.SetS2(Isurf, false);
           reglist.Append(regfilfil);
-          double tolreached;
-          ChFi3d_ComputePCurv(TCurv.ChangeCurve(),
-                              UV1,
-                              UV2,
-                              PCurv,
-                              DStr.Surface(Fd->Surf()).Surface(),
-                              Pardeb,
-                              Parfin,
-                              tol3d,
-                              tolreached);
+          double tolreached = tol3d;
+          if (j > 1 && SeqFil(j - 1)->InterferenceOnS2().LineIndex() == 0)
+          {
+            // the junction after a piece with no line on S2 (ChFi3d_Builder::CutAtSeamOnTangentEnd): the same curve
+            // as laid on that piece, along S1 and up to the point on S2
+            PCurv = JunctionAlongS1(UV1, UV2);
+          }
+          else
+          {
+            ChFi3d_ComputePCurv(TCurv.ChangeCurve(),
+                                UV1,
+                                UV2,
+                                PCurv,
+                                DStr.Surface(Fd->Surf()).Surface(),
+                                Pardeb,
+                                Parfin,
+                                tol3d,
+                                tolreached);
+          }
           TCurv.Tolerance(std::max(TCurv.Tolerance(), tolreached));
           Interfc1 = ChFi3d_FilCurveInDS(Icurv, Isurf, PCurv, ET1);
           DStr.ChangeSurfaceInterferences(Isurf).Append(Interfc1);
@@ -3262,20 +3287,57 @@ void ChFi3d_FilDS(const int                         SolidIndex,
 
         occ::handle<Geom_Curve> C3d;
         double                  tolreached;
-        ChFi3d_ComputeArete(
-          Fd->VertexLastOnS1(),
-          Fd->InterferenceOnS1().PCurveOnSurf()->Value(Fd->InterferenceOnS1().LastParameter()),
-          Fd->VertexLastOnS2(),
-          Fd->InterferenceOnS2().PCurveOnSurf()->Value(Fd->InterferenceOnS2().LastParameter()),
-          DStr.Surface(Fd->Surf()).Surface(),
-          C3d,
-          PCurv,
-          Pardeb,
-          Parfin,
-          tol3d,
-          tol2d,
-          tolreached,
-          0);
+        if (Fd->InterferenceOnS2().LineIndex() == 0)
+        {
+          // A PIECE WITH NO LINE ON S2 (ChFi3d_Builder::CutAtSeamOnTangentEnd) ends along S1 and then up to the point
+          // on S2, inside the piece: the straight segment between the two on the surface ran out past the cut at the
+          // exit, the face of a bevel 2 self-intersecting
+          const gp_Pnt2d U1 = Fd->InterferenceOnS1().PCurveOnSurf()->Value(Fd->InterferenceOnS1().LastParameter());
+          const gp_Pnt2d U2 = Fd->InterferenceOnS2().PCurveOnSurf()->Value(Fd->InterferenceOnS2().LastParameter());
+          PCurv = JunctionAlongS1(U1, U2);
+          const occ::handle<Geom_Surface> aSurf = DStr.Surface(Fd->Surf()).Surface();
+          const int                       aNb   = 41;
+          NCollection_Array1<gp_Pnt>      aPts(1, aNb);
+          NCollection_Array1<double>      aPrm(1, aNb);
+          for (int i = 1; i <= aNb; i++)
+          {
+            const double   t = double(i - 1) / (aNb - 1);
+            const gp_Pnt2d q = PCurv->Value(t);
+            aPts(i)          = aSurf->Value(q.X(), q.Y());
+            aPrm(i)          = t;
+          }
+          aPts(1)   = Fd->VertexLastOnS1().Point();
+          aPts(aNb) = Fd->VertexLastOnS2().Point();
+          GeomAPI_PointsToBSpline aFit(aPts, aPrm, 3, 8, GeomAbs_C2, 1.e-7);
+          C3d        = aFit.Curve();
+          tolreached = 0.;
+          for (int i = 0; i <= 200; i++)
+          {
+            const double   t = i / 200.;
+            const gp_Pnt2d q = PCurv->Value(t);
+            tolreached       = std::max(tolreached, C3d->Value(t).Distance(aSurf->Value(q.X(), q.Y())));
+          }
+          tolreached = std::max(tolreached * 1.5, tol3d);
+          Pardeb     = 0.;
+          Parfin     = 1.;
+        }
+        else
+        {
+          ChFi3d_ComputeArete(
+            Fd->VertexLastOnS1(),
+            Fd->InterferenceOnS1().PCurveOnSurf()->Value(Fd->InterferenceOnS1().LastParameter()),
+            Fd->VertexLastOnS2(),
+            Fd->InterferenceOnS2().PCurveOnSurf()->Value(Fd->InterferenceOnS2().LastParameter()),
+            DStr.Surface(Fd->Surf()).Surface(),
+            C3d,
+            PCurv,
+            Pardeb,
+            Parfin,
+            tol3d,
+            tol2d,
+            tolreached,
+            0);
+        }
         Crv   = TopOpeBRepDS_Curve(C3d, tolreached);
         Icurv = DStr.AddCurve(Crv);
         regfilfil.SetCurve(Icurv);
