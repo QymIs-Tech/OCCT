@@ -201,6 +201,13 @@ static bool ComputeIntersection(TopOpeBRepDS_DataStructure&         DStr,
 
 void ChFi3d_ChBuilder::PerformThreeCorner(const int Jndex)
 {
+  // A CORNER STANDING BACK FROM ITS VERTEX: the three bevels cut `CornerSetback()` from the vertex along their spines and
+  // the corner filled by the patch between them, as a corner of fillets standing back is (`PerformMoreThreeCorner`)
+  if (CornerSetback() > 0.0)
+  {
+    PerformMoreThreeCorner(Jndex, 3);
+    return;
+  }
 
   // modifier pour le passer en option dans le cdl!!!!!!!!!!!!
   bool issmooth = false;

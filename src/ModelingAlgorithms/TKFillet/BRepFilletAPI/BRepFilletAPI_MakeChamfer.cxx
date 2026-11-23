@@ -40,6 +40,13 @@ void BRepFilletAPI_MakeChamfer::SetTangentPropagation(const bool theToPropagate)
 
 //=================================================================================================
 
+void BRepFilletAPI_MakeChamfer::SetCornerSetback(const double theDistance)
+{
+  myBuilder.SetCornerSetback(theDistance);
+}
+
+//=================================================================================================
+
 int BRepFilletAPI_MakeChamfer::NbFaultyContours() const
 {
   return myBuilder.NbFaultyContours();

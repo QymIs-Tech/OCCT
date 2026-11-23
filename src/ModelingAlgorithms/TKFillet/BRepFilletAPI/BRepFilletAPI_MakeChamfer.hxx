@@ -64,6 +64,11 @@ public:
   //! neighbour is tangent and not added. Set before the first edge is added.
   Standard_EXPORT void SetTangentPropagation(const bool theToPropagate);
 
+  //! Sets the distance a corner of three bevels stands back from its vertex along each of them: each bevel stops that
+  //! far from the vertex and a patch, meeting the bevels in tangency and the faces in position, fills the corner. Zero
+  //! (by default) leaves the corner flat.
+  Standard_EXPORT void SetCornerSetback(const double theDistance);
+
   //! Returns the number of contours where the computation of the chamfer failed.
   Standard_EXPORT int NbFaultyContours() const;
 

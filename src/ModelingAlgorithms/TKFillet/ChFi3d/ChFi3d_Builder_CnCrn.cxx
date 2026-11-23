@@ -47,6 +47,7 @@
 #include <BRepTools.hxx>
 #include <ChFi3d_Builder.hxx>
 #include <ChFi3d_Builder_0.hxx>
+#include <ChFiDS_ChamfSpine.hxx>
 #include <ChFiDS_CommonPoint.hxx>
 #include <ChFiDS_FaceInterference.hxx>
 #include <ChFiDS_SurfData.hxx>
@@ -3202,6 +3203,15 @@ void ChFi3d_Builder::PerformMoreThreeCorner(const int Jndex, const int nconges)
           if (isG1.Value(ic))
           {
             Order.SetValue(n3d, 1);
+          }
+          // A PATCH BETWEEN BEVELS meets the face between two of them at an angle, as the bevels do: held there in
+          // position, not in tangency - tangent to the face and to the bevels at once it folded over (a block of 10, its
+          // corner of three bevels of 2 standing back 5: the normal of its middle pointed into the body; held in position,
+          // it meets the bevels to 0.011-0.063 deg and the faces at 44.6-45.9 deg, as the bevels do)
+          if (!occ::down_cast<ChFiDS_ChamfSpine>(CD.Value(ic)->Spine()).IsNull() && !tangentregul(ic)
+              && !tangentregul(icplus) && !isG1.Value(ic))
+          {
+            Order.SetValue(n3d, 0);
           }
           occ::handle<GeomPlate_CurveConstraint> Cont =
             new GeomPlate_CurveConstraint(HCons, Order.Value(n3d), 10, tolapp3d, angular, 0.1);
