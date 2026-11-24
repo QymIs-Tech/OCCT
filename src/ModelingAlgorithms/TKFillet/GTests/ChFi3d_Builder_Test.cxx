@@ -25,7 +25,9 @@
 #include <BRepGProp.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
+#include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <BRepTools.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepLProp_SLProps.hxx>
 #include <Geom2d_Curve.hxx>
@@ -49,6 +51,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <string>
 #include <vector>
 
 namespace
@@ -830,4 +834,57 @@ TEST(ChFi3d_BuilderTest, EatenFaceCellsOfTheMatrixBuildExactOrRefuse)
   ASSERT_TRUE(aTwo.IsDone());
   EXPECT_TRUE(BRepCheck_Analyzer(aTwo.Shape()).IsValid());
   EXPECT_NEAR(Volume(aTwo.Shape()), 1000.0 - 2 * 25 * s * 10, 1.e-4);
+}
+
+// Two sets of edges apart, rounded together, are refused with what failed named within what was
+// asked: the body of FreeCAD issue 33432, the four edges of two of its eight like plane faces
+// rounded R1 at once (each face alone builds), crossed at the corners of the sets - the contours
+// named came past the count, 9 and 11 of 8, with no words; now the result is refused as a face
+// eaten, all 8 contours named. Every contour named stands within the count, and a vertex named has
+// its words. The body is a sample not distributed: read from the folder QYM_BLEND_SAMPLES names,
+// the test is passed over without it.
+TEST(ChFi3d_BuilderTest, SetsApartRoundedTogetherNameWhatFailedWithinTheCount)
+{
+  const char* aFolder = std::getenv("QYM_BLEND_SAMPLES");
+  if (aFolder == nullptr)
+  {
+    GTEST_SKIP() << "PASSED OVER: QYM_BLEND_SAMPLES names no folder of samples";
+  }
+  TopoDS_Shape aBody;
+  BRep_Builder aBuilder;
+  if (!BRepTools::Read(aBody, (std::string(aFolder) + "/fc33432.brp").c_str(), aBuilder))
+  {
+    GTEST_SKIP() << "PASSED OVER: no fc33432.brp among the samples";
+  }
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aFaces;
+  TopExp::MapShapes(aBody, TopAbs_FACE, aFaces);
+  ASSERT_GE(aFaces.Extent(), 10);
+  BRepFilletAPI_MakeFillet aFillet(aBody);
+  for (const int aFace : {9, 10})
+  {
+    for (TopExp_Explorer anExp(aFaces(aFace), TopAbs_EDGE); anExp.More(); anExp.Next())
+    {
+      if (aFillet.Contour(TopoDS::Edge(anExp.Current())) == 0)
+      {
+        aFillet.Add(1.0, TopoDS::Edge(anExp.Current()));
+      }
+    }
+  }
+  aFillet.Build();
+  if (aFillet.IsDone())
+  {
+    EXPECT_TRUE(BRepCheck_Analyzer(aFillet.Shape()).IsValid());
+    return;
+  }
+  EXPECT_GT(aFillet.NbFaultyContours() + aFillet.NbFaultyVertices(), 0)
+    << "refused, and nothing named";
+  for (int i = 1; i <= aFillet.NbFaultyContours(); ++i)
+  {
+    EXPECT_GE(aFillet.FaultyContour(i), 1);
+    EXPECT_LE(aFillet.FaultyContour(i), aFillet.NbContours()) << "a contour named past the count";
+  }
+  for (int i = 1; i <= aFillet.NbFaultyVertices(); ++i)
+  {
+    EXPECT_FALSE(aFillet.FaultyVertexMessage(i).IsEmpty()) << "a vertex named with no words";
+  }
 }
