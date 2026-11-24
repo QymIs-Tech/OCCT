@@ -33,6 +33,7 @@
 #include <gp_Pnt2d.hxx>
 #include <GProp_GProps.hxx>
 #include <NCollection_IndexedDataMap.hxx>
+#include <NCollection_IndexedMap.hxx>
 #include <NCollection_List.hxx>
 #include <Standard_DomainError.hxx>
 #include <TopExp.hxx>
@@ -423,11 +424,14 @@ TEST(ChFi3d_BuilderTest, EdgeAskedAgainKeepsItsContourAndItsSection)
   EXPECT_EQ(aTwice, aOnce);
 }
 
-// Roundings of neighbouring contours that cross are both named, each with the status of crossing: a plate 20 x 20 x 2,
-// every edge rounded R1 - its thickness is two radii, so the roundings of the top and of the bottom meet.
-TEST(ChFi3d_BuilderTest, CrossingRoundingsAreBothNamedAsCrossing)
+// Roundings that run past one another across a face are refused with every one named, each crossing
+// or having eaten the face: a plate 20 x 20 x 1.8, every edge rounded R1 - its thickness is less
+// than two radii, so the roundings of the top and of the bottom pass each other on its sides. At a
+// thickness of two radii they meet on a side eaten whole, which builds
+// (EatenFaceIsBuiltExactOrRefused).
+TEST(ChFi3d_BuilderTest, RoundingsPastOneAnotherAcrossAFaceAreAllNamed)
 {
-  const TopoDS_Shape aPlate = BRepPrimAPI_MakeBox(20.0, 20.0, 2.0).Shape();
+  const TopoDS_Shape       aPlate = BRepPrimAPI_MakeBox(20.0, 20.0, 1.8).Shape();
   BRepFilletAPI_MakeFillet aFillet(aPlate);
   for (TopExp_Explorer anExp(aPlate, TopAbs_EDGE); anExp.More(); anExp.Next())
   {
@@ -441,7 +445,9 @@ TEST(ChFi3d_BuilderTest, CrossingRoundingsAreBothNamedAsCrossing)
     const int aContour = aFillet.FaultyContour(i);
     ASSERT_GE(aContour, 1);
     ASSERT_LE(aContour, aFillet.NbContours());
-    EXPECT_EQ(aFillet.StripeStatus(aContour), ChFiDS_StripesCross);
+    const ChFiDS_ErrorStatus aStatus = aFillet.StripeStatus(aContour);
+    EXPECT_TRUE(aStatus == ChFiDS_StripesCross || aStatus == ChFiDS_FaceEaten)
+      << "contour " << aContour;
   }
 }
 
@@ -501,5 +507,134 @@ TEST(ChFi3d_BuilderTest, FaultyVertexKeepsTheWordsOfItsRefusal)
   for (int i = 1; i <= anEvery.NbFaultyVertices(); ++i)
   {
     EXPECT_STREQ(anEvery.FaultyVertexMessage(i).ToCString(), aWords) << "vertex " << i;
+  }
+}
+
+namespace
+{
+//! A box rounded on its edges: its sides, the radius, and which edges.
+struct EatenCase
+{
+  const char* What;
+  double      X;
+  double      Y;
+  double      Z;
+  double      Radius;
+  //! The edge rounded alone, by its index among the edges of the box; every edge, or the top four,
+  //! otherwise.
+  int Edge;
+  //! The volume of the body built exact, mm^3.
+  double Exact;
+  //! Whether the kernel may refuse it rather than build it exact.
+  bool MayRefuse;
+};
+
+//! A box of theX x theY x theZ rounded r on every edge: the box shrunk by r on every side swept by
+//! a ball of r.
+double RoundedEverywhere(const double theX, const double theY, const double theZ, const double theR)
+{
+  const double a = theX - 2.0 * theR, b = theY - 2.0 * theR, c = theZ - 2.0 * theR;
+  return a * b * c + 2.0 * theR * (a * b + b * c + a * c) + M_PI * theR * theR * (a + b + c)
+         + 4.0 / 3.0 * M_PI * theR * theR * theR;
+}
+
+constexpr int THE_EVERY_EDGE = 0;
+constexpr int THE_TOP_FOUR   = -1;
+} // namespace
+
+// A face eaten whole by the roundings that meet across it is built exact or refused, never given
+// unsound and never left to hang: a plate 20 x 20 x 2 rounded R1 on every edge and one 50 x 50 x 10
+// rounded R5 (their sides eaten by the roundings of the top and the bottom) build exact; a cube of
+// 10 rounded R5 on its four top edges (its top eaten to a point) is refused or exact, 1000 - 1000 /
+// 6 (the body a radius short, 4.9999999, measures 833.333339); a cube of 10 rounded R10 on one edge
+// (both faces of the edge eaten) is refused or a quarter disc of 10 drawn 10 long, pi 100 / 4 x 10.
+TEST(ChFi3d_BuilderTest, EatenFaceIsBuiltExactOrRefused)
+{
+  std::vector<EatenCase> aCases = {
+    {"plate R1 every edge",
+     20.0,
+     20.0,
+     2.0,
+     1.0,
+     THE_EVERY_EDGE,
+     RoundedEverywhere(20.0, 20.0, 2.0, 1.0),
+     false},
+    {"cube four top R5", 10.0, 10.0, 10.0, 5.0, THE_TOP_FOUR, 833.333333, true},
+    {"plate 50 R5 every edge",
+     50.0,
+     50.0,
+     10.0,
+     5.0,
+     THE_EVERY_EDGE,
+     RoundedEverywhere(50.0, 50.0, 10.0, 5.0),
+     false},
+  };
+  for (int anEdge = 1; anEdge <= 12; ++anEdge)
+  {
+    aCases.push_back(
+      {"cube one edge R10", 10.0, 10.0, 10.0, 10.0, anEdge, M_PI * 100.0 / 4.0 * 10.0, true});
+  }
+  for (const EatenCase& aCase : aCases)
+  {
+    const TopoDS_Shape aBox = BRepPrimAPI_MakeBox(aCase.X, aCase.Y, aCase.Z).Shape();
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> anEdges;
+    TopExp::MapShapes(aBox, TopAbs_EDGE, anEdges);
+    BRepFilletAPI_MakeFillet aFillet(aBox);
+    for (int i = 1; i <= anEdges.Extent(); ++i)
+    {
+      const TopoDS_Edge& anEdge = TopoDS::Edge(anEdges(i));
+      BRepAdaptor_Curve  aCurve(anEdge);
+      const gp_Pnt aMid   = aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()));
+      const bool   aTaken = aCase.Edge == THE_EVERY_EDGE || aCase.Edge == i
+                            || (aCase.Edge == THE_TOP_FOUR && std::abs(aMid.Z() - aCase.Z) < 1.e-9);
+      if (aTaken)
+      {
+        aFillet.Add(aCase.Radius, anEdge);
+      }
+    }
+    aFillet.Build();
+    if (!aFillet.IsDone())
+    {
+      EXPECT_TRUE(aCase.MayRefuse) << aCase.What << ": refused, and the kernel builds it";
+      continue;
+    }
+    const TopoDS_Shape& aResult = aFillet.Shape();
+    EXPECT_TRUE(BRepCheck_Analyzer(aResult).IsValid())
+      << aCase.What << " edge " << aCase.Edge << ": unsound";
+    EXPECT_NEAR(Volume(aResult), aCase.Exact, 1.e-4) << aCase.What << " edge " << aCase.Edge;
+  }
+}
+
+// Blends that reach the edge the other rounds are refused, not merged into one: a wall 20 x 2 x 10,
+// both edges of its top rounded R2 (its thickness) - the line of each lands on the other edge, and
+// the merge kept one rounding, the body of one edge asked - is refused; rounded R1 (half its
+// thickness) they meet in the middle of the top, a half-round of 400 - 20 (4 - pi) / 2 mm^3.
+TEST(ChFi3d_BuilderTest, BlendsReachingTheEdgeTheOtherRoundsAreRefused)
+{
+  const TopoDS_Shape aWall = BRepPrimAPI_MakeBox(20.0, 2.0, 10.0).Shape();
+  for (const double aRadius : {1.0, 2.0})
+  {
+    BRepFilletAPI_MakeFillet aFillet(aWall);
+    for (TopExp_Explorer anExp(aWall, TopAbs_EDGE); anExp.More(); anExp.Next())
+    {
+      const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+      BRepAdaptor_Curve  aCurve(anEdge);
+      const gp_Pnt aMid = aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()));
+      if (std::abs(aMid.Z() - 10.0) < 1.e-9 && std::abs(aMid.X() - 10.0) < 1.e-9)
+      {
+        aFillet.Add(aRadius, anEdge);
+      }
+    }
+    ASSERT_EQ(aFillet.NbContours(), 2);
+    aFillet.Build();
+    if (aRadius == 2.0)
+    {
+      EXPECT_FALSE(aFillet.IsDone())
+        << "R2 landed " << (aFillet.IsDone() ? Volume(aFillet.Shape()) : 0.0);
+      continue;
+    }
+    ASSERT_TRUE(aFillet.IsDone());
+    EXPECT_TRUE(BRepCheck_Analyzer(aFillet.Shape()).IsValid());
+    EXPECT_NEAR(Volume(aFillet.Shape()), 400.0 - 20.0 * (4.0 - M_PI) / 2.0, 1.e-4);
   }
 }

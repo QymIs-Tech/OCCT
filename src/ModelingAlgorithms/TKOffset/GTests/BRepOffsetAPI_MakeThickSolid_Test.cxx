@@ -11,7 +11,10 @@
 // Alternatively, this file may be used under the terms of Open CASCADE
 // commercial license or contractual agreement.
 
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepGProp.hxx>
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
@@ -21,6 +24,7 @@
 #include <TopAbs_ShapeEnum.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
 
@@ -146,4 +150,65 @@ TEST(BRepOffsetAPI_MakeThickSolidTest, ThickSolidLargerVolume)
   // The thickened face should produce a solid with volume > 0.
   // A planar face of area A thickened by offset d produces volume approximately A*d.
   EXPECT_GT(aResultVolume, aFaceArea * anOffset * 0.5);
+}
+
+// A rim of a shell eaten across its width keeps the rest of it whole: a box of 50 shelled 2 inward,
+// open at its top and bottom, the two top edges of its front wall rounded R1 - the front of the
+// rim, 2 wide, eaten by the two roundings meeting in its middle - lands the frame less the
+// roundings along the outer edge of 50 and the inner of 46, 19200 - (1 - pi / 4) 96 mm^3, and its
+// rim the U of 384 - 96 mm^2.
+TEST(BRepOffsetAPI_MakeThickSolidTest, RimOfAShellEatenAcrossItsWidthLeavesTheRestWhole)
+{
+  const TopoDS_Shape             aBox = BRepPrimAPI_MakeBox(50.0, 50.0, 50.0).Shape();
+  NCollection_List<TopoDS_Shape> anOpen;
+  for (TopExp_Explorer anExp(aBox, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    GProp_GProps aProps;
+    BRepGProp::SurfaceProperties(anExp.Current(), aProps);
+    const double aZ = aProps.CentreOfMass().Z();
+    if (std::abs(aZ) < 1.e-9 || std::abs(aZ - 50.0) < 1.e-9)
+    {
+      anOpen.Append(anExp.Current());
+    }
+  }
+  BRepOffsetAPI_MakeThickSolid aMaker;
+  aMaker.MakeThickSolidByJoin(aBox, anOpen, -2.0, Precision::Confusion(), BRepOffset_Skin, true);
+  ASSERT_TRUE(aMaker.IsDone());
+  const TopoDS_Shape       aFrame = aMaker.Shape();
+  BRepFilletAPI_MakeFillet aFillet(aFrame);
+  for (TopExp_Explorer anExp(aFrame, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+    BRepAdaptor_Curve  aCurve(anEdge);
+    const gp_Pnt aMid = aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()));
+    if (std::abs(aMid.Z() - 50.0) < 1.e-9 && std::abs(aMid.X() - 25.0) < 1.e-9
+        && (std::abs(aMid.Y()) < 1.e-9 || std::abs(aMid.Y() - 2.0) < 1.e-9)
+        && aFillet.Contour(anEdge) == 0)
+    {
+      aFillet.Add(1.0, anEdge);
+    }
+  }
+  ASSERT_EQ(aFillet.NbContours(), 2);
+  aFillet.Build();
+  ASSERT_TRUE(aFillet.IsDone());
+  const TopoDS_Shape& aResult = aFillet.Shape();
+  EXPECT_TRUE(BRepCheck_Analyzer(aResult).IsValid());
+  double aRim  = 0.0;
+  int    aRims = 0;
+  for (TopExp_Explorer aFaceExp(aResult, TopAbs_FACE); aFaceExp.More(); aFaceExp.Next())
+  {
+    GProp_GProps aProps;
+    BRepGProp::SurfaceProperties(aFaceExp.Current(), aProps);
+    BRepAdaptor_Surface aSurf(TopoDS::Face(aFaceExp.Current()), false);
+    if (aSurf.GetType() == GeomAbs_Plane && std::abs(aProps.CentreOfMass().Z() - 50.0) < 1.e-9)
+    {
+      aRim += aProps.Mass();
+      ++aRims;
+    }
+  }
+  EXPECT_EQ(aRims, 1);
+  EXPECT_NEAR(aRim, 288.0, 1.e-6);
+  GProp_GProps aVolume;
+  BRepGProp::VolumeProperties(aResult, aVolume);
+  EXPECT_NEAR(aVolume.Mass(), 19200.0 - (1.0 - M_PI / 4.0) * (50.0 + 46.0), 1.e-4);
 }
