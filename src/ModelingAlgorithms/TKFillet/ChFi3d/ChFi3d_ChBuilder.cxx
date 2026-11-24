@@ -2228,14 +2228,7 @@ void ChFi3d_ChBuilder::SetRegul()
   NCollection_List<TopoDS_Shape>::Iterator itc;
   NCollection_List<TopoDS_Shape>::Iterator its1;
   NCollection_List<TopoDS_Shape>::Iterator its2;
-  BRepAdaptor_Surface                      S;
-  BRepAdaptor_Curve2d                      PC;
-  double                                   u, v, t;
-  gp_Pnt                                   p;
-  gp_Vec                                   n1, n2, du, dv;
   BRep_Builder                             B;
-  double                                   Seuil  = M_PI / 360.;
-  double                                   Seuil2 = Seuil * Seuil;
   for (it.Initialize(myRegul); it.More(); it.Next())
   {
     const ChFiDS_Regul& reg = it.Value();
@@ -2251,29 +2244,10 @@ void ChFi3d_ChBuilder::SetRegul()
         {
           TopoDS_Face F1 = TopoDS::Face(its1.Value());
           TopoDS_Face F2 = TopoDS::Face(its2.Value());
-          S.Initialize(F1, false);
-          PC.Initialize(E, F1);
-          t = 0.5 * (PC.FirstParameter() + PC.LastParameter());
-          PC.Value(t).Coord(u, v);
-          S.D1(u, v, p, du, dv);
-          n1 = du.Crossed(dv);
-
-          S.Initialize(F2, false);
-          PC.Initialize(E, F2);
-          PC.Value(t).Coord(u, v);
-          S.D1(u, v, p, du, dv);
-          n2 = du.Crossed(dv);
-
-          if (n1.SquareMagnitude() > 1.e-14 && n2.SquareMagnitude() > 1.e-14)
+          if (ChFi3d_MeetTangent(E, F1, F2))
           {
-            n1.Normalize();
-            n2.Normalize();
-            double sina2 = n1.Crossed(n2).SquareMagnitude();
-            if (sina2 < Seuil2)
-            {
-              GeomAbs_Shape cont = ChFi3d_evalconti(E, F1, F2);
-              B.Continuity(E, F1, F2, cont);
-            }
+            GeomAbs_Shape cont = ChFi3d_evalconti(E, F1, F2);
+            B.Continuity(E, F1, F2, cont);
           }
         }
       }

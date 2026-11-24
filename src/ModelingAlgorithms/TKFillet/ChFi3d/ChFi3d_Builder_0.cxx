@@ -6437,3 +6437,33 @@ BRepAdaptor_Surface ChFi3d_SideSurface(const TopoDS_Face& theFace)
   }
   return aBare;
 }
+
+//=================================================================================================
+
+bool ChFi3d_MeetTangent(const TopoDS_Edge& theEdge, const TopoDS_Face& theF1, const TopoDS_Face& theF2)
+{
+  // the angle under which two faces are taken to run on into one another, as a chamfer's edges are
+  // coded continuous
+  const double        aSeuil = M_PI / 360.;
+  BRepAdaptor_Curve2d aPC1(theEdge, theF1);
+  BRepAdaptor_Curve2d aPC2(theEdge, theF2);
+  const double        aT = 0.5 * (aPC1.FirstParameter() + aPC1.LastParameter());
+  gp_Vec              aNormals[2];
+  int                 aSide = 0;
+  for (const TopoDS_Face* aFace : {&theF1, &theF2})
+  {
+    BRepAdaptor_Surface aS(*aFace, false);
+    const gp_Pnt2d      aUV = (aSide == 0 ? aPC1 : aPC2).Value(aT);
+    gp_Pnt              aP;
+    gp_Vec              aDU, aDV;
+    aS.D1(aUV.X(), aUV.Y(), aP, aDU, aDV);
+    aNormals[aSide++] = aDU.Crossed(aDV);
+  }
+  if (aNormals[0].SquareMagnitude() <= 1.e-14 || aNormals[1].SquareMagnitude() <= 1.e-14)
+  {
+    return false;
+  }
+  aNormals[0].Normalize();
+  aNormals[1].Normalize();
+  return aNormals[0].Crossed(aNormals[1]).SquareMagnitude() < aSeuil * aSeuil;
+}

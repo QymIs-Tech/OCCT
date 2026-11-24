@@ -1043,10 +1043,76 @@ TEST(ChFi3d_BuilderTest, StoppedEndIsCutSquareByAFlatCap)
           && std::abs(std::abs(aLProps.Normal().X()) - 1.0) < 1.e-9)
       {
         aCap += aProps.Mass();
+        // the cap meets the blend and the faces at an angle: none of its edges is coded continuous,
+        // or the edge could not be blended afterwards
+        NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>
+          anEdgeFaces;
+        TopExp::MapShapesAndAncestors(aMade, TopAbs_EDGE, TopAbs_FACE, anEdgeFaces);
+        for (TopExp_Explorer anEdges(aFace, TopAbs_EDGE); anEdges.More(); anEdges.Next())
+        {
+          const TopoDS_Edge& anEdge = TopoDS::Edge(anEdges.Current());
+          if (BRep_Tool::Degenerated(anEdge))
+          {
+            continue;
+          }
+          for (const TopoDS_Shape& anOther : anEdgeFaces.FindFromKey(anEdge))
+          {
+            if (!anOther.IsSame(aFace))
+            {
+              EXPECT_EQ(BRep_Tool::Continuity(anEdge, aFace, TopoDS::Face(anOther)), GeomAbs_C0)
+                << (anAsked.isBevel ? "an edge of the cap of the bevel" : "an edge of the cap of the rounding");
+            }
+          }
+        }
       }
     }
     EXPECT_NEAR(aCap, anAsked.myCap, 1.e-6) << (anAsked.isBevel ? "the cap of the bevel" : "the cap of the rounding");
   }
+}
+
+// A part of an edge rounds between flat caps: the top front edge of a block 20 x 10 x 10, made of
+// three blocks fused at x = 5 and x = 15 so that the edge stands in three pieces in one line, its
+// middle piece rounded R1 alone, takes off the section A = 1 - pi/4 times 10 - 1997.853982 left -
+// and is closed by two caps of area A, square to the edge at x = 5 and x = 15. Both sides of each
+// cap run along the edges the fused faces meet at.
+TEST(ChFi3d_BuilderTest, APartOfAnEdgeSplitAtTwoVerticesRoundsBetweenFlatCaps)
+{
+  BRepAlgoAPI_Fuse aLeft(BRepPrimAPI_MakeBox(gp_Pnt(0.0, 0.0, 0.0), 5.0, 10.0, 10.0).Shape(),
+                         BRepPrimAPI_MakeBox(gp_Pnt(5.0, 0.0, 0.0), 10.0, 10.0, 10.0).Shape());
+  ASSERT_TRUE(aLeft.IsDone());
+  BRepAlgoAPI_Fuse aBlock(aLeft.Shape(), BRepPrimAPI_MakeBox(gp_Pnt(15.0, 0.0, 0.0), 5.0, 10.0, 10.0).Shape());
+  ASSERT_TRUE(aBlock.IsDone());
+  const TopoDS_Edge aMiddle = EdgeThrough(aBlock.Shape(), gp_Pnt(10.0, 0.0, 10.0));
+  ASSERT_FALSE(aMiddle.IsNull());
+  BRepFilletAPI_MakeFillet aFillet(aBlock.Shape());
+  aFillet.SetTangentPropagation(false);
+  aFillet.Add(1.0, aMiddle);
+  aFillet.Build();
+  ASSERT_TRUE(aFillet.IsDone());
+  const TopoDS_Shape aMade = aFillet.Shape();
+  EXPECT_TRUE(BRepCheck_Analyzer(aMade).IsValid());
+  const double anArea = 1.0 - M_PI / 4.0;
+  EXPECT_NEAR(Volume(aMade), 2000.0 - 10.0 * anArea, 1.e-6);
+  double aCaps[2] = {0.0, 0.0};
+  for (TopExp_Explorer anExp(aMade, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    GProp_GProps aProps;
+    BRepGProp::SurfaceProperties(anExp.Current(), aProps);
+    const gp_Pnt aMid = aProps.CentreOfMass();
+    // a cap stands in the plane across the edge, its middle inside the corner the rounding took off
+    if (aMid.Y() < 1.0 && aMid.Z() > 9.0)
+    {
+      for (int aCap = 0; aCap < 2; ++aCap)
+      {
+        if (std::abs(aMid.X() - (aCap == 0 ? 5.0 : 15.0)) < 1.e-6)
+        {
+          aCaps[aCap] += aProps.Mass();
+        }
+      }
+    }
+  }
+  EXPECT_NEAR(aCaps[0], anArea, 1.e-6) << "the cap at x = 5";
+  EXPECT_NEAR(aCaps[1], anArea, 1.e-6) << "the cap at x = 15";
 }
 
 // An arc alone in a tangent chain rounds between its stops: the arc of the rounded upright of the

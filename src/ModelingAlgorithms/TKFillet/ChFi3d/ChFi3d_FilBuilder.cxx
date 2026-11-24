@@ -2656,10 +2656,15 @@ void ChFi3d_FilBuilder::SetRegul()
       }
       if (its1.More() && its2.More())
       {
-        TopoDS_Face   F1   = TopoDS::Face(its1.Value());
-        TopoDS_Face   F2   = TopoDS::Face(its2.Value());
-        GeomAbs_Shape cont = ChFi3d_evalconti(E, F1, F2);
-        B.Continuity(E, F1, F2, cont);
+        TopoDS_Face F1 = TopoDS::Face(its1.Value());
+        TopoDS_Face F2 = TopoDS::Face(its2.Value());
+        // an edge the faces meet at an angle along (a cap across a stopped end) is no regular edge:
+        // coded continuous, it could not be blended afterwards
+        if (ChFi3d_MeetTangent(E, F1, F2))
+        {
+          GeomAbs_Shape cont = ChFi3d_evalconti(E, F1, F2);
+          B.Continuity(E, F1, F2, cont);
+        }
       }
     }
   }

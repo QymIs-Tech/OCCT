@@ -118,6 +118,11 @@ void ChFi3d_conexfaces(const TopoDS_Edge& E,
                        TopoDS_Face&       F2,
                        const ChFiDS_Map&  EFMap);
 
+//! Whether theF1 and theF2 meet tangentially along theEdge: their normals at the middle of the edge
+//! within pi/360 of one another. The edges a blend lays (a blend and a face, two blends, a cap and
+//! a face) are coded continuous only so; a cap across a stopped end meets the faces at an angle.
+bool ChFi3d_MeetTangent(const TopoDS_Edge& theEdge, const TopoDS_Face& theF1, const TopoDS_Face& theF2);
+
 //! The surface of theFace the side of a blend is read on: unbounded, as the side is read at the
 //! edge, except on a BSpline surface with a C0 knot inside, where a face cut at the knot reads its
 //! first derivative off the span of the face and the unbounded surface off the span beyond it.
