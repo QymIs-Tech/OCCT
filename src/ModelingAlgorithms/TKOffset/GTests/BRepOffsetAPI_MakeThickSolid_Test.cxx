@@ -13,6 +13,10 @@
 
 #include <BRep_Tool.hxx>
 #include <BRepAdaptor_Curve.hxx>
+#include <gp_Pnt.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
+#include <TopoDS_Compound.hxx>
+#include <BRep_Builder.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepCheck_Analyzer.hxx>
@@ -242,4 +246,75 @@ TEST(BRepOffsetAPI_MakeThickSolidTest, RimOfAShellEatenAcrossItsWidthLeavesTheRe
   GProp_GProps aVolume;
   BRepGProp::VolumeProperties(aResult, aVolume);
   EXPECT_NEAR(aVolume.Mass(), 19200.0 - (1.0 - M_PI / 4.0) * (50.0 + 46.0), 1.e-4);
+}
+
+// Two blocks apart, shelled as one shape, each opened at its top and walled 1 inward: the shape in
+// two parts is no refusal - two solids come out, each the block less its cavity 8 x 8 x 9, together
+// 2 (1000 - 576) = 848.
+TEST(BRepOffsetAPI_MakeThickSolidTest, PartsApartShelledAsOneComeOutASolidEach)
+{
+  BRep_Builder    aBuilder;
+  TopoDS_Compound aParts;
+  aBuilder.MakeCompound(aParts);
+  NCollection_List<TopoDS_Shape> anOpen;
+  for (const double anX : {0.0, 30.0})
+  {
+    const TopoDS_Shape aBlock = BRepPrimAPI_MakeBox(gp_Pnt(anX, 0.0, 0.0), 10.0, 10.0, 10.0).Shape();
+    aBuilder.Add(aParts, aBlock);
+    for (TopExp_Explorer anExp(aBlock, TopAbs_FACE); anExp.More(); anExp.Next())
+    {
+      GProp_GProps aProps;
+      BRepGProp::SurfaceProperties(anExp.Current(), aProps);
+      if (std::abs(aProps.CentreOfMass().Z() - 10.0) < 1.e-9)
+      {
+        anOpen.Append(anExp.Current());
+      }
+    }
+  }
+  ASSERT_EQ(anOpen.Extent(), 2);
+  BRepOffsetAPI_MakeThickSolid aMaker;
+  aMaker.MakeThickSolidByJoin(aParts, anOpen, -1.0, 1.e-3, BRepOffset_Skin, false, false, GeomAbs_Intersection);
+  aMaker.Build();
+  ASSERT_TRUE(aMaker.IsDone()) << "error " << aMaker.MakeOffset().Error();
+  int aSolids = 0;
+  for (TopExp_Explorer anExp(aMaker.Shape(), TopAbs_SOLID); anExp.More(); anExp.Next())
+  {
+    ++aSolids;
+  }
+  EXPECT_EQ(aSolids, 2);
+  GProp_GProps aProps;
+  BRepGProp::VolumeProperties(aMaker.Shape(), aProps);
+  EXPECT_NEAR(aProps.Mass(), 848.0, 1.e-6);
+  EXPECT_TRUE(BRepCheck_Analyzer(aMaker.Shape()).IsValid());
+}
+
+// A cap meeting the part along concave edges is unwound from its own side: a block of 20 with a
+// pocket 10 x 10 x 5 in its top, the bottom of the pocket opened and the walls grown 1 outward by
+// arcs, comes out done and sound; the side of the sign of the offset alone would unwind that cap
+// against the pocket.
+TEST(BRepOffsetAPI_MakeThickSolidTest, ACapAtTheBottomOfAPocketIsOpenedFromItsOwnSide)
+{
+  const TopoDS_Shape aBlock  = BRepPrimAPI_MakeBox(20.0, 20.0, 20.0).Shape();
+  const TopoDS_Shape aPocket = BRepPrimAPI_MakeBox(gp_Pnt(5.0, 5.0, 15.0), 10.0, 10.0, 5.0).Shape();
+  BRepAlgoAPI_Cut    aCut(aBlock, aPocket);
+  ASSERT_TRUE(aCut.IsDone());
+  NCollection_List<TopoDS_Shape> anOpen;
+  for (TopExp_Explorer anExp(aCut.Shape(), TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    GProp_GProps aProps;
+    BRepGProp::SurfaceProperties(anExp.Current(), aProps);
+    if (std::abs(aProps.CentreOfMass().Z() - 15.0) < 1.e-9)
+    {
+      anOpen.Append(anExp.Current());
+    }
+  }
+  ASSERT_EQ(anOpen.Extent(), 1);
+  BRepOffsetAPI_MakeThickSolid aMaker;
+  aMaker.MakeThickSolidByJoin(aCut.Shape(), anOpen, 1.0, 1.e-3, BRepOffset_Skin, false, false, GeomAbs_Arc);
+  aMaker.Build();
+  ASSERT_TRUE(aMaker.IsDone()) << "error " << aMaker.MakeOffset().Error();
+  EXPECT_TRUE(BRepCheck_Analyzer(aMaker.Shape()).IsValid());
+  GProp_GProps aProps;
+  BRepGProp::VolumeProperties(aMaker.Shape(), aProps);
+  EXPECT_GT(std::abs(aProps.Mass()), 0.0);
 }
