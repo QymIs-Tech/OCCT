@@ -19,6 +19,7 @@
 #include <BRepAdaptor_Surface.hxx>
 #include <Blend_FuncInv.hxx>
 #include <BRepBlend_Line.hxx>
+#include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
 #include <BRepLib.hxx>
 #include <BRepTopAdaptor_TopolTool.hxx>
@@ -266,6 +267,41 @@ static bool ChFi3d_ResultHolds(const TopoDS_Shape& theInput,
 
 //=================================================================================================
 
+//! whether theResult of a blend of the open theInput (a sheet, an open shell) is sound where theInput
+//! is: such a result is held by no closure, and is checked whole instead. Reported behaviour: the
+//! halves of a disc sewn and rounded R75, one shifted by 5e-5 .. 3.5e-4, came out done with faces the
+//! check refuses, at 7 of 41 shifts. A closed input, or an open one the check refuses itself, is not
+//! asked.
+static bool ChFi3d_OpenResultSound(const TopoDS_Shape& theInput, const TopoDS_Shape& theResult)
+{
+  if (ChFi3d_FreeEdges(theInput) == 0 || !BRepCheck_Analyzer(theInput).IsValid())
+  {
+    return true;
+  }
+  return BRepCheck_Analyzer(theResult).IsValid();
+}
+
+//=================================================================================================
+
+//! Every contour of theStripes refused with theMessage and theStatus, and put among theBad: the
+//! contours are the stripes up to the first with no spine, as they are counted (NbElements).
+static void ChFi3d_NameEveryContour(const NCollection_List<occ::handle<ChFiDS_Stripe>>& theStripes,
+                                    const char*                                         theMessage,
+                                    const ChFiDS_ErrorStatus                            theStatus,
+                                    NCollection_List<occ::handle<ChFiDS_Stripe>>&       theBad)
+{
+  for (NCollection_List<occ::handle<ChFiDS_Stripe>>::Iterator anIt(theStripes);
+       anIt.More() && !anIt.Value()->Spine().IsNull();
+       anIt.Next())
+  {
+    anIt.Value()->Spine()->SetErrorMessage(theMessage);
+    anIt.Value()->Spine()->SetErrorStatus(theStatus);
+    theBad.Append(anIt.Value());
+  }
+}
+
+//=================================================================================================
+
 void ChFi3d_Builder::Compute()
 {
 
@@ -484,7 +520,7 @@ void ChFi3d_Builder::Compute()
         try
         {
           OCC_CATCH_SIGNALS
-          ChFi3d_StripeEdgeInter(st, aCheckStripe, DStr, tol2d);
+          ChFi3d_StripeEdgeInter(st, aCheckStripe, DStr, tol2d, tolesp);
         }
         catch (Standard_Failure const& anException)
         {
@@ -681,6 +717,7 @@ void ChFi3d_Builder::Compute()
       // with a plane face turned inside out, a loop of edges of no length or a hole in its shell:
       // such a result is refused, not given
       bool aHolds = true;
+      bool aSound = true;
       if (!hasresult)
       {
         try
@@ -693,21 +730,36 @@ void ChFi3d_Builder::Compute()
           // a result whose faces or edges cannot be measured is no result to give
           aHolds = false;
         }
+        try
+        {
+          OCC_CATCH_SIGNALS
+          aSound = !aHolds || ChFi3d_OpenResultSound(myShape, myShapeResult);
+        }
+        catch (Standard_Failure const&)
+        {
+          // a sheet whose check cannot be finished is not taken for sound
+          aSound = false;
+        }
+      }
+      if (aHolds && !aSound)
+      {
+        // a sheet left not sound by its blends: which blend cannot be told from the sheet, every contour is
+        // named, with words of their own
+        ChFi3d_NameEveryContour(myListStripe,
+                                "the blends leave the sheet they are laid on not sound",
+                                ChFiDS_Error,
+                                badstripes);
+        hasresult = true;
       }
       if (!aHolds)
       {
         // which of the blends ate the face cannot be told from the body: every contour is named,
         // with the words; the contours are the stripes up to the first with no spine, as they are
         // counted (`NbElements`)
-        for (NCollection_List<occ::handle<ChFiDS_Stripe>>::Iterator anEaten(myListStripe);
-             anEaten.More() && !anEaten.Value()->Spine().IsNull();
-             anEaten.Next())
-        {
-          anEaten.Value()->Spine()->SetErrorMessage(
-            "the blends meeting across a face they eat leave no sound body");
-          anEaten.Value()->Spine()->SetErrorStatus(ChFiDS_FaceEaten);
-          badstripes.Append(anEaten.Value());
-        }
+        ChFi3d_NameEveryContour(myListStripe,
+                                "the blends meeting across a face they eat leave no sound body",
+                                ChFiDS_FaceEaten,
+                                badstripes);
         hasresult = true;
       }
       if (hasresult)

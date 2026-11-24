@@ -850,11 +850,11 @@ bool ChFi3d_Builder::StripeOrientations(const occ::handle<ChFiDS_Spine>& Spine,
   }
   Of1 = ff1.Orientation();
   ff1.Orientation(TopAbs_FORWARD);
-  // unbounded: the side is read off the surfaces at the edge alone (as in ChFi3d_EdgeState)
-  Sb1.Initialize(ff1, false);
+  // the side read as in ChFi3d_EdgeState: unbounded but on a BSpline or Bezier surface
+  Sb1 = ChFi3d_SideSurface(ff1);
   Of2 = ff2.Orientation();
   ff2.Orientation(TopAbs_FORWARD);
-  Sb2.Initialize(ff2, false);
+  Sb2 = ChFi3d_SideSurface(ff2);
 
   ChoixConge = ChFi3d::ConcaveSide(Sb1, Sb2, Spine->Edges(1), Or1, Or2);
   Or1        = TopAbs::Compose(Or1, Of1);
@@ -3239,20 +3239,25 @@ void ChFi3d_Builder::PerformSetOfKPart(occ::handle<ChFiDS_Stripe>& Stripe, const
           }
           else if (!intf || (iedge > 1))
           {
-            // start section -> first KPart
-            // update of extension.
+            // start section -> first KPart: the spine extended at its start; the piece laid only where it
+            // has a length - a stopped end is not extended, and an arc alone between its stops is one KPart from its
+            // first parameter, so an elspine of no length laid there is walked and fails ("Path failed"), as the
+            // section between two KPart and the last are checked
             Spine->SetFirstTgt(std::min(0., WFirst));
-            CurrentHE->LastParameter(WFirst);
-            CurrentHE->SetLastPointAndTgt(PFirst, TFirst);
-            Spine->AppendElSpine(CurrentHE);
-            CurrentHE->ChangeNext() = LSD.Value(j);
-            CurrentHE               = new ChFiDS_ElSpine();
+            if (WFirst - CurrentHE->FirstParameter() > tolesp)
+            {
+              CurrentHE->LastParameter(WFirst);
+              CurrentHE->SetLastPointAndTgt(PFirst, TFirst);
+              Spine->AppendElSpine(CurrentHE);
+              CurrentHE->ChangeNext() = LSD.Value(j);
+              CurrentHE               = new ChFiDS_ElSpine();
 
-            CurrentOffsetHE->LastParameter(WFirst);
-            CurrentOffsetHE->SetLastPointAndTgt(PFirst, TFirst);
-            Spine->AppendOffsetElSpine(CurrentOffsetHE);
-            CurrentOffsetHE->ChangeNext() = LSD.Value(j);
-            CurrentOffsetHE               = new ChFiDS_ElSpine();
+              CurrentOffsetHE->LastParameter(WFirst);
+              CurrentOffsetHE->SetLastPointAndTgt(PFirst, TFirst);
+              Spine->AppendOffsetElSpine(CurrentOffsetHE);
+              CurrentOffsetHE->ChangeNext() = LSD.Value(j);
+              CurrentOffsetHE               = new ChFiDS_ElSpine();
+            }
           }
           CurrentHE->FirstParameter(WLast);
           CurrentHE->SetFirstPointAndTgt(PLast, TLast);

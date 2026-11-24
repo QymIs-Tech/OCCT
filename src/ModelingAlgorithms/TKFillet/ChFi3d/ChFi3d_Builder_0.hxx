@@ -118,6 +118,11 @@ void ChFi3d_conexfaces(const TopoDS_Edge& E,
                        TopoDS_Face&       F2,
                        const ChFiDS_Map&  EFMap);
 
+//! The surface of theFace the side of a blend is read on: unbounded, as the side is read at the
+//! edge, except on a BSpline surface with a C0 knot inside, where a face cut at the knot reads its
+//! first derivative off the span of the face and the unbounded surface off the span beyond it.
+BRepAdaptor_Surface ChFi3d_SideSurface(const TopoDS_Face& theFace);
+
 ChFiDS_State ChFi3d_EdgeState(TopoDS_Edge* E, const ChFiDS_Map& EFMap);
 
 //! Whether the end of a stripe at a vertex of three edges, E[0] the edge blended, runs on into the extension of one
@@ -393,10 +398,13 @@ void ChFi3d_FilDS(const int                         SolidIndex,
                   const double                      tol3d,
                   const double                      tol2d);
 
+//! Refuses (StdFail_NotDone) two stripes whose lines of contact cross on a face they share; stripes
+//! meeting at a corner are cut there to theTol3d.
 void ChFi3d_StripeEdgeInter(const occ::handle<ChFiDS_Stripe>& theStripe1,
                             const occ::handle<ChFiDS_Stripe>& theStripe2,
                             TopOpeBRepDS_DataStructure&       DStr,
-                            const double                      tol2d);
+                            const double                      tol2d,
+                            const double                      theTol3d);
 
 //! Checks whether a 2D intersection contains a transversal crossing.
 //! @param[in] theIntersector intersection result to examine

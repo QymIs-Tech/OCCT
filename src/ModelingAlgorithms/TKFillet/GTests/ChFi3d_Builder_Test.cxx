@@ -16,44 +16,52 @@
 // beside an edge with no blend of its own.
 
 #include <BlendFunc_SectionFamily.hxx>
+#include <BRep_Builder.hxx>
+#include <BRep_Tool.hxx>
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakePolygon.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepGProp.hxx>
-#include <BRepPrimAPI_MakeBox.hxx>
-#include <BRepPrimAPI_MakeSphere.hxx>
-#include <BRep_Builder.hxx>
-#include <BRep_Tool.hxx>
-#include <BRepTools.hxx>
-#include <BRepAdaptor_Surface.hxx>
 #include <BRepLProp_SLProps.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepPrimAPI_MakeSphere.hxx>
+#include <BRepTools.hxx>
+#include <ChFi3d.hxx>
 #include <Geom2d_Curve.hxx>
 #include <gp_Dir.hxx>
+#include <gp_Pnt.hxx>
 #include <gp_Pnt2d.hxx>
+#include <gp_Trsf.hxx>
 #include <GProp_GProps.hxx>
 #include <NCollection_IndexedDataMap.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <NCollection_List.hxx>
 #include <Standard_DomainError.hxx>
+#include <Standard_Failure.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
-#include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Vertex.hxx>
-#include <gp_Pnt.hxx>
-
-#include <gtest/gtest.h>
+#include <TopTools_ShapeMapHasher.hxx>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <string>
 #include <vector>
+
+#include <gtest/gtest.h>
 
 namespace
 {
@@ -452,6 +460,48 @@ TEST(ChFi3d_BuilderTest, RoundingsPastOneAnotherAcrossAFaceAreAllNamed)
     const ChFiDS_ErrorStatus aStatus = aFillet.StripeStatus(aContour);
     EXPECT_TRUE(aStatus == ChFiDS_StripesCross || aStatus == ChFiDS_FaceEaten)
       << "contour " << aContour;
+  }
+}
+
+// Roundings of a plate 2 thick crossing one another across its faces: every edge of a plate of
+// 20 x 20 x 2 rounded R1.05 to R1.3 is not done, and at least two contours are named crossing; R0.5
+// and R0.99, whose roundings meet only at the corners, are done and sound. Reported behaviour: done
+// past the ceiling of the tolerance, no edge named.
+TEST(ChFi3d_BuilderTest, RoundingsCrossingInsideAFaceTheyLeanOnAreNamedCrossing)
+{
+  for (const double aRadius : {0.5, 0.99})
+  {
+    const TopoDS_Shape       aPlate = BRepPrimAPI_MakeBox(20.0, 20.0, 2.0).Shape();
+    BRepFilletAPI_MakeFillet aFillet(aPlate);
+    for (TopExp_Explorer anExp(aPlate, TopAbs_EDGE); anExp.More(); anExp.Next())
+    {
+      aFillet.Add(aRadius, TopoDS::Edge(anExp.Current()));
+    }
+    aFillet.Build();
+    ASSERT_TRUE(aFillet.IsDone()) << "R" << aRadius << " meeting at the corners only";
+    EXPECT_TRUE(BRepCheck_Analyzer(aFillet.Shape()).IsValid()) << "R" << aRadius;
+  }
+  for (const double aRadius : {1.05, 1.1, 1.2, 1.3})
+  {
+    const TopoDS_Shape       aPlate = BRepPrimAPI_MakeBox(20.0, 20.0, 2.0).Shape();
+    BRepFilletAPI_MakeFillet aFillet(aPlate);
+    for (TopExp_Explorer anExp(aPlate, TopAbs_EDGE); anExp.More(); anExp.Next())
+    {
+      aFillet.Add(aRadius, TopoDS::Edge(anExp.Current()));
+    }
+    aFillet.Build();
+    ASSERT_FALSE(aFillet.IsDone()) << "R" << aRadius;
+    int aCrossing = 0;
+    for (int i = 1; i <= aFillet.NbFaultyContours(); ++i)
+    {
+      const int aContour = aFillet.FaultyContour(i);
+      if (aContour >= 1 && aContour <= aFillet.NbContours()
+          && aFillet.StripeStatus(aContour) == ChFiDS_StripesCross)
+      {
+        ++aCrossing;
+      }
+    }
+    EXPECT_GE(aCrossing, 2) << "R" << aRadius;
   }
 }
 
@@ -887,4 +937,236 @@ TEST(ChFi3d_BuilderTest, SetsApartRoundedTogetherNameWhatFailedWithinTheCount)
   {
     EXPECT_FALSE(aFillet.FaultyVertexMessage(i).IsEmpty()) << "a vertex named with no words";
   }
+}
+
+// The two sets apart rounded together build as each builds alone: the edges of faces 9 and 10 of the
+// body of the report, rounded R1 together, come out done and sound, and take off what each set takes
+// off alone - they stand apart, so their gains add up: V0 + (V9 - V0) + (V10 - V0). Red: refused
+// together, every contour named, while each set alone builds.
+TEST(ChFi3d_BuilderTest, SetsApartRoundedTogetherBuildAsEachAlone)
+{
+  const char* aFolder = std::getenv("QYM_BLEND_SAMPLES");
+  if (aFolder == nullptr)
+  {
+    GTEST_SKIP() << "PASSED OVER: QYM_BLEND_SAMPLES names no folder of samples";
+  }
+  TopoDS_Shape aBody;
+  BRep_Builder aBuilder;
+  if (!BRepTools::Read(aBody, (std::string(aFolder) + "/fc33432.brp").c_str(), aBuilder))
+  {
+    GTEST_SKIP() << "PASSED OVER: no fc33432.brp among the samples";
+  }
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aFaces;
+  TopExp::MapShapes(aBody, TopAbs_FACE, aFaces);
+  ASSERT_GE(aFaces.Extent(), 10);
+  const auto rounded = [&](std::initializer_list<int> theFaces) -> TopoDS_Shape {
+    BRepFilletAPI_MakeFillet aFillet(aBody);
+    for (const int aFace : theFaces)
+    {
+      for (TopExp_Explorer anExp(aFaces(aFace), TopAbs_EDGE); anExp.More(); anExp.Next())
+      {
+        if (aFillet.Contour(TopoDS::Edge(anExp.Current())) == 0)
+        {
+          aFillet.Add(1.0, TopoDS::Edge(anExp.Current()));
+        }
+      }
+    }
+    aFillet.Build();
+    return aFillet.IsDone() ? aFillet.Shape() : TopoDS_Shape();
+  };
+  const TopoDS_Shape aNine = rounded({9});
+  const TopoDS_Shape aTen  = rounded({10});
+  ASSERT_FALSE(aNine.IsNull()) << "face 9 alone";
+  ASSERT_FALSE(aTen.IsNull()) << "face 10 alone";
+  const TopoDS_Shape aBoth = rounded({9, 10});
+  ASSERT_FALSE(aBoth.IsNull()) << "the two sets together refused";
+  EXPECT_TRUE(BRepCheck_Analyzer(aBoth).IsValid());
+  const double aV0 = Volume(aBody);
+  EXPECT_NEAR(Volume(aBoth), aV0 + (Volume(aNine) - aV0) + (Volume(aTen) - aV0), 1.e-4 * aV0);
+}
+
+// A rounding and a bevel stopped at the end of a line that goes on tangent into an arc are cut
+// square there, by a flat cap across the spine: the top edge (7.5, 20, 20) of the box of 20 with
+// its upright at (20, 20) rounded R5, rounded R1 alone, takes off its section times its length,
+// 7889.480054 left (a bevel of 1: 7885.199082), and a face with its normal along -X stands at
+// x = 15 of the area of the section, A = 0.214602 (a bevel: 0.5). Red: the end ran out along the
+// arc in a patch, -0.08789 (bevel -0.18721) more taken.
+TEST(ChFi3d_BuilderTest, StoppedEndIsCutSquareByAFlatCap)
+{
+  const TopoDS_Shape aRounded = RoundedBox();
+  const TopoDS_Edge  aTop     = EdgeThrough(aRounded, gp_Pnt(7.5, 20.0, 20.0));
+  ASSERT_FALSE(aTop.IsNull());
+  struct Asked
+  {
+    bool   isBevel;
+    double myLeft;
+    double myCap;
+  };
+  for (const Asked& anAsked : {Asked{false, 7889.480054, 0.214602}, Asked{true, 7885.199082, 0.5}})
+  {
+    TopoDS_Shape aMade;
+    if (anAsked.isBevel)
+    {
+      BRepFilletAPI_MakeChamfer aChamfer(aRounded);
+      aChamfer.SetTangentPropagation(false);
+      aChamfer.Add(1.0, aTop);
+      aChamfer.Build();
+      ASSERT_TRUE(aChamfer.IsDone());
+      aMade = aChamfer.Shape();
+    }
+    else
+    {
+      BRepFilletAPI_MakeFillet aFillet(aRounded);
+      aFillet.SetTangentPropagation(false);
+      aFillet.Add(1.0, aTop);
+      aFillet.Build();
+      ASSERT_TRUE(aFillet.IsDone());
+      aMade = aFillet.Shape();
+    }
+    EXPECT_TRUE(BRepCheck_Analyzer(aMade).IsValid());
+    EXPECT_NEAR(Volume(aMade), anAsked.myLeft, 1.e-6) << (anAsked.isBevel ? "the bevel" : "the rounding");
+    // the cap: a face across the spine at its stopped end, its normal along -X
+    double aCap = 0.0;
+    for (TopExp_Explorer anExp(aMade, TopAbs_FACE); anExp.More(); anExp.Next())
+    {
+      const TopoDS_Face   aFace = TopoDS::Face(anExp.Current());
+      GProp_GProps        aProps;
+      BRepGProp::SurfaceProperties(aFace, aProps);
+      const gp_Pnt        aMid = aProps.CentreOfMass();
+      BRepAdaptor_Surface aSurf(aFace);
+      BRepLProp_SLProps   aLProps(aSurf,
+                                0.5 * (aSurf.FirstUParameter() + aSurf.LastUParameter()),
+                                0.5 * (aSurf.FirstVParameter() + aSurf.LastVParameter()),
+                                1,
+                                1.e-9);
+      if (std::abs(aMid.X() - 15.0) < 1.e-6 && aLProps.IsNormalDefined()
+          && std::abs(std::abs(aLProps.Normal().X()) - 1.0) < 1.e-9)
+      {
+        aCap += aProps.Mass();
+      }
+    }
+    EXPECT_NEAR(aCap, anAsked.myCap, 1.e-6) << (anAsked.isBevel ? "the cap of the bevel" : "the cap of the rounding");
+  }
+}
+
+// An arc alone in a tangent chain rounds between its stops: the arc of the rounded upright of the
+// box, at (15 + 5/sqrt2, 15 + 5/sqrt2, 20), rounded R1 with the lines on from it not taken, builds
+// sound and takes off the section swept round the axis of the upright, 7891.088899 left
+// (V0 - A (pi/2)(5 - 0.2234)). Red: the piece from the start of the spine to the arc's KPart had no
+// length, was walked and the build failed ("Path failed").
+TEST(ChFi3d_BuilderTest, AnArcAloneInATangentChainRounds)
+{
+  const TopoDS_Shape aRounded = RoundedBox();
+  const double       aOff     = 5.0 / std::sqrt(2.0);
+  const TopoDS_Edge  anArc    = EdgeThrough(aRounded, gp_Pnt(15.0 + aOff, 15.0 + aOff, 20.0), 1.e-4);
+  ASSERT_FALSE(anArc.IsNull());
+  BRepFilletAPI_MakeFillet aFillet(aRounded);
+  aFillet.SetTangentPropagation(false);
+  aFillet.Add(1.0, anArc);
+  aFillet.Build();
+  ASSERT_TRUE(aFillet.IsDone());
+  EXPECT_TRUE(BRepCheck_Analyzer(aFillet.Shape()).IsValid());
+  EXPECT_NEAR(Volume(aFillet.Shape()), 7891.088899, 1.e-5);
+}
+
+// Ten concave edges of a part of two profiles extruded both ways and united, rounded R5 - the
+// edges whose trace of a rounding misses the face it ends on (the report's: "OneCorner : cap not
+// written"): each edge alone and all together build sound, or are refused naming their vertex -
+// never thrown. Red: the two sloped edges at (-21, +-21, 8.13) threw alone, and all together threw.
+TEST(ChFi3d_BuilderTest, ConcaveEdgesEndingOnAFaceTheirTraceMissesBuildSoundOrNameTheirVertex)
+{
+  const double aDeg = M_PI / 180.0;
+  const double aW   = 42.0;
+  const double aL   = 122.0;
+  const auto   polyXZ = [](const std::vector<gp_Pnt2d>& thePoints) {
+    BRepBuilderAPI_MakePolygon aPolygon;
+    for (const gp_Pnt2d& aP : thePoints)
+    {
+      aPolygon.Add(gp_Pnt(aP.X(), 0.0, aP.Y()));
+    }
+    aPolygon.Close();
+    return BRepBuilderAPI_MakeFace(aPolygon.Wire(), true).Face();
+  };
+  const auto extrudeBoth = [](const TopoDS_Shape& theFace, double theHalf) {
+    gp_Trsf aBack;
+    aBack.SetTranslation(gp_Vec(0.0, -theHalf, 0.0));
+    const TopoDS_Shape aMoved = BRepBuilderAPI_Transform(theFace, aBack).Shape();
+    return BRepPrimAPI_MakePrism(aMoved, gp_Vec(0.0, 2.0 * theHalf, 0.0)).Shape();
+  };
+  const std::vector<gp_Pnt2d> aBase = {{aW / 2, 0},
+                                       {aW / 2 - 80 / std::tan(87 * aDeg), 80},
+                                       {-aW / 2 + 80 / std::tan(72 * aDeg), 80},
+                                       {-aW / 2, 10},
+                                       {-aW / 2, 0}};
+  const double aRot = 3 * aDeg;
+  const double anOx = -5 - (10 + 32.5) * std::tan(aRot);
+  const double anOy = (10 + 32.5) - (aW / 2) * std::tan(aRot);
+  std::vector<gp_Pnt2d> aCut;
+  for (const gp_Pnt2d& aC : {gp_Pnt2d(-21, -32.5), gp_Pnt2d(21, -32.5), gp_Pnt2d(21, 32.5), gp_Pnt2d(-21, 32.5)})
+  {
+    aCut.push_back(gp_Pnt2d(anOx + aC.X() * std::cos(aRot) - aC.Y() * std::sin(aRot),
+                            anOy + aC.X() * std::sin(aRot) + aC.Y() * std::cos(aRot)));
+  }
+  const TopoDS_Face  aBaseFace = polyXZ(aBase);
+  const TopoDS_Face  aCutFace  = polyXZ(aCut);
+  const TopoDS_Shape aProfile1 = BRepAlgoAPI_Cut(aBaseFace, aCutFace).Shape();
+  const TopoDS_Shape aProfile2 = BRepAlgoAPI_Common(aBaseFace, aCutFace).Shape();
+  const TopoDS_Shape aPart =
+    BRepAlgoAPI_Fuse(extrudeBoth(aProfile1, aL / 2), extrudeBoth(aProfile2, 21.0)).Shape();
+  NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher> aFacesOf;
+  TopExp::MapShapesAndAncestors(aPart, TopAbs_EDGE, TopAbs_FACE, aFacesOf);
+  std::vector<TopoDS_Edge> aConcave;
+  for (int i = 1; i <= aFacesOf.Extent(); ++i)
+  {
+    if (aFacesOf(i).Extent() != 2)
+    {
+      continue;
+    }
+    const TopoDS_Edge anEdge = TopoDS::Edge(aFacesOf.FindKey(i));
+    if (ChFi3d::DefineConnectType(anEdge,
+                                  TopoDS::Face(aFacesOf(i).First()),
+                                  TopoDS::Face(aFacesOf(i).Last()),
+                                  1.e-6,
+                                  true)
+        == ChFiDS_Concave)
+    {
+      aConcave.push_back(anEdge);
+    }
+  }
+  ASSERT_EQ(aConcave.size(), 10u);
+  const auto heldOrNamed = [](BRepFilletAPI_MakeFillet& theFillet, const std::string& theWhat) {
+    try
+    {
+      theFillet.Build();
+    }
+    catch (const Standard_Failure& theFailure)
+    {
+      ADD_FAILURE() << theWhat << ": thrown " << theFailure.what();
+      return;
+    }
+    if (theFillet.IsDone())
+    {
+      EXPECT_TRUE(BRepCheck_Analyzer(theFillet.Shape()).IsValid()) << theWhat;
+    }
+    else
+    {
+      EXPECT_GT(theFillet.NbFaultyVertices() + theFillet.NbFaultyContours(), 0) << theWhat << ": refused unnamed";
+    }
+  };
+  int aBuilt = 0;
+  for (size_t i = 0; i < aConcave.size(); ++i)
+  {
+    BRepFilletAPI_MakeFillet aFillet(aPart);
+    aFillet.Add(5.0, aConcave[i]);
+    heldOrNamed(aFillet, "edge " + std::to_string(i) + " alone");
+    aBuilt += aFillet.IsDone() ? 1 : 0;
+  }
+  // the eight edges whose trace meets the face they end on build alone
+  EXPECT_GE(aBuilt, 8);
+  BRepFilletAPI_MakeFillet anAll(aPart);
+  for (const TopoDS_Edge& anEdge : aConcave)
+  {
+    anAll.Add(5.0, anEdge);
+  }
+  heldOrNamed(anAll, "all ten");
 }

@@ -11,18 +11,16 @@
 // Alternatively, this file may be used under the terms of Open CASCADE
 // commercial license or contractual agreement.
 
+#include <algorithm>
 #include <cmath>
-#include <BRepTools.hxx>
-#include <BinTools.hxx>
 #include <cstring>
-#include <string>
 #include <sstream>
-#include <BRepAdaptor_Curve.hxx>
-#include <gp_Circ.hxx>
-#include <BRepFilletAPI_MakeChamfer.hxx>
+#include <string>
 
+#include <BinTools.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <BRepAdaptor_Curve.hxx>
 #include <BRepAlgoAPI_BooleanOperation.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
@@ -31,21 +29,25 @@
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
-#include <gp_Trsf.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepGProp.hxx>
+#include <BRepTools.hxx>
 #include <ChFi3d_FilletShape.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
-#include <BRep_Tool.hxx>
+#include <gp_Circ.hxx>
+#include <gp_Trsf.hxx>
 #include <NCollection_IndexedDataMap.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
+#include <Standard_ErrorHandler.hxx>
 #include <TopExp.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <gp_Ax1.hxx>
@@ -69,13 +71,10 @@
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Pnt2d.hxx>
-#include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
 #include <Standard_Failure.hxx>
 
 #include <gtest/gtest.h>
-#include <algorithm>
-#include <cmath>
 
 // Regression for fillets that must remove an intervening face or meet on opposite
 // edges of a prism. Related reports:
@@ -2560,4 +2559,70 @@ TEST(BRepFilletAPI_MakeFilletTest, TheRootOfABossRoundedAfterAnotherIsRoundedAsO
         << (aBody == &aPart ? " on the part as handed" : " after (15, 0)");
     }
   }
+}
+
+// Two halves of a disc of R500 extruded, the upper shifted by a hair along X, sewn into an open
+// shell and their edge rounded R75 at the parameters of the report: at every shift of -0.0015 ..
+// 0.0005 by 5e-5 the rounding is built sound, its faces of the area of the rounding asked, or it is
+// refused - never done with faces the check refuses; the halves meeting with no shift are rounded
+// sound. Reported behaviour: 7 of the 41 shifts done and invalid.
+TEST(BRepFilletAPI_MakeFilletTest, SewnHalfDiscsRoundedAtEveryShiftBuildSoundOrAreRefused)
+{
+  int  anInvalid = 0;
+  bool aStraight = false;
+  for (int k = 0; k <= 40; ++k)
+  {
+    const double      aShift = -0.0015 + k * 0.00005;
+    const TopoDS_Edge anArc =
+      BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(gp_Dir::D::Z)), 500), 0, M_PI);
+    const TopoDS_Edge aChord = BRepBuilderAPI_MakeEdge(TopExp::LastVertex(anArc), TopExp::FirstVertex(anArc));
+    const TopoDS_Face aBase  = BRepBuilderAPI_MakeFace(BRepBuilderAPI_MakeWire(anArc, aChord).Wire());
+    BRepPrimAPI_MakePrism anUp(aBase, gp_Vec(aShift, 100, 200));
+    BRepPrimAPI_MakePrism aLow(aBase, gp_Vec(0, 0, -300));
+    BRepBuilderAPI_Sewing aSewing;
+    aSewing.Add(anUp.Generated(anArc).First());
+    aSewing.Add(aLow.Generated(anArc).First());
+    aSewing.Perform();
+    const TopoDS_Shape aSewn = aSewing.SewedShape();
+    NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher> aFacesOf;
+    TopExp::MapShapesAndAncestors(aSewn, TopAbs_EDGE, TopAbs_FACE, aFacesOf);
+    TopoDS_Edge aJoint;
+    for (int i = 1; i <= aFacesOf.Extent() && aJoint.IsNull(); ++i)
+    {
+      if (aFacesOf(i).Extent() == 2)
+      {
+        aJoint = TopoDS::Edge(aFacesOf.FindKey(i));
+      }
+    }
+    ASSERT_FALSE(aJoint.IsNull()) << "the shift " << aShift;
+    BRepFilletAPI_MakeFillet aFillet(aSewn);
+    aFillet.SetParams(0.01, 1.e-4, 1.e-5, 1.e-4, 1.e-5, 1.e-3);
+    aFillet.Add(75.0, aJoint);
+    try
+    {
+      OCC_CATCH_SIGNALS
+      aFillet.Build();
+    }
+    catch (const Standard_Failure&)
+    {
+      continue;
+    }
+    if (!aFillet.IsDone())
+    {
+      continue;
+    }
+    GProp_GProps aProps;
+    BRepGProp::SurfaceProperties(aFillet.Shape(), aProps);
+    if (!BRepCheck_Analyzer(aFillet.Shape()).IsValid() || std::abs(aProps.Mass() - 803799.0) >= 80.0)
+    {
+      ++anInvalid;
+      ADD_FAILURE() << "the shift " << aShift << " done and not sound, area " << aProps.Mass();
+    }
+    else if (k == 30)
+    {
+      aStraight = true;
+    }
+  }
+  EXPECT_EQ(anInvalid, 0);
+  EXPECT_TRUE(aStraight) << "the halves with no shift not rounded";
 }

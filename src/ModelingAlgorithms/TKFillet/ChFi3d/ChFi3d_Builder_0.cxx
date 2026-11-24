@@ -81,6 +81,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 #ifdef OCCT_DEBUG
 extern bool   ChFi3d_GetcontextFORCEBLEND();
@@ -557,12 +558,14 @@ ChFiDS_State ChFi3d_EdgeState(TopoDS_Edge* E, const ChFiDS_Map& EFMap)
     i=ChFi3d::ConcaveSide(F[0],F[2],E[1],o11,o12);
     j=ChFi3d::ConcaveSide(F[1],F[2],E[2],o21,o22);
     */
-    // The side is read off the surfaces at the edge alone (ConcaveSide reads the face, D1 and D2): a surface bounded by
-    // its face walks every edge of the face for its bounds, which on a face of 788 pockets was 26 % of a rounding of
-    // its edges. Unbounded and bounded gave the same sides on 28.4 thousand calls.
-    i = ChFi3d::ConcaveSide(BRepAdaptor_Surface(F1, false), BRepAdaptor_Surface(F2, false), E[0], o01, o02);
-    i = ChFi3d::ConcaveSide(BRepAdaptor_Surface(F3, false), BRepAdaptor_Surface(F4, false), E[1], o11, o12);
-    j = ChFi3d::ConcaveSide(BRepAdaptor_Surface(F5, false), BRepAdaptor_Surface(F6, false), E[2], o21, o22);
+    // The side is read off the surfaces at the middle of the edge and, where the faces turn back there, at points
+    // moved into the faces (ConcaveSide): a surface bounded by its face walks every edge of the face for its bounds,
+    // which on a face of 788 pockets was 26 % of a rounding of its edges, so it is read unbounded - but on a BSpline
+    // or Bezier surface, whose face cut at a C0 knot reads D1 off its own span (ChFi3d_SideSurface). Unbounded and
+    // bounded gave the same sides on 28.4 thousand calls, among them no BSpline face cut at a C0 knot.
+    i = ChFi3d::ConcaveSide(ChFi3d_SideSurface(F1), ChFi3d_SideSurface(F2), E[0], o01, o02);
+    i = ChFi3d::ConcaveSide(ChFi3d_SideSurface(F3), ChFi3d_SideSurface(F4), E[1], o11, o12);
+    j = ChFi3d::ConcaveSide(ChFi3d_SideSurface(F5), ChFi3d_SideSurface(F6), E[2], o21, o22);
 
     if (o01 == o11 && o02 == o21 && o12 == o22)
     {
@@ -3504,6 +3507,60 @@ bool ChFi3d_HasTransversalIntersection(const Geom2dInt_GInter& theIntersector)
 
 //=======================================================================
 
+//! A corner two stripes meet at, and how near a point counts as at it.
+struct ChFi3d_Corner
+{
+  gp_Pnt Point;
+  double Reach;
+};
+
+//! Whether two lines of contact the intersector met on theSurface cross away from the ends of both
+//! and from every corner of theCorners: lines meeting at their ends, or a hair past them at the corner
+//! they share - cut there to the 3D tolerance of the stripes, far past the 2D one - are blends meeting
+//! at a corner, not crossing. A point where the lines only touch (no transition in or out on either)
+//! is no crossing, as for stripes apart (ChFi3d_HasTransversalIntersection); a stretch where the lines
+//! run together is not read here.
+static bool ChFi3d_CrossesInside(const Geom2dInt_GInter&           theIntersector,
+                                 const Geom2dAdaptor_Curve&        theFirst,
+                                 const Geom2dAdaptor_Curve&        theSecond,
+                                 const occ::handle<Geom_Surface>&  theSurface,
+                                 const std::vector<ChFi3d_Corner>& theCorners,
+                                 const double                      theTol2d)
+{
+  const auto inside = [theTol2d](const Geom2dAdaptor_Curve& theLine, double theParam) {
+    const gp_Pnt2d aPnt = theLine.Value(theParam);
+    return aPnt.Distance(theLine.Value(theLine.FirstParameter())) > theTol2d
+           && aPnt.Distance(theLine.Value(theLine.LastParameter())) > theTol2d;
+  };
+  for (int anIndex = 1; anIndex <= theIntersector.NbPoints(); ++anIndex)
+  {
+    const IntRes2d_IntersectionPoint& aPoint      = theIntersector.Point(anIndex);
+    const IntRes2d_TypeTrans          aFirstType  = aPoint.TransitionOfFirst().TransitionType();
+    const IntRes2d_TypeTrans          aSecondType = aPoint.TransitionOfSecond().TransitionType();
+    const bool aTransversal = aFirstType == IntRes2d_In || aFirstType == IntRes2d_Out
+                              || aSecondType == IntRes2d_In || aSecondType == IntRes2d_Out;
+    if (!aTransversal || !inside(theFirst, aPoint.ParamOnFirst())
+        || !inside(theSecond, aPoint.ParamOnSecond()))
+    {
+      continue;
+    }
+    const gp_Pnt2d anUV = aPoint.Value();
+    const gp_Pnt   anAt = theSurface->Value(anUV.X(), anUV.Y());
+    bool           atCorner = false;
+    for (const ChFi3d_Corner& aCorner : theCorners)
+    {
+      atCorner = atCorner || anAt.Distance(aCorner.Point) <= aCorner.Reach;
+    }
+    if (!atCorner)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+//=======================================================================
+
 static bool ChFi3d_HasCompleteCoincidence(const Geom2dInt_GInter&    theIntersector,
                                           const Geom2dAdaptor_Curve& theFirstCurve,
                                           const Geom2dAdaptor_Curve& theSecondCurve,
@@ -3656,24 +3713,65 @@ static bool ChFi3d_ContactIsAPoint(const ChFiDS_FaceInterference& theFI, const d
          && aFirst.Distance(aMiddle) <= theTol2d;
 }
 
+//=======================================================================
+
+//! The common point at the first (theIsFirst) or the last end of theStripe on its side theOnS: the
+//! end of its first or its last surface.
+static const ChFiDS_CommonPoint& ChFi3d_EndPoint(const occ::handle<ChFiDS_Stripe>& theStripe,
+                                                 const bool                        theIsFirst,
+                                                 const int                         theOnS)
+{
+  const occ::handle<NCollection_HSequence<occ::handle<ChFiDS_SurfData>>>& aSeq =
+    theStripe->SetOfSurfData();
+  return theIsFirst ? aSeq->Value(1)->Vertex(true, theOnS)
+                    : aSeq->Value(aSeq->Length())->Vertex(false, theOnS);
+}
+
 //=================================================================================================
 
 void ChFi3d_StripeEdgeInter(const occ::handle<ChFiDS_Stripe>& theStripe1,
                             const occ::handle<ChFiDS_Stripe>& theStripe2,
                             TopOpeBRepDS_DataStructure&       DStr,
-                            const double                      tol2d)
+                            const double                      tol2d,
+                            const double                      theTol3d)
 {
-  // Do not check the stripeshaving common corner points
+  // Stripes with a common corner point meet at it, their lines of contact ending there: of those only
+  // a crossing inside both lines is looked for, away from the corners they share - the roundings of the
+  // edges of a plate 2 thick at R1.05 to R1.3 run past one another so (reported behaviour: built past the
+  // ceiling of their tolerance, no edge named)
+  if (theStripe1->SetOfSurfData()->IsEmpty() || theStripe2->SetOfSurfData()->IsEmpty())
+  {
+    return;
+  }
+  bool                       aNeighbours = false;
+  std::vector<ChFi3d_Corner> aCorners;
   for (int iSur1 = 1; iSur1 <= 2; iSur1++)
   {
     for (int iSur2 = 1; iSur2 <= 2; iSur2++)
     {
-      if (theStripe1->IndexPoint(false, iSur1) == theStripe2->IndexPoint(false, iSur2)
-          || theStripe1->IndexPoint(false, iSur1) == theStripe2->IndexPoint(true, iSur2)
-          || theStripe1->IndexPoint(true, iSur1) == theStripe2->IndexPoint(false, iSur2)
-          || theStripe1->IndexPoint(true, iSur1) == theStripe2->IndexPoint(true, iSur2))
+      for (const bool isFirst1 : {false, true})
       {
-        return;
+        for (const bool isFirst2 : {false, true})
+        {
+          const int anIndex = theStripe1->IndexPoint(isFirst1, iSur1);
+          if (anIndex != theStripe2->IndexPoint(isFirst2, iSur2))
+          {
+            continue;
+          }
+          // an end no corner indexed (0: a closed spine, the free edge of a sheet), or an index of a
+          // point on one stripe and of a vertex on the other, is passed over whole, as such pairs are
+          const ChFiDS_CommonPoint& anEnd1 = ChFi3d_EndPoint(theStripe1, isFirst1, iSur1);
+          const ChFiDS_CommonPoint& anEnd2 = ChFi3d_EndPoint(theStripe2, isFirst2, iSur2);
+          if (anIndex == 0 || anEnd1.IsVertex() != anEnd2.IsVertex())
+          {
+            return;
+          }
+          aNeighbours = true;
+          // the reach of a corner: its own tolerance, and no less than the 3D tolerance the stripes
+          // are cut to there; read off the end of the stripe, as its index names a point of the
+          // structure or a vertex of the shape
+          aCorners.push_back({anEnd1.Point(), std::max(anEnd1.Tolerance(), theTol3d)});
+        }
       }
     }
   }
@@ -3746,6 +3844,26 @@ void ChFi3d_StripeEdgeInter(const occ::handle<ChFiDS_Stripe>& theStripe1,
       // and a lone point is passed over as the degenerates above are.
       const bool aPoint1 = ChFi3d_ContactIsAPoint(aFI1, tol2d);
       const bool aPoint2 = ChFi3d_ContactIsAPoint(aFI2, tol2d);
+      if (aNeighbours)
+      {
+        if (aPoint1 || aPoint2)
+        {
+          continue;
+        }
+        Geom2dAdaptor_Curve aLine1(aFI1.PCurveOnFace(), aFI1.FirstParameter(), aFI1.LastParameter());
+        Geom2dAdaptor_Curve aLine2(aFI2.PCurveOnFace(), aFI2.FirstParameter(), aFI2.LastParameter());
+        anIntersector.Perform(aLine1, aLine2, tol2d, Precision::PConfusion());
+        if (ChFi3d_CrossesInside(anIntersector,
+                                 aLine1,
+                                 aLine2,
+                                 BRep_Tool::Surface(TopoDS::Face(DStr.Shape(aShared))),
+                                 aCorners,
+                                 tol2d))
+        {
+          throw StdFail_NotDone("StripeEdgeInter : fillets have too big radiuses");
+        }
+        continue;
+      }
       if (aPoint1 && aPoint2
           && aFI1.PCurveOnFace()
                  ->Value(aFI1.FirstParameter())
@@ -6303,4 +6421,19 @@ bool ChFi3d_IsSmooth(const occ::handle<Geom_Curve>& C)
   }
 
   return true;
+}
+
+//=================================================================================================
+
+BRepAdaptor_Surface ChFi3d_SideSurface(const TopoDS_Face& theFace)
+{
+  BRepAdaptor_Surface aBare(theFace, false);
+  // a C0 knot inside the surface is where a face may be cut so that the unbounded surface reads the
+  // span beyond it; a Bezier surface has no knot inside
+  if (aBare.GetType() == GeomAbs_BSplineSurface
+      && (aBare.UContinuity() == GeomAbs_C0 || aBare.VContinuity() == GeomAbs_C0))
+  {
+    return BRepAdaptor_Surface(theFace, true);
+  }
+  return aBare;
 }
