@@ -25,6 +25,10 @@
 #include <BRepAlgo_Image.hxx>
 
 #include <BRep_Builder.hxx>
+#include <BOPTools_AlgoTools2D.hxx>
+#include <Geom_Plane.hxx>
+#include <Standard_ErrorHandler.hxx>
+#include <Standard_Failure.hxx>
 #include <BRep_Tool.hxx>
 
 #include <BRepLib.hxx>
@@ -459,8 +463,30 @@ static void BuildSplitsOfFace(
   TopAbs_Orientation anOr = theFace.Orientation();
   aFF.Orientation(TopAbs_FORWARD);
   //
-  // build pcurves for edges on the face
+  // build pcurves for edges on the face: on a plane by projection; an edge left with none, on a
+  // curved face of the full mode run on curved faces too, by the tools of the Boolean operations - one
+  // that cannot be laid is left to the split of the face, as before
   BRepLib::BuildPCurveForEdgesOnPlane(aLE, aFF);
+  if (!BRep_Tool::Surface(aFF)->IsKind(STANDARD_TYPE(Geom_Plane)))
+  {
+    const occ::handle<IntTools_Context> aCtx = new IntTools_Context();
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(aLE); anIt.More(); anIt.Next())
+    {
+      const TopoDS_Edge& anE = TopoDS::Edge(anIt.Value());
+      if (BOPTools_AlgoTools2D::HasCurveOnSurface(anE, aFF))
+      {
+        continue;
+      }
+      try
+      {
+        OCC_CATCH_SIGNALS
+        BOPTools_AlgoTools2D::BuildPCurveForEdgeOnFace(anE, aFF, aCtx);
+      }
+      catch (Standard_Failure const&)
+      {
+      }
+    }
+  }
   //
   // build splits of faces
   BOPAlgo_BuilderFace aBF;

@@ -16,6 +16,7 @@
 
 #include <BRepOffset.hxx>
 #include <BRep_Tool.hxx>
+#include <BRepTools.hxx>
 #include <Geom_ConicalSurface.hxx>
 #include <Geom_CylindricalSurface.hxx>
 #include <Geom_OffsetSurface.hxx>
@@ -26,6 +27,7 @@
 #include <Geom_SurfaceOfLinearExtrusion.hxx>
 #include <Geom_SurfaceOfRevolution.hxx>
 #include <Geom_ToroidalSurface.hxx>
+#include <GeomLProp_SLProps.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Ax3.hxx>
 #include <gp_Dir.hxx>
@@ -38,6 +40,9 @@
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Vertex.hxx>
+
+#include <algorithm>
+#include <cmath>
 
 //=================================================================================================
 
@@ -362,4 +367,55 @@ occ::handle<Geom_Surface> BRepOffset::CollapseSingularities(
   }
 
   return theSurface;
+}
+
+//=================================================================================================
+
+namespace
+{
+//! The stations across a face its curvature is read at, each way, at the middles of five equal
+//! shares of its UV range: the middle of a rounding and two each side of it, as the bridge of the
+//! program reads the tightest radius of a face toward a wall.
+constexpr int THE_CURVATURE_STATIONS = 5;
+} // namespace
+
+BRepOffset_Status BRepOffset::CurvatureStatus(const occ::handle<Geom_Surface>& theSurface,
+                                              const double                     theOffset,
+                                              const TopoDS_Face&               theFace)
+{
+  if (theSurface.IsNull() || std::abs(theOffset) <= Precision::Confusion())
+  {
+    return BRepOffset_Good;
+  }
+  double aU1 = 0.0, aU2 = 0.0, aV1 = 0.0, aV2 = 0.0;
+  BRepTools::UVBounds(theFace, aU1, aU2, aV1, aV2);
+  int aNbDefined = 0;
+  int aNbPassed  = 0;
+  for (int i = 0; i < THE_CURVATURE_STATIONS; ++i)
+  {
+    for (int j = 0; j < THE_CURVATURE_STATIONS; ++j)
+    {
+      const double      aU = aU1 + (aU2 - aU1) * (i + 0.5) / THE_CURVATURE_STATIONS;
+      const double      aV = aV1 + (aV2 - aV1) * (j + 0.5) / THE_CURVATURE_STATIONS;
+      GeomLProp_SLProps aProps(theSurface, aU, aV, 2, Precision::Confusion());
+      if (!aProps.IsCurvatureDefined())
+      {
+        continue;
+      }
+      ++aNbDefined;
+      // a point moved d along the normal moves (1 - d k) as fast as the surface along a principal
+      // direction of curvature k: at d k >= 1 the offset folds over there
+      const double aMost =
+        std::max(theOffset * aProps.MaxCurvature(), theOffset * aProps.MinCurvature());
+      if (aMost >= 1.0 - Precision::Confusion() / std::abs(theOffset))
+      {
+        ++aNbPassed;
+      }
+    }
+  }
+  if (aNbPassed == 0)
+  {
+    return BRepOffset_Good;
+  }
+  return aNbPassed == aNbDefined ? BRepOffset_Reversed : BRepOffset_Degenerated;
 }

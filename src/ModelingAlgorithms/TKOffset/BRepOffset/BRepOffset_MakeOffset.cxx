@@ -604,6 +604,7 @@ static void FillContours(
 //=================================================================================================
 
 BRepOffset_MakeOffset::BRepOffset_MakeOffset()
+    : myIsCompleteOnCurved(false)
 {
   myAsDes = new BRepAlgo_AsDes();
 }
@@ -634,6 +635,7 @@ BRepOffset_MakeOffset::BRepOffset_MakeOffset(const TopoDS_Shape&          S,
 {
   myAsDes                  = new BRepAlgo_AsDes();
   myIsLinearizationAllowed = true;
+  myIsCompleteOnCurved     = false;
 
   MakeOffsetShape(theRange);
 }
@@ -691,6 +693,13 @@ void BRepOffset_MakeOffset::Clear()
 void BRepOffset_MakeOffset::AllowLinearization(const bool theIsAllowed)
 {
   myIsLinearizationAllowed = theIsAllowed;
+}
+
+//=================================================================================================
+
+void BRepOffset_MakeOffset::SetCompleteOnCurved(const bool theIsComplete)
+{
+  myIsCompleteOnCurved = theIsComplete;
 }
 
 //=================================================================================================
@@ -882,7 +891,7 @@ void BRepOffset_MakeOffset::MakeOffsetShape(const Message_ProgressRange& theRang
   // There are possible second variant: analytical continuation of arcsin.
   double TolAngleCoeff = std::min(myTol / (std::abs(myOffset * 0.5) + Precision::Confusion()), 1.0);
   double TolAngle      = 4 * std::asin(TolAngleCoeff);
-  if ((myJoin == GeomAbs_Intersection) && myInter && myIsPlanar)
+  if ((myJoin == GeomAbs_Intersection) && myInter && (myIsPlanar || myIsCompleteOnCurved))
   {
     myAnalyse.SetOffsetValue(myOffset);
     myAnalyse.SetFaceOffsetMap(myFaceOffset);
@@ -897,7 +906,9 @@ void BRepOffset_MakeOffset::MakeOffsetShape(const Message_ProgressRange& theRang
     {
       continue;
     }
-    if (aLI.Last().Type() == ChFiDS_Mixed)
+    // an edge in pieces of different concavity is offset piece by piece by the intersections; the
+    // tubes of the mode by arcs are laid along a whole edge and cannot follow it
+    if (aLI.Extent() > 1 && myJoin == GeomAbs_Arc)
     {
       myError = BRepOffset_MixedConnectivity;
       return;
@@ -1137,7 +1148,7 @@ void BRepOffset_MakeOffset::MakeThickSolid(const Message_ProgressRange& theRange
     if (YaResult == 0)
     {
       myDone  = false;
-      myError = BRepOffset_UnknownError;
+      myError = BRepOffset_NoOffsetFaces;
       return;
     }
 
@@ -1171,6 +1182,15 @@ void BRepOffset_MakeOffset::MakeThickSolid(const Message_ProgressRange& theRange
   if (myOffset > 0)
   {
     myOffsetShape.Reverse();
+  }
+
+  // a thick solid is done only when it is a valid shape: a wall built through itself, or a
+  // face left with no wire, came back done and is said for what it is
+  if (!BRepCheck_Analyzer(myOffsetShape, false).IsValid())
+  {
+    myDone  = false;
+    myError = BRepOffset_InvalidResult;
+    return;
   }
 
   myDone = true;
@@ -1337,6 +1357,24 @@ void BRepOffset_MakeOffset::BuildOffsetByInter(const Message_ProgressRange& theR
     myError = BRepOffset_UserBreak;
     return;
   }
+  // an offset surface folded over where the offset passes the centre of its curvature is no wall:
+  // refused with its face named, where the intersections would build loops of it. A cylinder, a
+  // sphere or a torus turned over is laid on its own reversed surface and goes on.
+  for (NCollection_DataMap<TopoDS_Shape, BRepOffset_Offset, TopTools_ShapeMapHasher>::Iterator anIt(
+         MapSF);
+       anIt.More();
+       anIt.Next())
+  {
+    const BRepOffset_Offset& anOffset = anIt.Value();
+    if ((anOffset.Status() == BRepOffset_Degenerated || anOffset.Status() == BRepOffset_Reversed)
+        && anIt.Key().ShapeType() == TopAbs_FACE
+        && BRep_Tool::Surface(anOffset.Face())->IsKind(STANDARD_TYPE(Geom_OffsetSurface)))
+    {
+      myError    = BRepOffset_DegeneratedFace;
+      myBadShape = anIt.Key();
+      return;
+    }
+  }
   //--------------------------------------------------------------------
   // MES   : Map of OffsetShape -> Extended Shapes.
   // Build : Map of Initial SS  -> OffsetShape build by Inter.
@@ -1366,7 +1404,7 @@ void BRepOffset_MakeOffset::BuildOffsetByInter(const Message_ProgressRange& theR
                         Build,
                         Failed,
                         aPSOuter.Next(aSteps(BuildOffsetByInter_ConnexIntByInt)),
-                        myIsPlanar);
+                        myIsPlanar || myIsCompleteOnCurved);
   if (!aPSOuter.More())
   {
     myError = BRepOffset_UserBreak;
@@ -1381,7 +1419,7 @@ void BRepOffset_MakeOffset::BuildOffsetByInter(const Message_ProgressRange& theR
                          Build,
                          Failed,
                          aPSOuter.Next(aSteps(BuildOffsetByInter_ContextIntByInt)),
-                         myIsPlanar);
+                         myIsPlanar || myIsCompleteOnCurved);
   if (!aPSOuter.More())
   {
     myError = BRepOffset_UserBreak;
@@ -1503,7 +1541,7 @@ void BRepOffset_MakeOffset::BuildOffsetByInter(const Message_ProgressRange& theR
   //
   NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aMFDone;
   //
-  if ((myJoin == GeomAbs_Intersection) && myInter && myIsPlanar)
+  if ((myJoin == GeomAbs_Intersection) && myInter && (myIsPlanar || myIsCompleteOnCurved))
   {
     BuildSplitsOfExtendedFaces(LFE,
                                myAnalyse,
@@ -2089,17 +2127,43 @@ void BRepOffset_MakeOffset::BuildOffsetByArc(const Message_ProgressRange& theRan
   {
     RT = ChFiDS_Convex;
   }
-  NCollection_DataMap<TopoDS_Shape, BRepOffset_Offset, TopTools_ShapeMapHasher>::Iterator It(MapSF);
+  // the offsets are stored in an order of the shape, not of the map: a map of shapes hashes their
+  // addresses, which change from run to run, and the order the roots are stored in is the order the
+  // intersections run in - a shape offset twice could build once and fail once. The faces, the edges
+  // and the vertices of the shape in the order of its explorer, then any other offset (a face made
+  // by the analysis) in the order of the map.
+  NCollection_List<TopoDS_Shape> anOrdered;
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> anInOrder;
+  for (const TopAbs_ShapeEnum aKind : {TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX})
+  {
+    for (TopExp_Explorer anExp(myFaceComp, aKind); anExp.More(); anExp.Next())
+    {
+      if (MapSF.IsBound(anExp.Current()) && anInOrder.Add(anExp.Current()))
+      {
+        anOrdered.Append(anExp.Current());
+      }
+    }
+  }
+  for (NCollection_DataMap<TopoDS_Shape, BRepOffset_Offset, TopTools_ShapeMapHasher>::Iterator
+         aRest(MapSF);
+       aRest.More();
+       aRest.Next())
+  {
+    if (anInOrder.Add(aRest.Key()))
+    {
+      anOrdered.Append(aRest.Key());
+    }
+  }
   Message_ProgressScope aPS3(aPSOuter.Next(), nullptr, MapSF.Length());
-  for (; It.More(); It.Next(), aPS3.Next())
+  for (NCollection_List<TopoDS_Shape>::Iterator It(anOrdered); It.More(); It.Next(), aPS3.Next())
   {
     if (!aPS3.More())
     {
       myError = BRepOffset_UserBreak;
       return;
     }
-    const TopoDS_Shape&      SI = It.Key();
-    const BRepOffset_Offset& SF = It.Value();
+    const TopoDS_Shape&      SI = It.Value();
+    const BRepOffset_Offset& SF = MapSF(SI);
     if (SF.Status() == BRepOffset_Reversed || SF.Status() == BRepOffset_Degenerated)
     {
       //------------------------------------------------
@@ -2108,7 +2172,7 @@ void BRepOffset_MakeOffset::BuildOffsetByArc(const Message_ProgressRange& theRan
       continue;
     }
 
-    const TopoDS_Face& OF = It.Value().Face();
+    const TopoDS_Face& OF = SF.Face();
     myInitOffsetFace.Bind(SI, OF);
     myInitOffsetFace.SetRoot(SI); // Initial<-> Offset
     myImageOffset.SetRoot(OF);    // FaceOffset root of images
@@ -2127,9 +2191,9 @@ void BRepOffset_MakeOffset::BuildOffsetByArc(const Message_ProgressRange& theRan
         if (!L.IsEmpty() && L.First().Type() != RT)
         {
           TopAbs_Orientation OO          = E.Orientation();
-          TopoDS_Shape       aLocalShape = It.Value().Generated(E);
+          TopoDS_Shape       aLocalShape = SF.Generated(E);
           TopoDS_Edge        OE          = TopoDS::Edge(aLocalShape);
-          //          TopoDS_Edge        OE  = TopoDS::Edge(It.Value().Generated(E));
+          //          TopoDS_Edge        OE  = TopoDS::Edge(SF.Generated(E));
           myAsDes->Add(OF, OE.Oriented(OO));
         }
       }
@@ -3015,7 +3079,7 @@ void BRepOffset_MakeOffset::MakeLoops(
   }
   //
   Message_ProgressScope aPS(theRange, nullptr, LF.Extent() + myFaces.Extent());
-  if ((myJoin == GeomAbs_Intersection) && myInter && myIsPlanar)
+  if ((myJoin == GeomAbs_Intersection) && myInter && (myIsPlanar || myIsCompleteOnCurved))
   {
     BuildSplitsOfTrimmedFaces(LF, myAsDes, myImageOffset, aPS.Next(LF.Extent()));
   }
@@ -3084,7 +3148,7 @@ void BRepOffset_MakeOffset::MakeFaces(
   }
   //
   Message_ProgressScope aPS(theRange, nullptr, 1);
-  if ((myJoin == GeomAbs_Intersection) && myInter && myIsPlanar)
+  if ((myJoin == GeomAbs_Intersection) && myInter && (myIsPlanar || myIsCompleteOnCurved))
   {
     BuildSplitsOfTrimmedFaces(LOF, myAsDes, myImageOffset, aPS.Next());
   }

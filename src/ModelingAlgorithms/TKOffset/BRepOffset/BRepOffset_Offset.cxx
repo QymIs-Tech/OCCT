@@ -43,6 +43,7 @@
 #include <Geom_SphericalSurface.hxx>
 #include <Geom_SurfaceOfLinearExtrusion.hxx>
 #include <Geom_SurfaceOfRevolution.hxx>
+#include <Geom_ToroidalSurface.hxx>
 #include <Geom_Surface.hxx>
 #include <Geom_TrimmedCurve.hxx>
 #include <GeomAdaptor_Surface.hxx>
@@ -533,6 +534,14 @@ void BRepOffset_Offset::Init(
   bool   HasSingularity = false;
   double uf1, uf2, vf1, vf2, fpar, lpar;
   BRepTools::UVBounds(Face, uf1, uf2, vf1, vf2);
+  // a surface the offset gives no type of its own, or a torus, is told Good whatever the offset:
+  // its status read from its curvature over the face instead
+  if (myStatus == BRepOffset_Good
+      && (TheSurf->DynamicType() == STANDARD_TYPE(Geom_OffsetSurface)
+          || S->DynamicType() == STANDARD_TYPE(Geom_ToroidalSurface)))
+  {
+    myStatus = BRepOffset::CurvatureStatus(S, myOffset, Face);
+  }
   if ((!OffsetOutside || JoinType != GeomAbs_Arc)
       && (TheSurf->DynamicType() == STANDARD_TYPE(Geom_ConicalSurface)
           || TheSurf->DynamicType() == STANDARD_TYPE(Geom_OffsetSurface)))

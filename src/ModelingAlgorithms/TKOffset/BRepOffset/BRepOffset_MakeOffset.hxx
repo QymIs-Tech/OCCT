@@ -76,6 +76,11 @@ public:
   //! Changes the flag allowing the linearization
   Standard_EXPORT void AllowLinearization(const bool theIsAllowed);
 
+  //! Changes the flag running the full mode of intersection (the splits of the extended faces, which
+  //! heal a face vanishing in the offset) on a shape with curved faces too, where by default it runs
+  //! on a shape of planar faces only. Kept by Initialize; off by default.
+  Standard_EXPORT void SetCompleteOnCurved(const bool theIsComplete);
+
   //! Add Closing Faces, <F> has to be in the initial
   //! shape S.
   Standard_EXPORT void AddFace(const TopoDS_Face& F);
@@ -276,6 +281,8 @@ private:
   BRepOffset_MakeLoops myMakeLoops;
   bool                 myIsPerformSewing; // Handle bad walls in thicksolid mode.
   bool                 myIsPlanar;
+  //! the full mode of intersection is run on curved faces too (SetCompleteOnCurved)
+  bool                 myIsCompleteOnCurved;
   TopoDS_Shape         myBadShape;
   NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher> myFacePlanfaceMap;
   NCollection_List<TopoDS_Shape>                                           myGenerated;

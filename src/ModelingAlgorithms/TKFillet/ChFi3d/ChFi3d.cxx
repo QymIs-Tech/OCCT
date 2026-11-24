@@ -45,6 +45,27 @@ ChFiDS_TypeOfConcavity ChFi3d::DefineConnectType(const TopoDS_Edge& E,
                                                  const double       SinTol,
                                                  const bool         CorrectPoint)
 {
+  BRepAdaptor_Curve C(E);
+  const double      f = C.FirstParameter();
+  const double      l = C.LastParameter();
+  //
+  double ParOnC = 0.5 * (f + l);
+  if (C.DN(ParOnC, 1).SquareMagnitude() <= gp::Resolution())
+  {
+    ParOnC = IntTools_Tools::IntermediatePoint(f, l);
+  }
+  return DefineConnectTypeAt(E, F1, F2, SinTol, CorrectPoint, ParOnC);
+}
+
+//=================================================================================================
+
+ChFiDS_TypeOfConcavity ChFi3d::DefineConnectTypeAt(const TopoDS_Edge& E,
+                                                   const TopoDS_Face& F1,
+                                                   const TopoDS_Face& F2,
+                                                   const double       SinTol,
+                                                   const bool         CorrectPoint,
+                                                   const double       theParOnC)
+{
   const occ::handle<Geom_Surface>& S1 = BRep_Tool::Surface(F1);
   const occ::handle<Geom_Surface>& S2 = BRep_Tool::Surface(F2);
   //
@@ -63,16 +84,8 @@ ChFiDS_TypeOfConcavity ChFi3d::DefineConnectType(const TopoDS_Edge& E,
   }
 
   BRepAdaptor_Curve C(E);
-  f = C.FirstParameter();
-  l = C.LastParameter();
-  //
-  double ParOnC = 0.5 * (f + l);
-  gp_Vec T1     = C.DN(ParOnC, 1);
-  if (T1.SquareMagnitude() <= gp::Resolution())
-  {
-    ParOnC = IntTools_Tools::IntermediatePoint(f, l);
-    T1     = C.DN(ParOnC, 1);
-  }
+  const double      ParOnC = theParOnC;
+  gp_Vec            T1     = C.DN(ParOnC, 1);
   if (T1.SquareMagnitude() > gp::Resolution())
   {
     T1.Normalize();

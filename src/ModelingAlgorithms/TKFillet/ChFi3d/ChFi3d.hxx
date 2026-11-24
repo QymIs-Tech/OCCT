@@ -42,6 +42,17 @@ public:
                                                                   const double       SinTol,
                                                                   const bool         CorrectPoint);
 
+  //! The type of connection of F1 and F2 along E read at theParOnC, a parameter of the 3D curve of E
+  //! (and of its curves on the faces, the edge same-parameter), as DefineConnectType reads it at the
+  //! middle: the concavity of an edge that turns from convex to concave along its length is read piece
+  //! by piece.
+  Standard_EXPORT static ChFiDS_TypeOfConcavity DefineConnectTypeAt(const TopoDS_Edge& E,
+                                                                    const TopoDS_Face& F1,
+                                                                    const TopoDS_Face& F2,
+                                                                    const double       SinTol,
+                                                                    const bool         CorrectPoint,
+                                                                    const double       theParOnC);
+
   //! Returns true if theEdge between theFace1 and theFace2 is tangent
   Standard_EXPORT static bool IsTangentFaces(const TopoDS_Edge&  theEdge,
                                              const TopoDS_Face&  theFace1,

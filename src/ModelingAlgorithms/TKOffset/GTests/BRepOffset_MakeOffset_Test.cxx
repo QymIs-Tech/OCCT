@@ -12,6 +12,18 @@
 // commercial license or contractual agreement.
 
 #include <gtest/gtest.h>
+#include <BRep_Tool.hxx>
+#include <NCollection_IndexedDataMap.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
+#include <TopExp.hxx>
+#include <BRepFilletAPI_MakeFillet.hxx>
+#include <Geom_RectangularTrimmedSurface.hxx>
+#include <Geom_CylindricalSurface.hxx>
+#include <Geom_BSplineSurface.hxx>
+#include <GeomConvert.hxx>
+#include <ChFi3d.hxx>
+#include <BRepOffset_Status.hxx>
+#include <BRepOffset.hxx>
 #include <cmath>
 #include <gp_Pnt2d.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
@@ -1116,5 +1128,106 @@ TEST(BRepOffset_MakeOffsetTest, ThickSolid_PlateWithBossesSeamSplitsJunction)
     EXPECT_NEAR(aProps.Mass(), aWant[aCount], 1.e-3) << aCount + 1 << " tops opened, pushed " << aPushed;
     ++aCount;
   }
+  }
+}
+
+//=================================================================================================
+// The offset of a free-form rounding is told by its curvature: a quarter of a cylinder of radius 2
+// laid as a B-spline is offset into its axis at -2.5 (Reversed: past the centre everywhere), not at
+// -1 or -1.9, nor outward at +3 - where the offset surface of a B-spline was told Good whatever the
+// offset.
+//=================================================================================================
+
+TEST(BRepOffset_MakeOffsetTest, CurvatureStatusOfAFreeFormRoundingTellsTheOffsetPastItsCentre)
+{
+  const occ::handle<Geom_CylindricalSurface> aCylinder =
+    new Geom_CylindricalSurface(gp_Ax3(gp::XOY()), 2.0);
+  const occ::handle<Geom_RectangularTrimmedSurface> aQuarter =
+    new Geom_RectangularTrimmedSurface(aCylinder, 0.0, M_PI / 2.0, 0.0, 10.0);
+  const occ::handle<Geom_BSplineSurface> aSpline = GeomConvert::SurfaceToBSplineSurface(aQuarter);
+  ASSERT_FALSE(aSpline.IsNull());
+  const TopoDS_Face aFace = BRepBuilderAPI_MakeFace(aSpline, 1.e-7);
+  struct Row
+  {
+    double            Offset;
+    BRepOffset_Status Status;
+  };
+  for (const Row& aRow : {Row{-1.0, BRepOffset_Good},
+                          Row{-1.9, BRepOffset_Good},
+                          Row{-2.5, BRepOffset_Reversed},
+                          Row{3.0, BRepOffset_Good}})
+  {
+    EXPECT_EQ(BRepOffset::CurvatureStatus(aSpline, aRow.Offset, aFace), aRow.Status)
+      << "offset " << aRow.Offset;
+  }
+}
+
+//=================================================================================================
+// The type of connection read at any parameter of a straight edge of a box is that of its middle:
+// every edge of a box, at five parameters along it, convex.
+//=================================================================================================
+
+TEST(BRepOffset_MakeOffsetTest, ConnectTypeAtEveryParameterOfAStraightEdgeIsThatOfItsMiddle)
+{
+  const TopoDS_Shape aBox = BRepPrimAPI_MakeBox(10.0, 20.0, 30.0).Shape();
+  NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>
+    anEdgeFaces;
+  TopExp::MapShapesAndAncestors(aBox, TopAbs_EDGE, TopAbs_FACE, anEdgeFaces);
+  ASSERT_EQ(anEdgeFaces.Extent(), 12);
+  for (int anIndex = 1; anIndex <= anEdgeFaces.Extent(); ++anIndex)
+  {
+    const TopoDS_Edge& anEdge = TopoDS::Edge(anEdgeFaces.FindKey(anIndex));
+    const TopoDS_Face& aF1    = TopoDS::Face(anEdgeFaces(anIndex).First());
+    const TopoDS_Face& aF2    = TopoDS::Face(anEdgeFaces(anIndex).Last());
+    const ChFiDS_TypeOfConcavity aMiddle = ChFi3d::DefineConnectType(anEdge, aF1, aF2, 1.e-6, false);
+    EXPECT_EQ(aMiddle, ChFiDS_Convex) << "edge " << anIndex;
+    double aFirst = 0.0, aLast = 0.0;
+    BRep_Tool::Range(anEdge, aFirst, aLast);
+    for (const double aShare : {0.0, 0.1, 0.5, 0.9, 1.0})
+    {
+      EXPECT_EQ(ChFi3d::DefineConnectTypeAt(anEdge,
+                                            aF1,
+                                            aF2,
+                                            1.e-6,
+                                            false,
+                                            aFirst + aShare * (aLast - aFirst)),
+                aMiddle)
+        << "edge " << anIndex << " at " << aShare;
+    }
+  }
+}
+
+//=================================================================================================
+// An offset by arcs lands the same body whatever the addresses of the shapes it is given: a box of
+// 20 with its edges rounded R2, built anew each run (its shapes at other addresses), offset 1 by
+// arcs five times, holds one volume to 1e-9 of it - the offsets were stored in the order of a map
+// hashing the addresses.
+//=================================================================================================
+
+TEST(BRepOffset_MakeOffsetTest, AnOffsetByArcsLandsTheSameBodyWhateverTheAddressesOfItsShapes)
+{
+  double aFirstVolume = -1.0;
+  for (int aRun = 0; aRun < 5; ++aRun)
+  {
+    const TopoDS_Shape       aBox = BRepPrimAPI_MakeBox(20.0, 20.0, 20.0).Shape();
+    BRepFilletAPI_MakeFillet aFillet(aBox);
+    for (TopExp_Explorer anExp(aBox, TopAbs_EDGE); anExp.More(); anExp.Next())
+    {
+      aFillet.Add(2.0, TopoDS::Edge(anExp.Current()));
+    }
+    aFillet.Build();
+    ASSERT_TRUE(aFillet.IsDone());
+    BRepOffset_MakeOffset anOffset;
+    anOffset.Initialize(aFillet.Shape(), 1.0, 1.e-7, BRepOffset_Skin, false, false, GeomAbs_Arc);
+    anOffset.MakeOffsetShape();
+    ASSERT_TRUE(anOffset.IsDone()) << "run " << aRun << ", error " << anOffset.Error();
+    GProp_GProps aProps;
+    BRepGProp::VolumeProperties(anOffset.Shape(), aProps);
+    const double aVolume = std::abs(aProps.Mass());
+    if (aFirstVolume < 0.0)
+    {
+      aFirstVolume = aVolume;
+    }
+    EXPECT_NEAR(aVolume, aFirstVolume, 1.e-9 * aFirstVolume) << "run " << aRun;
   }
 }

@@ -25,6 +25,7 @@
 #include <BRepLib_MakeVertex.hxx>
 #include <BRepOffset_Analyse.hxx>
 #include <BRepOffset_Inter3d.hxx>
+#include <Geom_Curve.hxx>
 #include <Bnd_Box.hxx>
 #include <BRepOffset_Interval.hxx>
 #include <NCollection_List.hxx>
@@ -503,6 +504,61 @@ void BRepOffset_Inter3d::ConnexIntByArc(const NCollection_List<TopoDS_Shape>& /*
 
 //=================================================================================================
 
+//! The sections of the offsets of the faces of E turned piece by piece: Inter3D orients each as the
+//! first piece of E is (inside for a concave edge, outside for a convex one); a section lying along a
+//! piece of the other concavity is turned the other way, in both lists, each section told by the
+//! piece the point of E nearest its middle lies on.
+static void OrientByPieces(const TopoDS_Edge&                           E,
+                           const NCollection_List<BRepOffset_Interval>& thePieces,
+                           NCollection_List<TopoDS_Shape>&              theLInt1,
+                           NCollection_List<TopoDS_Shape>&              theLInt2)
+{
+  if (thePieces.Extent() < 2 || theLInt1.Extent() != theLInt2.Extent())
+  {
+    return;
+  }
+  double                         aF = 0.0, aL = 0.0;
+  const occ::handle<Geom_Curve>& aCurve = BRep_Tool::Curve(E, aF, aL);
+  if (aCurve.IsNull())
+  {
+    return;
+  }
+  const ChFiDS_TypeOfConcavity   aFirst = thePieces.First().Type();
+  NCollection_List<TopoDS_Shape> aTurned1, aTurned2;
+  NCollection_List<TopoDS_Shape>::Iterator anIt1(theLInt1), anIt2(theLInt2);
+  for (; anIt1.More(); anIt1.Next(), anIt2.Next())
+  {
+    const TopoDS_Edge& aSection = TopoDS::Edge(anIt1.Value());
+    double             aSF = 0.0, aSL = 0.0;
+    const occ::handle<Geom_Curve>& aSectionCurve = BRep_Tool::Curve(aSection, aSF, aSL);
+    bool                           aTurn         = false;
+    if (!aSectionCurve.IsNull())
+    {
+      GeomAPI_ProjectPointOnCurve aNearest(aSectionCurve->Value(0.5 * (aSF + aSL)), aCurve, aF, aL);
+      if (aNearest.NbPoints() > 0)
+      {
+        const double aT = aNearest.LowerDistanceParameter();
+        for (NCollection_List<BRepOffset_Interval>::Iterator aPiece(thePieces); aPiece.More();
+             aPiece.Next())
+        {
+          if (aT >= aPiece.Value().First() && aT <= aPiece.Value().Last())
+          {
+            const ChFiDS_TypeOfConcavity aType = aPiece.Value().Type();
+            aTurn = (aType == ChFiDS_Convex || aType == ChFiDS_Concave) && aType != aFirst;
+            break;
+          }
+        }
+      }
+    }
+    aTurned1.Append(aTurn ? anIt1.Value().Reversed() : anIt1.Value());
+    aTurned2.Append(aTurn ? anIt2.Value().Reversed() : anIt2.Value());
+  }
+  theLInt1 = aTurned1;
+  theLInt2 = aTurned2;
+}
+
+//=================================================================================================
+
 void BRepOffset_Inter3d::ConnexIntByInt(
   const TopoDS_Shape&                                                                  SI,
   const NCollection_DataMap<TopoDS_Shape, BRepOffset_Offset, TopTools_ShapeMapHasher>& MapSF,
@@ -815,6 +871,10 @@ void BRepOffset_Inter3d::ConnexIntByInt(
       {
         NCollection_List<TopoDS_Shape> LInt1, LInt2;
         BRepOffset_Tool::Inter3D(NF1, NF2, LInt1, LInt2, CurSide, E, F1, F2);
+        if (bEdge)
+        {
+          OrientByPieces(E, Analyse.Type(E), LInt1, LInt2);
+        }
         SetDone(NF1, NF2);
         if (!LInt1.IsEmpty())
         {

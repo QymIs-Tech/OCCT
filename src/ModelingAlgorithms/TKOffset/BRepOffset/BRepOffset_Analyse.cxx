@@ -41,7 +41,7 @@
 #include <TopTools_ShapeMapHasher.hxx>
 #include <NCollection_Map.hxx>
 #include <ChFi3d.hxx>
-#include <LocalAnalysis_SurfaceContinuity.hxx>
+#include <Precision.hxx>
 
 static void CorrectOrientationOfTangent(gp_Vec&              TangVec,
                                         const TopoDS_Vertex& aVertex,
@@ -54,10 +54,64 @@ static void CorrectOrientationOfTangent(gp_Vec&              TangVec,
   }
 }
 
-static bool CheckMixedContinuity(const TopoDS_Edge& theEdge,
-                                 const TopoDS_Face& theFace1,
-                                 const TopoDS_Face& theFace2,
-                                 const double       theAngTol);
+//! The stations along an edge its concavity is read at, ends included: as many as the check of
+//! continuity across it reads, 23.
+static constexpr int THE_CONCAVITY_STATIONS = 23;
+
+//! The concavity of E between F1 and F2 at the parameter theT, Convex or Concave, or Other where the
+//! faces run on tangentially there.
+static ChFiDS_TypeOfConcavity ConcavityAt(const TopoDS_Edge& E,
+                                          const TopoDS_Face& F1,
+                                          const TopoDS_Face& F2,
+                                          const double       SinTol,
+                                          const double       theT)
+{
+  const ChFiDS_TypeOfConcavity aType = ChFi3d::DefineConnectTypeAt(E, F1, F2, SinTol, false, theT);
+  return aType == ChFiDS_Convex || aType == ChFiDS_Concave ? aType : ChFiDS_Other;
+}
+
+//! The pieces of E between F1 and F2 that are convex and concave, in order along [theF, theL], each
+//! change of concavity found by bisection between two stations of different concavity; one piece of
+//! the edge's type where it does not change. Points where the faces run on tangentially belong to the
+//! piece around them.
+static void SplitByConcavity(const TopoDS_Edge&                     E,
+                             const TopoDS_Face&                     F1,
+                             const TopoDS_Face&                     F2,
+                             const double                           SinTol,
+                             NCollection_List<BRepOffset_Interval>& LI)
+{
+  double aF = 0.0, aL = 0.0;
+  BRep_Tool::Range(E, F1, aF, aL);
+  ChFiDS_TypeOfConcavity aPrev  = ChFiDS_Other;
+  double                 aPrevT = aF;
+  double                 aStart = aF;
+  for (int i = 0; i < THE_CONCAVITY_STATIONS; ++i)
+  {
+    const double aT =
+      i == THE_CONCAVITY_STATIONS - 1 ? aL : aF + i * (aL - aF) / (THE_CONCAVITY_STATIONS - 1);
+    const ChFiDS_TypeOfConcavity aType = ConcavityAt(E, F1, F2, SinTol, aT);
+    if (aType == ChFiDS_Other)
+    {
+      continue;
+    }
+    if (aPrev != ChFiDS_Other && aType != aPrev)
+    {
+      // the change lies between the last station of the piece and this one
+      double aLo = aPrevT, aHi = aT;
+      for (int k = 0; k < 30 && aHi - aLo > Precision::PConfusion(); ++k)
+      {
+        const double aMid = 0.5 * (aLo + aHi);
+        (ConcavityAt(E, F1, F2, SinTol, aMid) == aPrev ? aLo : aHi) = aMid;
+      }
+      const double aCut = 0.5 * (aLo + aHi);
+      LI.Append(BRepOffset_Interval(aStart, aCut, aPrev));
+      aStart = aCut;
+    }
+    aPrev  = aType;
+    aPrevT = aT;
+  }
+  LI.Append(BRepOffset_Interval(aStart, aL, aPrev == ChFiDS_Other ? ChFiDS_Tangential : aPrev));
+}
 
 //=================================================================================================
 
@@ -113,162 +167,33 @@ static void EdgeAnalyse(const TopoDS_Edge&                     E,
   }
   else
   {
-    bool isTwoSplines =
-      (aSurfType1 == GeomAbs_BSplineSurface || aSurfType1 == GeomAbs_BezierSurface)
-      && (aSurfType2 == GeomAbs_BSplineSurface || aSurfType2 == GeomAbs_BezierSurface);
-    bool isMixedConcavity = false;
-    if (isTwoSplines)
+    if (ChFi3d::IsTangentFaces(E, F1, F2)) // weak condition
     {
-      double anAngTol  = 0.1;
-      isMixedConcavity = CheckMixedContinuity(E, F1, F2, anAngTol);
-    }
-
-    if (!isMixedConcavity)
-    {
-      if (ChFi3d::IsTangentFaces(E, F1, F2)) // weak condition
-      {
-        ConnectType = ChFiDS_Tangential;
-      }
-      else
-      {
-        ConnectType = ChFi3d::DefineConnectType(E, F1, F2, SinTol, false);
-      }
+      ConnectType = ChFiDS_Tangential;
     }
     else
     {
-      ConnectType = ChFiDS_Mixed;
+      const bool isTwoSplines =
+        (aSurfType1 == GeomAbs_BSplineSurface || aSurfType1 == GeomAbs_BezierSurface)
+        && (aSurfType2 == GeomAbs_BSplineSurface || aSurfType2 == GeomAbs_BezierSurface);
+      if (isTwoSplines)
+      {
+        // an edge between free-form faces may turn from convex to concave along its length: laid
+        // as its pieces, each of one concavity
+        NCollection_List<BRepOffset_Interval> aPieces;
+        SplitByConcavity(E, F1, F2, SinTol, aPieces);
+        if (aPieces.Extent() > 1)
+        {
+          LI.Append(aPieces);
+          return;
+        }
+      }
+      ConnectType = ChFi3d::DefineConnectType(E, F1, F2, SinTol, false);
     }
   }
 
   I.Type(ConnectType);
   LI.Append(I);
-}
-
-//=================================================================================================
-
-bool CheckMixedContinuity(const TopoDS_Edge& theEdge,
-                          const TopoDS_Face& theFace1,
-                          const TopoDS_Face& theFace2,
-                          const double       theAngTol)
-{
-  bool          aMixedCont = false;
-  GeomAbs_Shape aCurrOrder = BRep_Tool::Continuity(theEdge, theFace1, theFace2);
-  if (aCurrOrder > GeomAbs_C0)
-  {
-    // Method BRep_Tool::Continuity(...) always returns minimal continuity between faces
-    // so, if aCurrOrder > C0 it means that faces are tangent along whole edge.
-    return aMixedCont;
-  }
-  // But we cannot trust result, if it is C0, because this value is set by default.
-  double TolC0 = std::max(0.001, 1.5 * BRep_Tool::Tolerance(theEdge));
-
-  double aFirst;
-  double aLast;
-
-  occ::handle<Geom2d_Curve> aC2d1, aC2d2;
-
-  if (!theFace1.IsSame(theFace2) && BRep_Tool::IsClosed(theEdge, theFace1)
-      && BRep_Tool::IsClosed(theEdge, theFace2))
-  {
-    // Find the edge in the face 1: this edge will have correct orientation
-    TopoDS_Edge anEdgeInFace1;
-    TopoDS_Face aFace1 = theFace1;
-    aFace1.Orientation(TopAbs_FORWARD);
-    TopExp_Explorer anExplo(aFace1, TopAbs_EDGE);
-    for (; anExplo.More(); anExplo.Next())
-    {
-      const TopoDS_Edge& anEdge = TopoDS::Edge(anExplo.Current());
-      if (anEdge.IsSame(theEdge))
-      {
-        anEdgeInFace1 = anEdge;
-        break;
-      }
-    }
-    if (anEdgeInFace1.IsNull())
-    {
-      return aMixedCont;
-    }
-
-    aC2d1              = BRep_Tool::CurveOnSurface(anEdgeInFace1, aFace1, aFirst, aLast);
-    TopoDS_Face aFace2 = theFace2;
-    aFace2.Orientation(TopAbs_FORWARD);
-    anEdgeInFace1.Reverse();
-    aC2d2 = BRep_Tool::CurveOnSurface(anEdgeInFace1, aFace2, aFirst, aLast);
-  }
-  else
-  {
-    // Obtaining of pcurves of edge on two faces.
-    aC2d1 = BRep_Tool::CurveOnSurface(theEdge, theFace1, aFirst, aLast);
-    // For the case of seam edge
-    TopoDS_Edge EE = theEdge;
-    if (theFace1.IsSame(theFace2))
-    {
-      EE.Reverse();
-    }
-    aC2d2 = BRep_Tool::CurveOnSurface(EE, theFace2, aFirst, aLast);
-  }
-
-  if (aC2d1.IsNull() || aC2d2.IsNull())
-  {
-    return aMixedCont;
-  }
-
-  // Obtaining of two surfaces from adjacent faces.
-  occ::handle<Geom_Surface> aSurf1 = BRep_Tool::Surface(theFace1);
-  occ::handle<Geom_Surface> aSurf2 = BRep_Tool::Surface(theFace2);
-
-  if (aSurf1.IsNull() || aSurf2.IsNull())
-  {
-    return aMixedCont;
-  }
-
-  int aNbSamples = 23;
-
-  // Check for mixed concavity: convex in some regions, concave in others.
-  const double aDelta      = (aLast - aFirst) / (aNbSamples - 1);
-  bool         aHasConvex  = false;
-  bool         aHasConcave = false;
-  int          aNbValid    = 0;
-
-  for (int i = 1; i <= aNbSamples; i++)
-  {
-    const double aPar = (i == aNbSamples) ? aLast : aFirst + (i - 1) * aDelta;
-
-    LocalAnalysis_SurfaceContinuity aCont(aC2d1,
-                                          aC2d2,
-                                          aPar,
-                                          aSurf1,
-                                          aSurf2,
-                                          GeomAbs_G1,
-                                          0.001,
-                                          TolC0,
-                                          theAngTol,
-                                          theAngTol,
-                                          theAngTol);
-    if (!aCont.IsDone())
-    {
-      continue;
-    }
-
-    aNbValid++;
-
-    if (!aCont.IsG1() && (!aHasConvex || !aHasConcave))
-    {
-      const double anAngle = aCont.C0Value();
-      aHasConvex           = aHasConvex || (anAngle > M_PI_2 + theAngTol);
-      aHasConcave          = aHasConcave || (anAngle < M_PI_2 - theAngTol);
-    }
-  }
-
-  if (aNbValid < aNbSamples / 2)
-  {
-    return aMixedCont;
-  }
-
-  // Mixed connectivity: both convex and concave regions exist.
-  aMixedCont = aHasConvex && aHasConcave;
-
-  return aMixedCont;
 }
 
 //=================================================================================================
@@ -909,21 +834,17 @@ void BRepOffset_Analyse::Edges(const TopoDS_Vertex&            V,
     const NCollection_List<BRepOffset_Interval>* pIntervals = myMapEdgeType.Seek(E);
     if (pIntervals && pIntervals->Extent() > 0)
     {
-      TopoDS_Vertex V1, V2;
-      BRepOffset_Tool::EdgeVertices(E, V1, V2);
-      if (V1.IsSame(V))
+      // the type of the edge at V is that of its piece there: the pieces run along the parameter of
+      // the edge, the first at its first vertex
+      TopoDS_Vertex aVFirst, aVLast;
+      TopExp::Vertices(TopoDS::Edge(E.Oriented(TopAbs_FORWARD)), aVFirst, aVLast);
+      if (aVFirst.IsSame(V) && pIntervals->First().Type() == T)
       {
-        if (pIntervals->Last().Type() == T)
-        {
-          LE.Append(E);
-        }
+        LE.Append(E);
       }
-      if (V2.IsSame(V))
+      if (aVLast.IsSame(V) && pIntervals->Last().Type() == T)
       {
-        if (pIntervals->First().Type() == T)
-        {
-          LE.Append(E);
-        }
+        LE.Append(E);
       }
     }
   }
