@@ -2658,9 +2658,11 @@ void ChFi3d_FilBuilder::SetRegul()
       {
         TopoDS_Face F1 = TopoDS::Face(its1.Value());
         TopoDS_Face F2 = TopoDS::Face(its2.Value());
-        // an edge the faces meet at an angle along (a cap across a stopped end) is no regular edge:
-        // coded continuous, it could not be blended afterwards
-        if (ChFi3d_MeetTangent(E, F1, F2))
+        // an edge of a cap across a stopped end meets the faces and the blend at an angle: coded
+        // continuous, it could not be blended afterwards. Every other edge is coded as it always was.
+        const bool aCap = (reg.IsSurface1() && myCapSurfaces.Contains(reg.S1()))
+                          || (reg.IsSurface2() && myCapSurfaces.Contains(reg.S2()));
+        if (!aCap || ChFi3d_MeetTangent(E, F1, F2))
         {
           GeomAbs_Shape cont = ChFi3d_evalconti(E, F1, F2);
           B.Continuity(E, F1, F2, cont);

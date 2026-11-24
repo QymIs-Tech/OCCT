@@ -64,11 +64,11 @@ public:
     double                           thePrecision);
 
   //! The status of an offset by theOffset along the natural normal (D1U ^ D1V) of theSurface, read
-  //! from its principal curvatures over the UV bounds of theFace: Reversed when the offset passes a
-  //! centre of curvature at every station where the curvature is defined, Degenerated when at some,
-  //! Good otherwise. The offset surface of a B-spline, a surface of revolution or of extrusion, or a
-  //! torus whose tube is as wide as its ring, is otherwise told Good whatever the offset - and comes
-  //! out looped where the offset passes the centre of a rounding tighter than it.
+  //! from its principal curvatures at 5 x 5 stations over the UV bounds of theFace, those on the face:
+  //! Reversed when the offset passes a centre of curvature at every station where the curvature is
+  //! defined, Degenerated when at some, Good otherwise. Surface() tells a B-spline, a surface of
+  //! revolution or of extrusion Good whatever the offset; its offset surface loops where the offset
+  //! passes the centre of a rounding tighter than it.
   Standard_EXPORT static BRepOffset_Status CurvatureStatus(const occ::handle<Geom_Surface>& theSurface,
                                                            const double                     theOffset,
                                                            const TopoDS_Face&               theFace);

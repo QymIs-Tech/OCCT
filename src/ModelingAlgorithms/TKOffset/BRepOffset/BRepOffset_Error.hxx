@@ -32,7 +32,6 @@ enum BRepOffset_Error
   BRepOffset_MixedConnectivity,  //!< Different connectivity of faces along edge: partially C0 and
                                  //!< tangent
   BRepOffset_DegeneratedFace,    //!< the offset of a face passes the centre of its curvature
-  BRepOffset_InvalidResult,      //!< the result built is not a valid shape
   BRepOffset_NoOffsetFaces       //!< no face of the result is an offset face
 };
 

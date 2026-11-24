@@ -25,6 +25,7 @@
 #include <BRepOffset_Status.hxx>
 #include <BRepOffset.hxx>
 #include <cmath>
+#include <vector>
 #include <gp_Pnt2d.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <GProp_GProps.hxx>
@@ -1134,8 +1135,7 @@ TEST(BRepOffset_MakeOffsetTest, ThickSolid_PlateWithBossesSeamSplitsJunction)
 //=================================================================================================
 // The offset of a free-form rounding is told by its curvature: a quarter of a cylinder of radius 2
 // laid as a B-spline is offset into its axis at -2.5 (Reversed: past the centre everywhere), not at
-// -1 or -1.9, nor outward at +3 - where the offset surface of a B-spline was told Good whatever the
-// offset.
+// -1 or -1.9, nor outward at +3.
 //=================================================================================================
 
 TEST(BRepOffset_MakeOffsetTest, CurvatureStatusOfAFreeFormRoundingTellsTheOffsetPastItsCentre)
@@ -1199,14 +1199,15 @@ TEST(BRepOffset_MakeOffsetTest, ConnectTypeAtEveryParameterOfAStraightEdgeIsThat
 
 //=================================================================================================
 // An offset by arcs lands the same body whatever the addresses of the shapes it is given: a box of
-// 20 with its edges rounded R2, built anew each run (its shapes at other addresses), offset 1 by
-// arcs five times, holds one volume to 1e-9 of it - the offsets were stored in the order of a map
-// hashing the addresses.
+// 20 with its edges rounded R2, built anew each run and every earlier run kept alive (so its shapes
+// stand at other addresses), offset 1 by arcs five times, holds one volume to 1e-9 of it; a map
+// hashing the addresses would order the offsets differently each run.
 //=================================================================================================
 
 TEST(BRepOffset_MakeOffsetTest, AnOffsetByArcsLandsTheSameBodyWhateverTheAddressesOfItsShapes)
 {
-  double aFirstVolume = -1.0;
+  double                    aFirstVolume = -1.0;
+  std::vector<TopoDS_Shape> aKept;
   for (int aRun = 0; aRun < 5; ++aRun)
   {
     const TopoDS_Shape       aBox = BRepPrimAPI_MakeBox(20.0, 20.0, 20.0).Shape();
@@ -1217,6 +1218,7 @@ TEST(BRepOffset_MakeOffsetTest, AnOffsetByArcsLandsTheSameBodyWhateverTheAddress
     }
     aFillet.Build();
     ASSERT_TRUE(aFillet.IsDone());
+    aKept.push_back(aFillet.Shape());
     BRepOffset_MakeOffset anOffset;
     anOffset.Initialize(aFillet.Shape(), 1.0, 1.e-7, BRepOffset_Skin, false, false, GeomAbs_Arc);
     anOffset.MakeOffsetShape();

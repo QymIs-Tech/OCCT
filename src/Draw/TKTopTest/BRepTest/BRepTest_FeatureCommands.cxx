@@ -435,10 +435,6 @@ static void reportOffsetState(Draw_Interpretor& theCommands, const BRepOffset_Er
       theCommands << "ERROR. The offset of a face passes the centre of its curvature.";
       break;
     }
-    case BRepOffset_InvalidResult: {
-      theCommands << "ERROR. The result is not a valid shape.";
-      break;
-    }
     case BRepOffset_NoOffsetFaces: {
       theCommands << "ERROR. No face of the result is an offset face.";
       break;

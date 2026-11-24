@@ -54,8 +54,9 @@ static void CorrectOrientationOfTangent(gp_Vec&              TangVec,
   }
 }
 
-//! The stations along an edge its concavity is read at, ends included: as many as the check of
-//! continuity across it reads, 23.
+//! The stations along an edge its concavity is read at, at the middles of equal shares of it - an end
+//! of an edge at a collapsed corner reads no concavity: as many as the check of continuity across an
+//! edge reads, 23.
 static constexpr int THE_CONCAVITY_STATIONS = 23;
 
 //! The concavity of E between F1 and F2 at the parameter theT, Convex or Concave, or Other where the
@@ -87,8 +88,7 @@ static void SplitByConcavity(const TopoDS_Edge&                     E,
   double                 aStart = aF;
   for (int i = 0; i < THE_CONCAVITY_STATIONS; ++i)
   {
-    const double aT =
-      i == THE_CONCAVITY_STATIONS - 1 ? aL : aF + i * (aL - aF) / (THE_CONCAVITY_STATIONS - 1);
+    const double aT = aF + (i + 0.5) * (aL - aF) / THE_CONCAVITY_STATIONS;
     const ChFiDS_TypeOfConcavity aType = ConcavityAt(E, F1, F2, SinTol, aT);
     if (aType == ChFiDS_Other)
     {

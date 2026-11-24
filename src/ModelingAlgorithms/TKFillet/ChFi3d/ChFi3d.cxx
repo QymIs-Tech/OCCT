@@ -128,6 +128,12 @@ ChFiDS_TypeOfConcavity ChFi3d::DefineConnectTypeAt(const TopoDS_Edge& E,
     DN2.Reverse();
   }
 
+  // a point where the edge or a face has no direction tells no concavity
+  if (T1.SquareMagnitude() <= gp::Resolution() || DN1.SquareMagnitude() <= gp::Resolution()
+      || DN2.SquareMagnitude() <= gp::Resolution())
+  {
+    return ChFiDS_Other;
+  }
   DN1.Normalize();
   DN2.Normalize();
 

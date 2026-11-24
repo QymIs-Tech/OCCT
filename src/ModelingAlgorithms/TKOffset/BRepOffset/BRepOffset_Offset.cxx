@@ -534,11 +534,11 @@ void BRepOffset_Offset::Init(
   bool   HasSingularity = false;
   double uf1, uf2, vf1, vf2, fpar, lpar;
   BRepTools::UVBounds(Face, uf1, uf2, vf1, vf2);
-  // a surface the offset gives no type of its own, or a torus, is told Good whatever the offset:
-  // its status read from its curvature over the face instead
+  // the status of a surface the offset gives no type of its own read from its curvature over the
+  // face; of a torus too in the mode by intersection (the mode by arcs lays a torus as it is)
   if (myStatus == BRepOffset_Good
       && (TheSurf->DynamicType() == STANDARD_TYPE(Geom_OffsetSurface)
-          || S->DynamicType() == STANDARD_TYPE(Geom_ToroidalSurface)))
+          || (S->DynamicType() == STANDARD_TYPE(Geom_ToroidalSurface) && JoinType == GeomAbs_Intersection)))
   {
     myStatus = BRepOffset::CurvatureStatus(S, myOffset, Face);
   }

@@ -15,6 +15,8 @@
 // commercial license or contractual agreement.
 
 #include <Adaptor2d_Curve2d.hxx>
+#include <Standard_ErrorHandler.hxx>
+#include <NCollection_Map.hxx>
 #include <BRepClass_FaceClassifier.hxx>
 #include <GeomAPI_IntCS.hxx>
 #include <gp.hxx>
@@ -4177,7 +4179,8 @@ occ::handle<Geom_BSplineCurve> ChFi3d_OnUnit(const occ::handle<Geom_Curve>& theC
   return aB;
 }
 
-//! theCurve of B-spline form laid on [0, 1], its poles and weights kept.
+//! theCurve of B-spline form laid on [0, 1], its poles and weights kept - ChFi3d_ReparamPcurv drops the weights,
+//! and the curve of a circular edge on its face is rational.
 occ::handle<Geom2d_BSplineCurve> ChFi3d_OnUnit2d(const occ::handle<Geom2d_Curve>& theCurve,
                                                  const double                     theFirst,
                                                  const double                     theLast)
@@ -4204,19 +4207,6 @@ occ::handle<Geom_BSplineCurve> ChFi3d_Segment(const gp_Pnt& theFrom, const gp_Pn
   return new Geom_BSplineCurve(aPoles, aKnots, aMults, 1);
 }
 
-//! The straight line from theFrom to theTo on [0, 1], in a plane of parameters.
-occ::handle<Geom2d_BSplineCurve> ChFi3d_Segment2d(const gp_Pnt2d& theFrom, const gp_Pnt2d& theTo)
-{
-  NCollection_Array1<gp_Pnt2d> aPoles(1, 2);
-  aPoles(1) = theFrom;
-  aPoles(2) = theTo;
-  NCollection_Array1<double> aKnots(1, 2);
-  aKnots(1) = 0.0;
-  aKnots(2) = 1.0;
-  NCollection_Array1<int> aMults(1, 2);
-  aMults.Init(2);
-  return new Geom2d_BSplineCurve(aPoles, aKnots, aMults, 1);
-}
 
 //! The side of the cap from theAt (the end of the blend on theSideFace) to the vertex theV at
 //! thePV, theToV telling the way the side runs (from theAt to the vertex, or back): along the edge
@@ -4236,7 +4226,10 @@ ChFi3d_CapSide ChFi3d_SideOfCap(const ChFiDS_CommonPoint& theAt,
     const TopoDS_Edge& anArc = theAt.Arc();
     TopoDS_Vertex      aV1, aV2;
     TopExp::Vertices(anArc, aV1, aV2);
-    if ((aV1.IsSame(theV) || aV2.IsSame(theV)) && theEFMap.Contains(anArc))
+    // the cap is ruled straight from the section to the vertex: a side along an edge is taken where the edge is
+    // straight, and not a seam of the face beyond (whose two curves on it would leave the side unknown)
+    if ((aV1.IsSame(theV) || aV2.IsSame(theV)) && theEFMap.Contains(anArc)
+        && BRepAdaptor_Curve(anArc).GetType() == GeomAbs_Line)
     {
       for (NCollection_List<TopoDS_Shape>::Iterator anIt(theEFMap(anArc)); anIt.More(); anIt.Next())
       {
@@ -4245,8 +4238,9 @@ ChFi3d_CapSide ChFi3d_SideOfCap(const ChFiDS_CommonPoint& theAt,
           aSide.Face = TopoDS::Face(anIt.Value());
         }
       }
-      if (aSide.Face.IsNull())
+      if (aSide.Face.IsNull() || BRep_Tool::IsClosed(anArc, aSide.Face))
       {
+        aSide.Face.Nullify();
         return aSide;
       }
       double                         aF = 0.0, aL = 0.0;
@@ -4304,7 +4298,7 @@ ChFi3d_CapSide ChFi3d_SideOfCap(const ChFiDS_CommonPoint& theAt,
   ElSLib::Parameters(aPlane->Pln(), aTo, aU2, aV2);
   aSide.Face   = theSideFace;
   aSide.Curve  = ChFi3d_Segment(aFrom, aTo);
-  aSide.OnFace = ChFi3d_Segment2d(gp_Pnt2d(aU1, aV1), gp_Pnt2d(aU2, aV2));
+  ChFi3d_ComputePCurv(gp_Pnt2d(aU1, aV1), gp_Pnt2d(aU2, aV2), aSide.OnFace, 0.0, 1.0);
   return aSide;
 }
 
@@ -4332,14 +4326,214 @@ TopAbs_Orientation ChFi3d_KeptTransition(const TopoDS_Face&               theFac
 
 //=================================================================================================
 
+//! One end of theStripe capped, as ChFi3d_PerformStoppedEnd says; isFirst tells which.
+static void ChFi3d_CapEnd(const occ::handle<ChFiDS_Stripe>& theStripe,
+                          TopOpeBRepDS_DataStructure&       theDS,
+                          const ChFiDS_Map&                 theEFMap,
+                          const ChFiDS_StripeMap&           theVDataMap,
+                          NCollection_DataMap<TopoDS_Shape, NCollection_List<int>, TopTools_ShapeMapHasher>&
+                                       theEVIMap,
+                          const double theTolesp,
+                          const double theTol3d,
+                          const double theTol2d,
+                          NCollection_Map<int>& theCaps,
+                          const bool   isFirst)
+{
+  const occ::handle<ChFiDS_Spine>&                    aSpine = theStripe->Spine();
+  NCollection_Sequence<occ::handle<ChFiDS_SurfData>>& aSeq   = theStripe->ChangeSetOfSurfData()->ChangeSequence();
+  if (!aSpine->IsStoppedExtremity(isFirst) || aSeq.IsEmpty())
+  {
+    return;
+  }
+  const TopoDS_Vertex aV = isFirst ? aSpine->FirstVertex() : aSpine->LastVertex();
+  // a vertex other stripes end at too is a corner of several (PerformMoreThreeCorner)
+  int aStripesAtV = 0;
+  for (int anIndex = 1; anIndex <= theVDataMap.Extent(); ++anIndex)
+  {
+    if (theVDataMap.FindKey(anIndex).IsSame(aV))
+    {
+      aStripesAtV = theVDataMap.FindFromIndex(anIndex).Extent();
+    }
+  }
+  if (theEVIMap.IsBound(aV) || aStripesAtV != 1)
+  {
+    return;
+  }
+  const double aEnd = isFirst ? aSpine->FirstParameter(1) : aSpine->LastParameter(aSpine->NbEdges());
+  const occ::handle<ChFiDS_SurfData> aSD = isFirst ? aSeq.First() : aSeq.Last();
+  const double anEndOfSD = isFirst ? aSD->FirstSpineParam() : aSD->LastSpineParam();
+  if (std::abs(anEndOfSD - aEnd) > theTolesp)
+  {
+    return;
+  }
+  const ChFiDS_CommonPoint& aCV1 = aSD->Vertex(isFirst, 1);
+  const ChFiDS_CommonPoint& aCV2 = aSD->Vertex(isFirst, 2);
+  if (aCV1.Point().Distance(aCV2.Point()) <= theTol3d)
+  {
+    return;
+  }
+  gp_Pnt anOnSpine;
+  gp_Vec aTangent;
+  aSpine->D1(aEnd, anOnSpine, aTangent);
+  if (aTangent.Magnitude() <= gp::Resolution())
+  {
+    return;
+  }
+  aTangent.Normalize();
+  const gp_Pnt aPV = BRep_Tool::Pnt(aV);
+  if (std::abs(gp_Vec(aPV, aCV1.Point()).Dot(aTangent)) > theTol3d
+      || std::abs(gp_Vec(aPV, aCV2.Point()).Dot(aTangent)) > theTol3d)
+  {
+    return;
+  }
+  // the material the blend takes off lies back along the spine from its last end, on from its
+  // first; the sides run in the order of the stripe: from the section to the vertex at the last
+  // end, from the vertex to the section at the first
+  const gp_Vec   aRemoved = isFirst ? aTangent : aTangent.Reversed();
+  const bool     aToV     = !isFirst;
+  ChFi3d_CapSide aSides[2];
+  bool           aSidesFound = true;
+  for (int aOnS = 1; aOnS <= 2; ++aOnS)
+  {
+    if (aSD->Index(aOnS) <= 0)
+    {
+      return;
+    }
+    const TopoDS_Face aFace = TopoDS::Face(theDS.Shape(aSD->Index(aOnS)));
+    aSides[aOnS - 1] = ChFi3d_SideOfCap(aSD->Vertex(isFirst, aOnS), aFace, aV, theEFMap, aToV, theTol3d);
+    aSidesFound      = aSidesFound && !aSides[aOnS - 1].Face.IsNull();
+  }
+  if (!aSidesFound)
+  {
+    return;
+  }
+  // the section at the end, on the surface of the blend, from its point on S1 to its point on S2
+  const ChFiDS_FaceInterference& aFI1 = aSD->Interference(1);
+  const ChFiDS_FaceInterference& aFI2 = aSD->Interference(2);
+  if (aFI1.PCurveOnSurf().IsNull() || aFI2.PCurveOnSurf().IsNull())
+  {
+    return;
+  }
+  occ::handle<Geom_Curve>   aSection;
+  occ::handle<Geom2d_Curve> aSectionOnBlend;
+  double                    aFrom = 0.0, aTo = 0.0, aReached = 0.0;
+  ChFi3d_ComputeArete(aCV1,
+                      aFI1.PCurveOnSurf()->Value(aFI1.Parameter(isFirst)),
+                      aCV2,
+                      aFI2.PCurveOnSurf()->Value(aFI2.Parameter(isFirst)),
+                      theDS.Surface(aSD->Surf()).Surface(),
+                      aSection,
+                      aSectionOnBlend,
+                      aFrom,
+                      aTo,
+                      theTol3d,
+                      theTol2d,
+                      aReached,
+                      0);
+  // the whole section in the plane across the spine, not its two ends only
+  if (aSection.IsNull()
+      || std::abs(gp_Vec(aPV, aSection->Value(0.5 * (aFrom + aTo))).Dot(aTangent)) > theTol3d)
+  {
+    return;
+  }
+  // the cap: the section ruled to the vertex, of degree 1 across (u) and of the section along (v):
+  // u = 0 at the end of the stripe it joins at the last end, at the vertex at the first
+  const occ::handle<Geom_BSplineCurve> aRow = GeomConvert::CurveToBSplineCurve(
+    new Geom_TrimmedCurve(aSection, aFrom, aTo));
+  const int                  aNb = aRow->NbPoles();
+  NCollection_Array2<gp_Pnt> aPoles(1, 2, 1, aNb);
+  NCollection_Array2<double> aWeights(1, 2, 1, aNb);
+  for (int j = 1; j <= aNb; ++j)
+  {
+    aPoles(isFirst ? 2 : 1, j)   = aRow->Pole(j);
+    aPoles(isFirst ? 1 : 2, j)   = aPV;
+    aWeights(1, j)               = aRow->Weight(j);
+    aWeights(2, j)               = aRow->Weight(j);
+  }
+  NCollection_Array1<double> anUKnots(1, 2);
+  anUKnots(1) = 0.0;
+  anUKnots(2) = 1.0;
+  NCollection_Array1<int> anUMults(1, 2);
+  anUMults.Init(2);
+  const occ::handle<Geom_BSplineSurface> aCap = new Geom_BSplineSurface(aPoles,
+                                                                       aWeights,
+                                                                       anUKnots,
+                                                                       aRow->Knots(),
+                                                                       anUMults,
+                                                                       aRow->Multiplicities(),
+                                                                       1,
+                                                                       aRow->Degree());
+  const double aV1 = aRow->FirstParameter();
+  const double aV2 = aRow->LastParameter();
+
+  occ::handle<ChFiDS_SurfData> aCapSD = new ChFiDS_SurfData();
+  aCapSD->ChangeSurf(theDS.AddSurface(TopOpeBRepDS_Surface(aCap, std::max(aReached, theTol3d))));
+  aCapSD->ChangeIndexOfS1(theDS.AddShape(aSides[0].Face));
+  aCapSD->ChangeIndexOfS2(theDS.AddShape(aSides[1].Face));
+  if (!aSides[0].Along.IsNull())
+  {
+    aCapSD->SetIndexOfC1(theDS.AddShape(aSides[0].Along));
+  }
+  if (!aSides[1].Along.IsNull())
+  {
+    aCapSD->SetIndexOfC2(theDS.AddShape(aSides[1].Along));
+  }
+  // the sides on the cap: the lines v = v1 (S1) and v = v2 (S2), u running 0 -> 1 as the stripe
+  const double aVOf[2] = {aV1, aV2};
+  for (int aOnS = 1; aOnS <= 2; ++aOnS)
+  {
+    const ChFi3d_CapSide&            aSide = aSides[aOnS - 1];
+    occ::handle<Geom2d_Curve> anOnCap;
+    ChFi3d_ComputePCurv(gp_Pnt2d(0.0, aVOf[aOnS - 1]), gp_Pnt2d(1.0, aVOf[aOnS - 1]), anOnCap, 0.0, 1.0);
+    const int anIndex = theDS.AddCurve(TopOpeBRepDS_Curve(aSide.Curve, theTol3d));
+    ChFiDS_FaceInterference& anFI = aCapSD->ChangeInterference(aOnS);
+    anFI.SetInterference(anIndex,
+                         ChFi3d_KeptTransition(aSide.Face, aSide.Curve, aSide.OnFace, 0.5, aRemoved),
+                         aSide.OnFace,
+                         anOnCap);
+    anFI.SetFirstParameter(0.0);
+    anFI.SetLastParameter(1.0);
+    // the end the cap joins the stripe at: the end of the blend as it is; the other: the vertex
+    aCapSD->ChangeVertex(!isFirst, aOnS) = aSD->Vertex(isFirst, aOnS);
+    ChFiDS_CommonPoint& anAtV = aCapSD->ChangeVertex(isFirst, aOnS);
+    anAtV.Reset();
+    anAtV.SetVertex(aV);
+    anAtV.SetPoint(aPV);
+    anAtV.SetParameter(aEnd);
+    anAtV.SetTolerance(std::max(theTol3d, BRep_Tool::Tolerance(aV)));
+  }
+  aCapSD->FirstSpineParam(aEnd);
+  aCapSD->LastSpineParam(aEnd);
+  // the cap faces the material taken off: its own normal there FORWARD
+  gp_Pnt aMid;
+  gp_Vec aDU, aDV;
+  aCap->D1(0.5, 0.5 * (aV1 + aV2), aMid, aDU, aDV);
+  aCapSD->ChangeOrientation() =
+    aDU.Crossed(aDV).Dot(aRemoved) > 0.0 ? TopAbs_FORWARD : TopAbs_REVERSED;
+  if (isFirst)
+  {
+    aSeq.Prepend(aCapSD);
+  }
+  else
+  {
+    aSeq.Append(aCapSD);
+  }
+  NCollection_List<int> aSurfaces;
+  aSurfaces.Append(aCapSD->Surf());
+  theEVIMap.Bind(aV, aSurfaces);
+  theCaps.Add(aCapSD->Surf());
+}
+
+//=================================================================================================
+
 //! THE CAP ACROSS A STOPPED END: a blend stopped at a vertex inside its tangent chain is cut square
 //! there, by a flat face across the spine - the section of the blend at the vertex ruled to the
 //! vertex itself - laid as one more surface of the stripe, so that the end becomes a point at the
 //! vertex the corner closes (PerformSingularCorner). The end is taken only where the section of the
 //! last surface lies in the plane through the vertex square to the spine, both its sides reach the
 //! vertex along an edge through it or straight across a plane, and nothing else meets the vertex;
-//! any other end is left to the corner as before, which runs the blend out in a patch along the
-//! next edge of the chain (a rounding R1 of a line going on into an arc took 0.0879 mm^3 too much
+//! any other end is left to the corner, which runs the blend out in a patch along the next edge of
+//! the chain (measured: a rounding R1 of a line going on into an arc takes 0.0879 mm^3 past the cut
 //! there, a bevel of 1 0.1872).
 static void ChFi3d_PerformStoppedEnd(const occ::handle<ChFiDS_Stripe>& theStripe,
                                      TopOpeBRepDS_DataStructure&       theDS,
@@ -4349,191 +4543,25 @@ static void ChFi3d_PerformStoppedEnd(const occ::handle<ChFiDS_Stripe>& theStripe
                                                  theEVIMap,
                                      const double theTolesp,
                                      const double theTol3d,
-                                     const double theTol2d)
+                                     const double theTol2d,
+                                     NCollection_Map<int>& theCaps)
 {
   const occ::handle<ChFiDS_Spine>& aSpine = theStripe->Spine();
   if (aSpine.IsNull() || aSpine->IsPeriodic())
   {
     return;
   }
-  NCollection_Sequence<occ::handle<ChFiDS_SurfData>>& aSeq =
-    theStripe->ChangeSetOfSurfData()->ChangeSequence();
   for (const bool isFirst : {true, false})
   {
-    if (!aSpine->IsStoppedExtremity(isFirst) || aSeq.IsEmpty())
+    // an end whose cap cannot be laid is left to the corner: a fault in laying it does not fail the stripe
+    try
     {
-      continue;
+      OCC_CATCH_SIGNALS
+      ChFi3d_CapEnd(theStripe, theDS, theEFMap, theVDataMap, theEVIMap, theTolesp, theTol3d, theTol2d, theCaps, isFirst);
     }
-    const TopoDS_Vertex aV = isFirst ? aSpine->FirstVertex() : aSpine->LastVertex();
-    // a vertex other stripes end at too is a corner of several (PerformMoreThreeCorner)
-    int aStripesAtV = 0;
-    for (int anIndex = 1; anIndex <= theVDataMap.Extent(); ++anIndex)
+    catch (Standard_Failure const&)
     {
-      if (theVDataMap.FindKey(anIndex).IsSame(aV))
-      {
-        aStripesAtV = theVDataMap.FindFromIndex(anIndex).Extent();
-      }
     }
-    if (theEVIMap.IsBound(aV) || aStripesAtV != 1)
-    {
-      continue;
-    }
-    const double aEnd = isFirst ? aSpine->FirstParameter(1) : aSpine->LastParameter(aSpine->NbEdges());
-    const occ::handle<ChFiDS_SurfData> aSD = isFirst ? aSeq.First() : aSeq.Last();
-    const double anEndOfSD = isFirst ? aSD->FirstSpineParam() : aSD->LastSpineParam();
-    if (std::abs(anEndOfSD - aEnd) > theTolesp)
-    {
-      continue;
-    }
-    const ChFiDS_CommonPoint& aCV1 = aSD->Vertex(isFirst, 1);
-    const ChFiDS_CommonPoint& aCV2 = aSD->Vertex(isFirst, 2);
-    if (aCV1.Point().Distance(aCV2.Point()) <= theTol3d)
-    {
-      continue;
-    }
-    gp_Pnt anOnSpine;
-    gp_Vec aTangent;
-    aSpine->D1(aEnd, anOnSpine, aTangent);
-    if (aTangent.Magnitude() <= gp::Resolution())
-    {
-      continue;
-    }
-    aTangent.Normalize();
-    const gp_Pnt aPV = BRep_Tool::Pnt(aV);
-    if (std::abs(gp_Vec(aPV, aCV1.Point()).Dot(aTangent)) > theTol3d
-        || std::abs(gp_Vec(aPV, aCV2.Point()).Dot(aTangent)) > theTol3d)
-    {
-      continue;
-    }
-    // the material the blend takes off lies back along the spine from its last end, on from its
-    // first; the sides run in the order of the stripe: from the section to the vertex at the last
-    // end, from the vertex to the section at the first
-    const gp_Vec   aRemoved = isFirst ? aTangent : aTangent.Reversed();
-    const bool     aToV     = !isFirst;
-    ChFi3d_CapSide aSides[2];
-    bool           aSidesFound = true;
-    for (int aOnS = 1; aOnS <= 2; ++aOnS)
-    {
-      const TopoDS_Face aFace = TopoDS::Face(theDS.Shape(aSD->Index(aOnS)));
-      aSides[aOnS - 1] = ChFi3d_SideOfCap(aSD->Vertex(isFirst, aOnS), aFace, aV, theEFMap, aToV, theTol3d);
-      aSidesFound      = aSidesFound && !aSides[aOnS - 1].Face.IsNull();
-    }
-    if (!aSidesFound)
-    {
-      continue;
-    }
-    // the section at the end, on the surface of the blend, from its point on S1 to its point on S2
-    const ChFiDS_FaceInterference& aFI1 = aSD->Interference(1);
-    const ChFiDS_FaceInterference& aFI2 = aSD->Interference(2);
-    if (aFI1.PCurveOnSurf().IsNull() || aFI2.PCurveOnSurf().IsNull())
-    {
-      continue;
-    }
-    occ::handle<Geom_Curve>   aSection;
-    occ::handle<Geom2d_Curve> aSectionOnBlend;
-    double                    aFrom = 0.0, aTo = 0.0, aReached = 0.0;
-    ChFi3d_ComputeArete(aCV1,
-                        aFI1.PCurveOnSurf()->Value(aFI1.Parameter(isFirst)),
-                        aCV2,
-                        aFI2.PCurveOnSurf()->Value(aFI2.Parameter(isFirst)),
-                        theDS.Surface(aSD->Surf()).Surface(),
-                        aSection,
-                        aSectionOnBlend,
-                        aFrom,
-                        aTo,
-                        theTol3d,
-                        theTol2d,
-                        aReached,
-                        0);
-    if (aSection.IsNull())
-    {
-      continue;
-    }
-    // the cap: the section ruled to the vertex, of degree 1 across (u) and of the section along (v):
-    // u = 0 at the end of the stripe it joins at the last end, at the vertex at the first
-    const occ::handle<Geom_BSplineCurve> aRow = GeomConvert::CurveToBSplineCurve(
-      new Geom_TrimmedCurve(aSection, aFrom, aTo));
-    const int                  aNb = aRow->NbPoles();
-    NCollection_Array2<gp_Pnt> aPoles(1, 2, 1, aNb);
-    NCollection_Array2<double> aWeights(1, 2, 1, aNb);
-    for (int j = 1; j <= aNb; ++j)
-    {
-      aPoles(isFirst ? 2 : 1, j)   = aRow->Pole(j);
-      aPoles(isFirst ? 1 : 2, j)   = aPV;
-      aWeights(1, j)               = aRow->Weight(j);
-      aWeights(2, j)               = aRow->Weight(j);
-    }
-    NCollection_Array1<double> anUKnots(1, 2);
-    anUKnots(1) = 0.0;
-    anUKnots(2) = 1.0;
-    NCollection_Array1<int> anUMults(1, 2);
-    anUMults.Init(2);
-    const occ::handle<Geom_BSplineSurface> aCap = new Geom_BSplineSurface(aPoles,
-                                                                         aWeights,
-                                                                         anUKnots,
-                                                                         aRow->Knots(),
-                                                                         anUMults,
-                                                                         aRow->Multiplicities(),
-                                                                         1,
-                                                                         aRow->Degree());
-    const double aV1 = aRow->FirstParameter();
-    const double aV2 = aRow->LastParameter();
-
-    occ::handle<ChFiDS_SurfData> aCapSD = new ChFiDS_SurfData();
-    aCapSD->ChangeSurf(theDS.AddSurface(TopOpeBRepDS_Surface(aCap, std::max(aReached, theTol3d))));
-    aCapSD->ChangeIndexOfS1(theDS.AddShape(aSides[0].Face));
-    aCapSD->ChangeIndexOfS2(theDS.AddShape(aSides[1].Face));
-    if (!aSides[0].Along.IsNull())
-    {
-      aCapSD->SetIndexOfC1(theDS.AddShape(aSides[0].Along));
-    }
-    if (!aSides[1].Along.IsNull())
-    {
-      aCapSD->SetIndexOfC2(theDS.AddShape(aSides[1].Along));
-    }
-    // the sides on the cap: the lines v = v1 (S1) and v = v2 (S2), u running 0 -> 1 as the stripe
-    const double aVOf[2] = {aV1, aV2};
-    for (int aOnS = 1; aOnS <= 2; ++aOnS)
-    {
-      const ChFi3d_CapSide&            aSide = aSides[aOnS - 1];
-      const occ::handle<Geom2d_Curve>  anOnCap =
-        ChFi3d_Segment2d(gp_Pnt2d(0.0, aVOf[aOnS - 1]), gp_Pnt2d(1.0, aVOf[aOnS - 1]));
-      const int anIndex = theDS.AddCurve(TopOpeBRepDS_Curve(aSide.Curve, theTol3d));
-      ChFiDS_FaceInterference& anFI = aCapSD->ChangeInterference(aOnS);
-      anFI.SetInterference(anIndex,
-                           ChFi3d_KeptTransition(aSide.Face, aSide.Curve, aSide.OnFace, 0.5, aRemoved),
-                           aSide.OnFace,
-                           anOnCap);
-      anFI.SetFirstParameter(0.0);
-      anFI.SetLastParameter(1.0);
-      // the end the cap joins the stripe at: the end of the blend as it is; the other: the vertex
-      aCapSD->ChangeVertex(!isFirst, aOnS) = aSD->Vertex(isFirst, aOnS);
-      ChFiDS_CommonPoint& anAtV = aCapSD->ChangeVertex(isFirst, aOnS);
-      anAtV.Reset();
-      anAtV.SetVertex(aV);
-      anAtV.SetPoint(aPV);
-      anAtV.SetParameter(aEnd);
-      anAtV.SetTolerance(std::max(theTol3d, BRep_Tool::Tolerance(aV)));
-    }
-    aCapSD->FirstSpineParam(aEnd);
-    aCapSD->LastSpineParam(aEnd);
-    // the cap faces the material taken off: its own normal there FORWARD
-    gp_Pnt aMid;
-    gp_Vec aDU, aDV;
-    aCap->D1(0.5, 0.5 * (aV1 + aV2), aMid, aDU, aDV);
-    aCapSD->ChangeOrientation() =
-      aDU.Crossed(aDV).Dot(aRemoved) > 0.0 ? TopAbs_FORWARD : TopAbs_REVERSED;
-    if (isFirst)
-    {
-      aSeq.Prepend(aCapSD);
-    }
-    else
-    {
-      aSeq.Append(aCapSD);
-    }
-    NCollection_List<int> aSurfaces;
-    aSurfaces.Append(aCapSD->Surf());
-    theEVIMap.Bind(aV, aSurfaces);
   }
 }
 
@@ -4792,7 +4820,7 @@ void ChFi3d_Builder::PerformSetOfSurf(occ::handle<ChFiDS_Stripe>& Stripe, const 
   {
     ChFi3d_LayOnBeyond(Stripe, DStr, myEFMap, myOverflowed, tolapp3d, tol2d);
     ChFi3d_EndStoppedAtPoint(Stripe, DStr, tolesp, tolapp3d);
-    ChFi3d_PerformStoppedEnd(Stripe, DStr, myEFMap, myVDataMap, myEVIMap, tolesp, tolapp3d, tol2d);
+    ChFi3d_PerformStoppedEnd(Stripe, DStr, myEFMap, myVDataMap, myEVIMap, tolesp, tolapp3d, tol2d, myCapSurfaces);
     ChFi3d_MakeExtremities(Stripe, DStr, myEFMap, tolapp3d, tol2d);
   }
 }

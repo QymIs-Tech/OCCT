@@ -465,7 +465,7 @@ static void BuildSplitsOfFace(
   //
   // build pcurves for edges on the face: on a plane by projection; an edge left with none, on a
   // curved face of the full mode run on curved faces too, by the tools of the Boolean operations - one
-  // that cannot be laid is left to the split of the face, as before
+  // that cannot be laid is left to the split of the face
   BRepLib::BuildPCurveForEdgesOnPlane(aLE, aFF);
   if (!BRep_Tool::Surface(aFF)->IsKind(STANDARD_TYPE(Geom_Plane)))
   {

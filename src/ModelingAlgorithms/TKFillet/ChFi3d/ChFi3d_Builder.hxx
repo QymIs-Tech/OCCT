@@ -811,6 +811,9 @@ protected:
   bool                                                                              myTangentPropagation = true;
   double                                                                            myCornerSetback = 0.0;
   ChFi3d_Overflow                                                                   myOverflow = ChFi3d_KeepEdge;
+  //! The surfaces of the caps laid across stopped ends (ChFi3d_PerformStoppedEnd): the edges they meet
+  //! the faces and the blends along are coded continuous only where those meet tangentially.
+  NCollection_Map<int>                                                              myCapSurfaces;
   //! The faces a blend kept touching past their edge (ChFi3d_KeepSurface), each laid on the surface
   //! of its face extended, with the face beyond the edge it runs into; filled by StartSol.
   mutable NCollection_List<ChFi3d_Overflowed>                                        myOverflowed;

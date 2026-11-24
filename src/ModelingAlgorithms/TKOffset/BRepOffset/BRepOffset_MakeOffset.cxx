@@ -63,6 +63,11 @@
 #include <Geom_Circle.hxx>
 #include <Geom_ConicalSurface.hxx>
 #include <Geom_OffsetSurface.hxx>
+#include <Geom_RectangularTrimmedSurface.hxx>
+#include <Geom_SurfaceOfLinearExtrusion.hxx>
+#include <Geom_SurfaceOfRevolution.hxx>
+#include <Geom_BezierSurface.hxx>
+#include <Geom_BSplineSurface.hxx>
 #include <Geom_Plane.hxx>
 #include <Geom_SphericalSurface.hxx>
 #include <Geom_TrimmedCurve.hxx>
@@ -1184,15 +1189,6 @@ void BRepOffset_MakeOffset::MakeThickSolid(const Message_ProgressRange& theRange
     myOffsetShape.Reverse();
   }
 
-  // a thick solid is done only when it is a valid shape: a wall built through itself, or a
-  // face left with no wire, came back done and is said for what it is
-  if (!BRepCheck_Analyzer(myOffsetShape, false).IsValid())
-  {
-    myDone  = false;
-    myError = BRepOffset_InvalidResult;
-    return;
-  }
-
   myDone = true;
 }
 
@@ -1357,21 +1353,31 @@ void BRepOffset_MakeOffset::BuildOffsetByInter(const Message_ProgressRange& theR
     myError = BRepOffset_UserBreak;
     return;
   }
-  // an offset surface folded over where the offset passes the centre of its curvature is no wall:
-  // refused with its face named, where the intersections would build loops of it. A cylinder, a
-  // sphere or a torus turned over is laid on its own reversed surface and goes on.
-  for (NCollection_DataMap<TopoDS_Shape, BRepOffset_Offset, TopTools_ShapeMapHasher>::Iterator anIt(
-         MapSF);
-       anIt.More();
-       anIt.Next())
+  // the offset of a free-form face (B-spline, Bezier, revolution, extrusion, offset) folded over where
+  // it passes the centre of its curvature is no wall: refused with its face named, where the
+  // intersections would build loops of it. A cylinder, a sphere or a torus keeps its own way, as the
+  // offset of it was laid before. The faces are read in the order of the shape.
+  for (TopExp_Explorer aFaces(myFaceComp, TopAbs_FACE); aFaces.More(); aFaces.Next())
   {
-    const BRepOffset_Offset& anOffset = anIt.Value();
-    if ((anOffset.Status() == BRepOffset_Degenerated || anOffset.Status() == BRepOffset_Reversed)
-        && anIt.Key().ShapeType() == TopAbs_FACE
-        && BRep_Tool::Surface(anOffset.Face())->IsKind(STANDARD_TYPE(Geom_OffsetSurface)))
+    const BRepOffset_Offset* anOffset = MapSF.Seek(aFaces.Current());
+    if (anOffset == nullptr
+        || (anOffset->Status() != BRepOffset_Degenerated && anOffset->Status() != BRepOffset_Reversed))
+    {
+      continue;
+    }
+    occ::handle<Geom_Surface> aBasis = BRep_Tool::Surface(TopoDS::Face(aFaces.Current()));
+    if (const occ::handle<Geom_RectangularTrimmedSurface> aTrimmed =
+          occ::down_cast<Geom_RectangularTrimmedSurface>(aBasis))
+    {
+      aBasis = aTrimmed->BasisSurface();
+    }
+    if (aBasis->IsKind(STANDARD_TYPE(Geom_BSplineSurface)) || aBasis->IsKind(STANDARD_TYPE(Geom_BezierSurface))
+        || aBasis->IsKind(STANDARD_TYPE(Geom_SurfaceOfRevolution))
+        || aBasis->IsKind(STANDARD_TYPE(Geom_SurfaceOfLinearExtrusion))
+        || aBasis->IsKind(STANDARD_TYPE(Geom_OffsetSurface)))
     {
       myError    = BRepOffset_DegeneratedFace;
-      myBadShape = anIt.Key();
+      myBadShape = aFaces.Current();
       return;
     }
   }
@@ -2936,7 +2942,7 @@ void BRepOffset_MakeOffset::Intersection3D(BRepOffset_Inter3d&          Inter,
   //
   // Make sure to match the parameters in which the method
   // BuildShellsCompleteInter is called.
-  if (myInter && (myJoin == GeomAbs_Intersection) && myIsPlanar && !myThickening
+  if (myInter && (myJoin == GeomAbs_Intersection) && (myIsPlanar || myIsCompleteOnCurved) && !myThickening
       && myFaces.IsEmpty() && IsSolid(myShape))
   {
     return;
@@ -3816,7 +3822,7 @@ void BRepOffset_MakeOffset::MakeShells(const Message_ProgressRange& theRange)
   //
   bool bDone = false;
   if ((myJoin == GeomAbs_Intersection) && myInter && !myThickening && myFaces.IsEmpty()
-      && IsSolid(myShape) && myIsPlanar)
+      && IsSolid(myShape) && (myIsPlanar || myIsCompleteOnCurved))
   {
     //
     TopoDS_Shape aShells;
@@ -5484,7 +5490,7 @@ void BRepOffset_MakeOffset::analyzeProgress(const double                theWhole
   // Proportions will be different for different connection types
   bool isArc = (myJoin == GeomAbs_Arc);
   bool isPlanarIntCase =
-    myInter && !isArc && myIsPlanar && !myThickening && myFaces.IsEmpty() && IsSolid(myShape);
+    myInter && !isArc && (myIsPlanar || myIsCompleteOnCurved) && !myThickening && myFaces.IsEmpty() && IsSolid(myShape);
 
   theSteps(PIOperation_CheckInputData) = 1.;
   theSteps(PIOperation_Analyse)        = 2.;

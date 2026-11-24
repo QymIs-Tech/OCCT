@@ -6445,6 +6445,12 @@ bool ChFi3d_MeetTangent(const TopoDS_Edge& theEdge, const TopoDS_Face& theF1, co
   // the angle under which two faces are taken to run on into one another, as a chamfer's edges are
   // coded continuous
   const double        aSeuil = M_PI / 360.;
+  double aF = 0.0, aL = 0.0;
+  if (BRep_Tool::CurveOnSurface(theEdge, theF1, aF, aL).IsNull()
+      || BRep_Tool::CurveOnSurface(theEdge, theF2, aF, aL).IsNull())
+  {
+    return false;
+  }
   BRepAdaptor_Curve2d aPC1(theEdge, theF1);
   BRepAdaptor_Curve2d aPC2(theEdge, theF2);
   const double        aT = 0.5 * (aPC1.FirstParameter() + aPC1.LastParameter());

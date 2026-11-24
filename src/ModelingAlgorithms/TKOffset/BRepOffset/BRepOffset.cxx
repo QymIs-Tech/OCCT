@@ -16,7 +16,9 @@
 
 #include <BRepOffset.hxx>
 #include <BRep_Tool.hxx>
+#include <BRepClass_FaceClassifier.hxx>
 #include <BRepTools.hxx>
+#include <gp_Pnt2d.hxx>
 #include <Geom_ConicalSurface.hxx>
 #include <Geom_CylindricalSurface.hxx>
 #include <Geom_OffsetSurface.hxx>
@@ -397,6 +399,11 @@ BRepOffset_Status BRepOffset::CurvatureStatus(const occ::handle<Geom_Surface>& t
     {
       const double      aU = aU1 + (aU2 - aU1) * (i + 0.5) / THE_CURVATURE_STATIONS;
       const double      aV = aV1 + (aV2 - aV1) * (j + 0.5) / THE_CURVATURE_STATIONS;
+      // a station off the face (a holed or trimmed face, its box of parameters past it) tells nothing
+      if (BRepClass_FaceClassifier(theFace, gp_Pnt2d(aU, aV), Precision::PConfusion()).State() == TopAbs_OUT)
+      {
+        continue;
+      }
       GeomLProp_SLProps aProps(theSurface, aU, aV, 2, Precision::Confusion());
       if (!aProps.IsCurvatureDefined())
       {
