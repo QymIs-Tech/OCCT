@@ -638,3 +638,196 @@ TEST(ChFi3d_BuilderTest, BlendsReachingTheEdgeTheOtherRoundsAreRefused)
     EXPECT_NEAR(Volume(aFillet.Shape()), 400.0 - 20.0 * (4.0 - M_PI) / 2.0, 1.e-4);
   }
 }
+
+namespace
+{
+//! The share of the square of a radius a convex rounding of a right corner takes off.
+constexpr double THE_ROUND_SHARE = 1.0 - M_PI / 4.0;
+
+//! The edge of theShape whose ends are theA and theB, either way round.
+TopoDS_Edge EdgeBetween(const TopoDS_Shape& theShape, const gp_Pnt& theA, const gp_Pnt& theB)
+{
+  for (TopExp_Explorer anExp(theShape, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+    const gp_Pnt       aFirst = BRep_Tool::Pnt(TopExp::FirstVertex(anEdge));
+    const gp_Pnt       aLast  = BRep_Tool::Pnt(TopExp::LastVertex(anEdge));
+    if ((aFirst.Distance(theA) < 1.e-6 && aLast.Distance(theB) < 1.e-6)
+        || (aFirst.Distance(theB) < 1.e-6 && aLast.Distance(theA) < 1.e-6))
+    {
+      return anEdge;
+    }
+  }
+  return TopoDS_Edge();
+}
+
+//! A block 20 x 20 x 10 with a groove theWidth wide and 5 deep along Y in the middle of its top.
+TopoDS_Shape Slot(const double theWidth)
+{
+  return BRepAlgoAPI_Cut(
+           BRepPrimAPI_MakeBox(20.0, 20.0, 10.0).Shape(),
+           BRepPrimAPI_MakeBox(gp_Pnt(10.0 - theWidth / 2.0, -1.0, 5.0), theWidth, 22.0, 6.0)
+             .Shape())
+    .Shape();
+}
+
+//! A base 20 x 20 x 3 with a rib theThickness thick and 7 high along Y in its middle.
+TopoDS_Shape Rib(const double theThickness)
+{
+  return BRepAlgoAPI_Fuse(
+           BRepPrimAPI_MakeBox(20.0, 20.0, 3.0).Shape(),
+           BRepPrimAPI_MakeBox(gp_Pnt(10.0 - theThickness / 2.0, 0.0, 3.0), theThickness, 20.0, 7.0)
+             .Shape())
+    .Shape();
+}
+
+//! A block 20 x 20 x 5 with a step 3 high on its half x < 10.
+TopoDS_Shape Step()
+{
+  return BRepAlgoAPI_Fuse(BRepPrimAPI_MakeBox(20.0, 20.0, 5.0).Shape(),
+                          BRepPrimAPI_MakeBox(gp_Pnt(0.0, 0.0, 5.0), 10.0, 20.0, 3.0).Shape())
+    .Shape();
+}
+
+//! A line along Y at theX, theZ, from 0 to 20.
+struct AlongY
+{
+  double X;
+  double Z;
+};
+
+//! A cell of the matrix: the body, the edges along Y blended and at what size, rounded or bevelled,
+//! the volume worked out, and whether the kernel may refuse it rather than build it exact.
+struct EatenCell
+{
+  const char*         What;
+  TopoDS_Shape        Body;
+  std::vector<AlongY> Edges;
+  double              Size;
+  bool                Bevel;
+  double              Change;
+  bool                MayRefuse;
+};
+} // namespace
+
+// The cells of a face eaten whole by blends, each built exact or refused, never unsound: a slot 4
+// wide, its two bottom edges rounded R1, R1.99 and R2 (the bottom eaten) take 2 R^2 (1 - pi/4) 20
+// more; R2.01 (past the bottom) and one edge R4 (the width) may be refused; a rib 2 thick, its two
+// top edges rounded R0.5, R0.99, R1 (the top eaten) take as much off, R1.01 and the top bevelled 1
+// from both sides may be refused; one top edge R2 (the thickness) and its foot R7 (the height)
+// build; a step 3 high, its top R2.99 and R3 (the riser eaten), its foot R3, its top bevelled 3,
+// and its top and foot R1.5 each (an S, the riser eaten from both sides) build; a cube of 10, two
+// parallel edges of its top R5, builds 1000 - 2 x 25 (1 - pi/4) 10.
+TEST(ChFi3d_BuilderTest, EatenFaceCellsOfTheMatrixBuildExactOrRefuse)
+{
+  const double           s = THE_ROUND_SHARE;
+  std::vector<EatenCell> aCells;
+  for (const double aRadius : {1.0, 1.99, 2.0})
+  {
+    aCells.push_back({"slot bottom both",
+                      Slot(4.0),
+                      {{8.0, 5.0}, {12.0, 5.0}},
+                      aRadius,
+                      false,
+                      2 * aRadius * aRadius * s * 20,
+                      false});
+  }
+  aCells.push_back({"slot bottom both R2.01",
+                    Slot(4.0),
+                    {{8.0, 5.0}, {12.0, 5.0}},
+                    2.01,
+                    false,
+                    2 * 2.01 * 2.01 * s * 20,
+                    true});
+  aCells.push_back({"slot bottom one R4", Slot(4.0), {{8.0, 5.0}}, 4.0, false, 16 * s * 20, true});
+  for (const double aRadius : {0.5, 0.99, 1.0})
+  {
+    aCells.push_back({"rib top both",
+                      Rib(2.0),
+                      {{9.0, 10.0}, {11.0, 10.0}},
+                      aRadius,
+                      false,
+                      -2 * aRadius * aRadius * s * 20,
+                      false});
+  }
+  aCells.push_back({"rib top both R1.01",
+                    Rib(2.0),
+                    {{9.0, 10.0}, {11.0, 10.0}},
+                    1.01,
+                    false,
+                    -2 * 1.01 * 1.01 * s * 20,
+                    true});
+  aCells.push_back({"rib top both bevelled 1",
+                    Rib(2.0),
+                    {{9.0, 10.0}, {11.0, 10.0}},
+                    1.0,
+                    true,
+                    -2 * 0.5 * 20,
+                    true});
+  aCells.push_back({"rib top one R2", Rib(2.0), {{9.0, 10.0}}, 2.0, false, -4 * s * 20, false});
+  aCells.push_back({"rib foot one R7", Rib(2.0), {{9.0, 3.0}}, 7.0, false, 49 * s * 20, false});
+  for (const double aRadius : {2.99, 3.0})
+  {
+    aCells.push_back(
+      {"step top", Step(), {{10.0, 8.0}}, aRadius, false, -aRadius * aRadius * s * 20, false});
+  }
+  aCells.push_back({"step foot R3", Step(), {{10.0, 5.0}}, 3.0, false, 9 * s * 20, false});
+  aCells.push_back({"step top bevelled 3", Step(), {{10.0, 8.0}}, 3.0, true, -4.5 * 20, false});
+  aCells.push_back(
+    {"step top and foot R1.5", Step(), {{10.0, 8.0}, {10.0, 5.0}}, 1.5, false, 0.0, false});
+  for (const EatenCell& aCell : aCells)
+  {
+    const double aBefore = Volume(aCell.Body);
+    TopoDS_Shape aResult;
+    bool         aDone    = false;
+    const auto   anEdgeOf = [&](const AlongY& theAt) {
+      return EdgeBetween(aCell.Body, gp_Pnt(theAt.X, 0.0, theAt.Z), gp_Pnt(theAt.X, 20.0, theAt.Z));
+    };
+    if (aCell.Bevel)
+    {
+      BRepFilletAPI_MakeChamfer aChamfer(aCell.Body);
+      for (const AlongY& anAt : aCell.Edges)
+      {
+        ASSERT_FALSE(anEdgeOf(anAt).IsNull()) << aCell.What;
+        aChamfer.Add(aCell.Size, anEdgeOf(anAt));
+      }
+      aChamfer.Build();
+      aDone = aChamfer.IsDone();
+      if (aDone)
+      {
+        aResult = aChamfer.Shape();
+      }
+    }
+    else
+    {
+      BRepFilletAPI_MakeFillet aFillet(aCell.Body);
+      for (const AlongY& anAt : aCell.Edges)
+      {
+        ASSERT_FALSE(anEdgeOf(anAt).IsNull()) << aCell.What;
+        aFillet.Add(aCell.Size, anEdgeOf(anAt));
+      }
+      aFillet.Build();
+      aDone = aFillet.IsDone();
+      if (aDone)
+      {
+        aResult = aFillet.Shape();
+      }
+    }
+    if (!aDone)
+    {
+      EXPECT_TRUE(aCell.MayRefuse) << aCell.What << " " << aCell.Size << ": refused";
+      continue;
+    }
+    EXPECT_TRUE(BRepCheck_Analyzer(aResult).IsValid())
+      << aCell.What << " " << aCell.Size << ": unsound";
+    EXPECT_NEAR(Volume(aResult) - aBefore, aCell.Change, 1.e-4) << aCell.What << " " << aCell.Size;
+  }
+  const TopoDS_Shape       aBox = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
+  BRepFilletAPI_MakeFillet aTwo(aBox);
+  aTwo.Add(5.0, EdgeBetween(aBox, gp_Pnt(0.0, 0.0, 10.0), gp_Pnt(10.0, 0.0, 10.0)));
+  aTwo.Add(5.0, EdgeBetween(aBox, gp_Pnt(0.0, 10.0, 10.0), gp_Pnt(10.0, 10.0, 10.0)));
+  aTwo.Build();
+  ASSERT_TRUE(aTwo.IsDone());
+  EXPECT_TRUE(BRepCheck_Analyzer(aTwo.Shape()).IsValid());
+  EXPECT_NEAR(Volume(aTwo.Shape()), 1000.0 - 2 * 25 * s * 10, 1.e-4);
+}
