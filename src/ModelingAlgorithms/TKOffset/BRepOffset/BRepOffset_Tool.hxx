@@ -201,8 +201,9 @@ public:
 
   Standard_EXPORT static double Gabarit(const occ::handle<Geom_Curve>& aCurve);
 
-  //! Compares the normal directions of the planar faces and returns
-  //! TRUE if the directions are the same with the given precision.
+  //! Compares the normal directions of the faces and returns TRUE if they are the same: of two
+  //! planes within the given precision; of a split of a curved face and the face it is a split of
+  //! (one surface), where the split laid onto that surface is not to be reversed.
   Standard_EXPORT static bool CheckPlanesNormals(const TopoDS_Face& theFace1,
                                                  const TopoDS_Face& theFace2,
                                                  const double       theTolAng = 1.e-8);

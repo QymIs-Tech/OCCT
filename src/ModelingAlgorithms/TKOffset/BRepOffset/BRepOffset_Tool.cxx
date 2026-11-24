@@ -86,6 +86,7 @@
 #include <gp_Vec.hxx>
 #include <IntRes2d_IntersectionPoint.hxx>
 #include <IntRes2d_IntersectionSegment.hxx>
+#include <IntTools_Context.hxx>
 #include <IntTools_FaceFace.hxx>
 #include <Precision.hxx>
 #include <ProjLib_ProjectedCurve.hxx>
@@ -4571,7 +4572,11 @@ bool BRepOffset_Tool::CheckPlanesNormals(const TopoDS_Face& theFace1,
   BRepAdaptor_Surface aBAS1(theFace1, false), aBAS2(theFace2, false);
   if (aBAS1.GetType() != GeomAbs_Plane || aBAS2.GetType() != GeomAbs_Plane)
   {
-    return false;
+    // a split of a curved face and the face it is a split of lie on one surface: their normals
+    // agree where the split, laid onto that surface at a point inside it, is not to be reversed
+    int        anError    = 0;
+    const bool isReversed = BOPTools_AlgoTools::IsSplitToReverse(theFace1, theFace2, new IntTools_Context(), &anError);
+    return anError == 0 && !isReversed;
   }
   //
   gp_Dir aDN1 = aBAS1.Plane().Position().Direction();

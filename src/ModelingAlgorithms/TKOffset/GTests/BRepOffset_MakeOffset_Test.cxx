@@ -38,6 +38,9 @@
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepOffset_MakeOffset.hxx>
+#include <gp_Ax3.hxx>
+#include <Geom_Plane.hxx>
+#include <BRepOffset_Tool.hxx>
 #include <BRepOffset_Error.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
@@ -1231,5 +1234,90 @@ TEST(BRepOffset_MakeOffsetTest, AnOffsetByArcsLandsTheSameBodyWhateverTheAddress
       aFirstVolume = aVolume;
     }
     EXPECT_NEAR(aVolume, aFirstVolume, 1.e-9 * aFirstVolume) << "run " << aRun;
+  }
+}
+
+// The normals of a split and of the face it is a split of: two planes agree within the angle as
+// they did; a split of a cylindrical face agrees with the face, and not with the face reversed.
+TEST(BRepOffset_MakeOffsetTest, NormalsOfASplitOfACurvedFaceAgreeWithItsFace)
+{
+  const occ::handle<Geom_CylindricalSurface> aCylinder =
+    new Geom_CylindricalSurface(gp_Ax3(gp::XOY()), 5.0);
+  const TopoDS_Face aWhole = BRepBuilderAPI_MakeFace(aCylinder, 0.0, M_PI, 0.0, 10.0, 1.e-7).Face();
+  const TopoDS_Face aSplit = BRepBuilderAPI_MakeFace(aCylinder, 0.5, 1.5, 2.0, 4.0, 1.e-7).Face();
+  EXPECT_TRUE(BRepOffset_Tool::CheckPlanesNormals(aSplit, aWhole));
+  EXPECT_FALSE(BRepOffset_Tool::CheckPlanesNormals(aSplit, TopoDS::Face(aWhole.Reversed())));
+  const occ::handle<Geom_Plane> aPlane = new Geom_Plane(gp::XOY());
+  const TopoDS_Face             aBig   = BRepBuilderAPI_MakeFace(aPlane, 0.0, 10.0, 0.0, 10.0, 1.e-7).Face();
+  const TopoDS_Face             aSmall = BRepBuilderAPI_MakeFace(aPlane, 1.0, 2.0, 1.0, 2.0, 1.e-7).Face();
+  EXPECT_TRUE(BRepOffset_Tool::CheckPlanesNormals(aSmall, aBig));
+  EXPECT_FALSE(BRepOffset_Tool::CheckPlanesNormals(aSmall, TopoDS::Face(aBig.Reversed())));
+}
+
+// The full mode on a curved body (SetCompleteOnCurved): a box of 10 with one upright edge rounded R3
+// offset 2 inward is the box of 6 standing 2 in from each face with its edge rounded R1, built by
+// the shells of the full mode, not by the quilt it falls back on: 6 (36 - (1 - pi/4)).
+TEST(BRepOffset_MakeOffsetTest, AnOffsetOfARoundedBoxInTheFullModeOnCurvedFacesIsItsErosion)
+{
+  const TopoDS_Shape aBox = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
+  TopoDS_Edge        anUpright;
+  for (TopExp_Explorer anExp(aBox, TopAbs_EDGE); anExp.More() && anUpright.IsNull(); anExp.Next())
+  {
+    const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+    TopoDS_Vertex      aV1, aV2;
+    TopExp::Vertices(anEdge, aV1, aV2);
+    const gp_Pnt aP1 = BRep_Tool::Pnt(aV1), aP2 = BRep_Tool::Pnt(aV2);
+    if (std::abs(aP1.X() - 10.0) < 1.e-9 && std::abs(aP2.X() - 10.0) < 1.e-9 && std::abs(aP1.Y() - 10.0) < 1.e-9
+        && std::abs(aP2.Y() - 10.0) < 1.e-9)
+    {
+      anUpright = anEdge;
+    }
+  }
+  ASSERT_FALSE(anUpright.IsNull());
+  BRepFilletAPI_MakeFillet aRound(aBox);
+  aRound.Add(3.0, anUpright);
+  aRound.Build();
+  ASSERT_TRUE(aRound.IsDone());
+  BRepOffset_MakeOffset anOffset;
+  anOffset.Initialize(aRound.Shape(), -2.0, 1.e-4, BRepOffset_Skin, true, false, GeomAbs_Intersection);
+  anOffset.SetCompleteOnCurved(true);
+  anOffset.MakeOffsetShape();
+  ASSERT_TRUE(anOffset.IsDone());
+  const TopoDS_Shape& aShrunk = anOffset.Shape();
+  EXPECT_TRUE(BRepCheck_Analyzer(aShrunk).IsValid());
+  GProp_GProps aProps;
+  BRepGProp::VolumeProperties(aShrunk, aProps);
+  EXPECT_NEAR(std::abs(aProps.Mass()), 6.0 * (36.0 - (1.0 - M_PI / 4.0)), 1.e-4);
+}
+
+// Reported behaviour: a cylinder opened at its end and walled 2 failed inside the kernel. A cylinder
+// of R5, 20 tall, its top removed: walled 2 inward it holds pi (25 * 20 - 9 * 18), outward
+// pi (49 * 22 - 25 * 20), each sound.
+TEST(BRepOffset_MakeOffsetTest, ACylinderOpenedAtAnEndIsWalledInwardAndOutward)
+{
+  const TopoDS_Shape aRod = BRepPrimAPI_MakeCylinder(5.0, 20.0).Shape();
+  TopoDS_Face        aTop;
+  for (TopExp_Explorer anExp(aRod, TopAbs_FACE); anExp.More() && aTop.IsNull(); anExp.Next())
+  {
+    BRepAdaptor_Surface aSurface(TopoDS::Face(anExp.Current()));
+    if (aSurface.GetType() == GeomAbs_Plane && std::abs(aSurface.Plane().Location().Z() - 20.0) < 1.e-9)
+    {
+      aTop = TopoDS::Face(anExp.Current());
+    }
+  }
+  ASSERT_FALSE(aTop.IsNull());
+  NCollection_List<TopoDS_Shape> anOpen;
+  anOpen.Append(aTop);
+  for (const double aWall : {-2.0, 2.0})
+  {
+    BRepOffsetAPI_MakeThickSolid aThick;
+    aThick.MakeThickSolidByJoin(aRod, anOpen, aWall, 1.e-3, BRepOffset_Skin, true, false, GeomAbs_Intersection);
+    aThick.Build();
+    ASSERT_TRUE(aThick.IsDone()) << "wall " << aWall;
+    EXPECT_TRUE(BRepCheck_Analyzer(aThick.Shape()).IsValid()) << "wall " << aWall;
+    GProp_GProps aProps;
+    BRepGProp::VolumeProperties(aThick.Shape(), aProps);
+    const double aWant = aWall < 0.0 ? M_PI * (25.0 * 20.0 - 9.0 * 18.0) : M_PI * (49.0 * 22.0 - 25.0 * 20.0);
+    EXPECT_NEAR(aProps.Mass(), aWant, 1.e-4) << "wall " << aWall;
   }
 }
