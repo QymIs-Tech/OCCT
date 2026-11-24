@@ -75,6 +75,11 @@
 #include <Standard_Failure.hxx>
 
 #include <gtest/gtest.h>
+#include <gp_Pln.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <ChFi3d_Overflow.hxx>
+#include <BRepBndLib.hxx>
+#include <Bnd_Box.hxx>
 
 // Regression for fillets that must remove an intervening face or meet on opposite
 // edges of a prism. Related reports:
@@ -2625,4 +2630,84 @@ TEST(BRepFilletAPI_MakeFilletTest, SewnHalfDiscsRoundedAtEveryShiftBuildSoundOrA
   }
   EXPECT_EQ(anInvalid, 0);
   EXPECT_TRUE(aStraight) << "the halves with no shift not rounded";
+}
+
+// A rounding kept on its surface past an edge, cut by the step it runs over (ChFi3d_KeepSurface): a
+// plate [0,20] x [0,10] x [0,9] with a lip on top, 5 deep for x < 10 and 2 deep for x > 10, its
+// front top edge (x, 0, 10) rounded R3. Where the lip is 5 deep the rounding lands on its top; where
+// it is 2 deep the ball would touch the top at y = 3, past the lip, and the rounding keeps to the
+// plane of the top and is cut by the face y = 2 of the step at z = 7 + sqrt 8. The volume left is
+// 1870 - 10 (A_full + A_cut), A_full = 9 (1 - pi/4), A_cut = int_0^2 3 - sqrt(9 - (3 - y)^2) dy:
+// 1831.936872. Rolled along the edge of the lip instead (by default) it leaves another volume.
+TEST(BRepFilletAPI_MakeFilletTest, FilletOverflowingOntoAStepKeepsTheSurfaceAndTrimsTheStep)
+{
+  BRepAlgoAPI_Fuse aPlate(BRepPrimAPI_MakeBox(gp_Pnt(0.0, 0.0, 0.0), 20.0, 10.0, 9.0).Shape(),
+                          BRepPrimAPI_MakeBox(gp_Pnt(0.0, 0.0, 9.0), 10.0, 5.0, 1.0).Shape());
+  ASSERT_TRUE(aPlate.IsDone());
+  BRepAlgoAPI_Fuse aStep(aPlate.Shape(), BRepPrimAPI_MakeBox(gp_Pnt(10.0, 0.0, 9.0), 10.0, 2.0, 1.0).Shape());
+  ASSERT_TRUE(aStep.IsDone());
+  ShapeUpgrade_UnifySameDomain anUnify(aStep.Shape(), true, true, false);
+  anUnify.Build();
+  const TopoDS_Shape aBody = anUnify.Shape();
+  GProp_GProps       aBodyProps;
+  BRepGProp::VolumeProperties(aBody, aBodyProps);
+  ASSERT_NEAR(aBodyProps.Mass(), 1870.0, 1.e-9);
+  // the front top edge: on y = 0, z = 10, through x = 5
+  TopoDS_Edge aFront;
+  for (TopExp_Explorer anExp(aBody, TopAbs_EDGE); anExp.More() && aFront.IsNull(); anExp.Next())
+  {
+    const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+    BRepAdaptor_Curve  aCurve(anEdge);
+    if (aCurve.GetType() != GeomAbs_Line)
+    {
+      continue;
+    }
+    const gp_Pnt aMid = aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()));
+    if (std::abs(aMid.Y()) < 1.e-9 && std::abs(aMid.Z() - 10.0) < 1.e-9)
+    {
+      aFront = anEdge;
+    }
+  }
+  ASSERT_FALSE(aFront.IsNull());
+  const double aFull = 9.0 * (1.0 - M_PI / 4.0);
+  // int_0^2 3 - sqrt(9 - (3 - y)^2) dy, u = 3 - y over [1, 3]
+  const auto aPrimitive = [](const double u) {
+    return 0.5 * u * std::sqrt(9.0 - u * u) + 4.5 * std::asin(u / 3.0);
+  };
+  const double aCut = 6.0 - (aPrimitive(3.0) - aPrimitive(1.0));
+  BRepFilletAPI_MakeFillet aFillet(aBody);
+  aFillet.SetOverflow(ChFi3d_KeepSurface);
+  aFillet.Add(3.0, aFront);
+  aFillet.Build();
+  ASSERT_TRUE(aFillet.IsDone());
+  const TopoDS_Shape aMade = aFillet.Shape();
+  EXPECT_TRUE(BRepCheck_Analyzer(aMade).IsValid());
+  GProp_GProps aProps;
+  BRepGProp::VolumeProperties(aMade, aProps);
+  EXPECT_NEAR(aProps.Mass(), 1870.0 - 10.0 * (aFull + aCut), 1.e-6);
+  // the face y = 2 of the step, cut by the rounding: its top at z = 7 + sqrt 8
+  double aTop = -1.0;
+  for (TopExp_Explorer anExp(aMade, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    BRepAdaptor_Surface aSurf(TopoDS::Face(anExp.Current()), false);
+    if (aSurf.GetType() != GeomAbs_Plane || std::abs(aSurf.Plane().Location().Y() - 2.0) > 1.e-9
+        || std::abs(std::abs(aSurf.Plane().Axis().Direction().Y()) - 1.0) > 1.e-9)
+    {
+      continue;
+    }
+    Bnd_Box aBox;
+    BRepBndLib::AddOptimal(anExp.Current(), aBox, false, false);
+    aTop = std::max(aTop, aBox.CornerMax().Z());
+  }
+  EXPECT_NEAR(aTop, 7.0 + std::sqrt(8.0), 1.e-6);
+  // rolled along the edge of the lip, the rounding takes off another volume
+  BRepFilletAPI_MakeFillet anOnEdge(aBody);
+  anOnEdge.Add(3.0, aFront);
+  anOnEdge.Build();
+  if (anOnEdge.IsDone())
+  {
+    GProp_GProps anOnEdgeProps;
+    BRepGProp::VolumeProperties(anOnEdge.Shape(), anOnEdgeProps);
+    EXPECT_GT(std::abs(anOnEdgeProps.Mass() - aProps.Mass()), 1.e-3);
+  }
 }

@@ -47,6 +47,13 @@ void BRepFilletAPI_MakeChamfer::SetCornerSetback(const double theDistance)
 
 //=================================================================================================
 
+void BRepFilletAPI_MakeChamfer::SetOverflow(const ChFi3d_Overflow theOverflow)
+{
+  myBuilder.SetOverflow(theOverflow);
+}
+
+//=================================================================================================
+
 int BRepFilletAPI_MakeChamfer::NbFaultyContours() const
 {
   return myBuilder.NbFaultyContours();

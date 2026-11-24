@@ -17,6 +17,10 @@
 #ifndef _ChFi3d_Builder_HeaderFile
 #define _ChFi3d_Builder_HeaderFile
 
+#include <ChFi3d_Overflow.hxx>
+#include <TopoDS_Edge.hxx>
+#include <TopoDS_Face.hxx>
+
 #include <BRepAdaptor_Curve2d.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <GeomAbs_Shape.hxx>
@@ -64,6 +68,16 @@ class Geom2d_Curve;
 //! Root class for calculation of surfaces (fillets,
 //! chamfers) destined to smooth edges of
 //! a gap on a Shape and the reconstruction of the Shape.
+//! A face extended so that a blend keeps touching its surface past an edge (ChFi3d_KeepSurface):
+//! the face laid on the extended surface, the face it extends, and the face beyond the edge.
+struct ChFi3d_Overflowed
+{
+  TopoDS_Face Extended;
+  TopoDS_Face Face;
+  TopoDS_Face Beyond;
+  TopoDS_Edge Edge;
+};
+
 class ChFi3d_Builder
 {
 public:
@@ -180,6 +194,13 @@ public:
 
   //! Returns the distance a corner stands back from its vertex; zero where it does not.
   Standard_EXPORT double CornerSetback() const;
+
+  //! Sets what a blend does where its contact runs off its face past an edge into a face that is no
+  //! tangent continuation of it (ChFi3d_KeepEdge by default). Set before Compute.
+  Standard_EXPORT void SetOverflow(const ChFi3d_Overflow theOverflow);
+
+  //! Returns what a blend does where its contact runs off its face.
+  Standard_EXPORT ChFi3d_Overflow Overflow() const;
 
   //! Whether an edge asked takes along the edges tangent to it.
   Standard_EXPORT bool TangentPropagation() const;
@@ -789,6 +810,10 @@ protected:
   NCollection_List<TCollection_AsciiString>                                         badvertexmessages;
   bool                                                                              myTangentPropagation = true;
   double                                                                            myCornerSetback = 0.0;
+  ChFi3d_Overflow                                                                   myOverflow = ChFi3d_KeepEdge;
+  //! The faces a blend kept touching past their edge (ChFi3d_KeepSurface), each laid on the surface
+  //! of its face extended, with the face beyond the edge it runs into; filled by StartSol.
+  mutable NCollection_List<ChFi3d_Overflowed>                                        myOverflowed;
   NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>                            myAskedEdges;
   NCollection_DataMap<TopoDS_Shape, NCollection_List<int>, TopTools_ShapeMapHasher> myEVIMap;
   NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher>          myEdgeFirstFace;

@@ -551,6 +551,20 @@ double ChFi3d_Builder::CornerSetback() const
 
 //=================================================================================================
 
+void ChFi3d_Builder::SetOverflow(const ChFi3d_Overflow theOverflow)
+{
+  myOverflow = theOverflow;
+}
+
+//=================================================================================================
+
+ChFi3d_Overflow ChFi3d_Builder::Overflow() const
+{
+  return myOverflow;
+}
+
+//=================================================================================================
+
 bool ChFi3d_Builder::TangentPropagation() const
 {
   return myTangentPropagation;

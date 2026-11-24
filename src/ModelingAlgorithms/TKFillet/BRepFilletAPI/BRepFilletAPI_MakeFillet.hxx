@@ -17,6 +17,7 @@
 #ifndef _BRepFilletAPI_MakeFillet_HeaderFile
 #define _BRepFilletAPI_MakeFillet_HeaderFile
 
+#include <ChFi3d_Overflow.hxx>
 #include <BlendFunc_SectionFamily.hxx>
 #include <Standard.hxx>
 #include <Standard_DefineAlloc.hxx>
@@ -374,6 +375,12 @@ public:
   //! stops that far from the vertex and a patch fills the corner. Zero (by default) leaves the corner as the fillets
   //! meet there (a ball where the radii are equal).
   Standard_EXPORT void SetCornerSetback(const double theDistance);
+
+  //! Sets what the fillet does where its contact runs off its face past an edge into a face that is
+  //! no tangent continuation of it: rolls along the edge (ChFi3d_KeepEdge, by default), or keeps
+  //! touching the surface of its face and is cut where it meets the face beyond
+  //! (ChFi3d_KeepSurface). Set before Build.
+  Standard_EXPORT void SetOverflow(const ChFi3d_Overflow theOverflow);
 
   //! Sets the curve of the sections of the fillet along the contour of index IC: the arc of its
   //! radius by default; a conic of shoulder Rho (`BlendFunc_ConicSection`) or a curve of curvature

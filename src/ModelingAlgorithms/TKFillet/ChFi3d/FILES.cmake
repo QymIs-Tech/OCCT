@@ -26,6 +26,7 @@ set(OCCT_ChFi3d_FILES
   ChFi3d_FilBuilder_C2.cxx
   ChFi3d_FilBuilder_C3.cxx
   ChFi3d_FilletShape.hxx
+  ChFi3d_Overflow.hxx
   ChFi3d_SearchSing.cxx
   ChFi3d_SearchSing.hxx
 )

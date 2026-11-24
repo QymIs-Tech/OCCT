@@ -93,6 +93,13 @@ void BRepFilletAPI_MakeFillet::SetCornerSetback(const double theDistance)
 
 //=================================================================================================
 
+void BRepFilletAPI_MakeFillet::SetOverflow(const ChFi3d_Overflow theOverflow)
+{
+  myBuilder.SetOverflow(theOverflow);
+}
+
+//=================================================================================================
+
 void BRepFilletAPI_MakeFillet::SetSection(const BlendFunc_SectionFamily& theFamily, const int IC)
 {
   myBuilder.SetSection(theFamily, IC);

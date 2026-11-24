@@ -1145,6 +1145,7 @@ void ChFi3d_Builder::Reset()
 {
   done = false;
   myVDataMap.Clear();
+  myOverflowed.Clear();
   myRegul.Clear();
   myEVIMap.Clear();
   badstripes.Clear();

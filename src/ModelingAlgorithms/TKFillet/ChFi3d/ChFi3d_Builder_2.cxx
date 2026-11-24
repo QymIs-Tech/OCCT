@@ -15,6 +15,8 @@
 // commercial license or contractual agreement.
 
 #include <Adaptor2d_Curve2d.hxx>
+#include <BRepClass_FaceClassifier.hxx>
+#include <GeomAPI_IntCS.hxx>
 #include <gp.hxx>
 #include <NCollection_DataMap.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
@@ -910,6 +912,46 @@ void ChFi3d_Builder::ConexFaces(const occ::handle<ChFiDS_Spine>&  Spine,
   Sb2.Initialize(ff2);
 }
 
+//=================================================================================================
+
+//! A face on the surface of theFace extended past its bounds, as far again each way (a plane
+//! unbounded), so that a blend keeps touching that surface past an edge of the face; the
+//! orientation of theFace kept. Null where the surface cannot be laid so.
+static TopoDS_Face ChFi3d_ExtendedFace(const TopoDS_Face& theFace)
+{
+  const occ::handle<Geom_Surface> aSurface = BRep_Tool::Surface(theFace);
+  if (aSurface.IsNull())
+  {
+    return TopoDS_Face();
+  }
+  TopoDS_Face anExtended;
+  if (!occ::down_cast<Geom_Plane>(aSurface).IsNull())
+  {
+    anExtended = BRepLib_MakeFace(aSurface, Precision::Confusion());
+  }
+  else
+  {
+    double aU1 = 0.0, aU2 = 0.0, aV1 = 0.0, aV2 = 0.0;
+    BRepTools::UVBounds(theFace, aU1, aU2, aV1, aV2);
+    double aSU1 = 0.0, aSU2 = 0.0, aSV1 = 0.0, aSV2 = 0.0;
+    aSurface->Bounds(aSU1, aSU2, aSV1, aSV2);
+    const double aDU = aU2 - aU1;
+    const double aDV = aV2 - aV1;
+    const double aU0 = aSurface->IsUPeriodic() ? aU1 - aDU : std::max(aSU1, aU1 - aDU);
+    const double aU3 = aSurface->IsUPeriodic() ? aU2 + aDU : std::min(aSU2, aU2 + aDU);
+    const double aV0 = aSurface->IsVPeriodic() ? aV1 - aDV : std::max(aSV1, aV1 - aDV);
+    const double aV3 = aSurface->IsVPeriodic() ? aV2 + aDV : std::min(aSV2, aV2 + aDV);
+    BRepLib_MakeFace aMake(aSurface, aU0, aU3, aV0, aV3, Precision::Confusion());
+    if (!aMake.IsDone())
+    {
+      return TopoDS_Face();
+    }
+    anExtended = aMake.Face();
+  }
+  anExtended.Orientation(theFace.Orientation());
+  return anExtended;
+}
+
 //=======================================================================
 // function : StartSol
 // purpose  : Calculates a starting solution :
@@ -1532,6 +1574,23 @@ bool ChFi3d_Builder::StartSol(
             c1obstacle = false;
             break;
           }
+        }
+      }
+      if (c1obstacle && myOverflow == ChFi3d_KeepSurface)
+      {
+        // the blend keeps touching the surface of its face past the edge: it walks on the face laid
+        // on the surface extended, and is cut where it meets the face beyond when the walk is done
+        const TopoDS_Face anExtended = ChFi3d_ExtendedFace(F);
+        aPCurve                      = getCurveOnSurface(anArcEdge, F);
+        if (!anExtended.IsNull() && !aPCurve.IsNull())
+        {
+          c1obstacle = false;
+          myOverflowed.Append(ChFi3d_Overflowed{anExtended, F, Fv, anArcEdge});
+          HS->Initialize(anExtended);
+          W    = aCommonPoint.ParameterOnArc();
+          pons = aPCurve->Value(W);
+          RecS = true;
+          return true;
         }
       }
       if (c1obstacle)
@@ -4249,18 +4308,22 @@ ChFi3d_CapSide ChFi3d_SideOfCap(const ChFiDS_CommonPoint& theAt,
   return aSide;
 }
 
-//! The transition of theFace across theSide of the cap: FORWARD where the part of the face that
-//! stays (away from theRemoved, the side of the material the blend takes off) lies on the left of
-//! the side's curve about the face's own normal.
-TopAbs_Orientation ChFi3d_CapTransition(const ChFi3d_CapSide& theSide, const gp_Vec& theRemoved)
+//! The transition of theFace across theCurve (on it theOnFace) at its parameter theAt: FORWARD
+//! where the part of the face that stays - away from theRemoved, the side of the material the blend
+//! takes off - lies on the left of the curve about the face's own normal.
+TopAbs_Orientation ChFi3d_KeptTransition(const TopoDS_Face&               theFace,
+                                         const occ::handle<Geom_Curve>&   theCurve,
+                                         const occ::handle<Geom2d_Curve>& theOnFace,
+                                         const double                     theAt,
+                                         const gp_Vec&                    theRemoved)
 {
   gp_Pnt aP;
   gp_Vec aT;
-  theSide.Curve->D1(0.5, aP, aT);
-  const gp_Pnt2d aUV = theSide.OnFace->Value(0.5);
+  theCurve->D1(theAt, aP, aT);
+  const gp_Pnt2d aUV = theOnFace->Value(theAt);
   gp_Pnt         aOn;
   gp_Vec         aDU, aDV;
-  BRep_Tool::Surface(theSide.Face)->D1(aUV.X(), aUV.Y(), aOn, aDU, aDV);
+  BRep_Tool::Surface(theFace)->D1(aUV.X(), aUV.Y(), aOn, aDU, aDV);
   const gp_Vec aLeft = aDU.Crossed(aDV).Crossed(aT);
   return aLeft.Dot(theRemoved.Reversed()) > 0.0 ? TopAbs_FORWARD : TopAbs_REVERSED;
 }
@@ -4437,7 +4500,10 @@ static void ChFi3d_PerformStoppedEnd(const occ::handle<ChFiDS_Stripe>& theStripe
         ChFi3d_Segment2d(gp_Pnt2d(0.0, aVOf[aOnS - 1]), gp_Pnt2d(1.0, aVOf[aOnS - 1]));
       const int anIndex = theDS.AddCurve(TopOpeBRepDS_Curve(aSide.Curve, theTol3d));
       ChFiDS_FaceInterference& anFI = aCapSD->ChangeInterference(aOnS);
-      anFI.SetInterference(anIndex, ChFi3d_CapTransition(aSide, aRemoved), aSide.OnFace, anOnCap);
+      anFI.SetInterference(anIndex,
+                           ChFi3d_KeptTransition(aSide.Face, aSide.Curve, aSide.OnFace, 0.5, aRemoved),
+                           aSide.OnFace,
+                           anOnCap);
       anFI.SetFirstParameter(0.0);
       anFI.SetLastParameter(1.0);
       // the end the cap joins the stripe at: the end of the blend as it is; the other: the vertex
@@ -4470,6 +4536,242 @@ static void ChFi3d_PerformStoppedEnd(const occ::handle<ChFiDS_Stripe>& theStripe
     theEVIMap.Bind(aV, aSurfaces);
   }
 }
+
+//=================================================================================================
+
+namespace
+{
+
+//! Where the section of theSD at its first (theIsFirst) or last end crosses theBeyond inside it (or
+//! on its bounds): the point, its parameters on the surface of the blend and on theBeyond. False
+//! where it does not cross the face.
+bool ChFi3d_SectionMeets(const occ::handle<ChFiDS_SurfData>& theSD,
+                         const bool                          theIsFirst,
+                         const occ::handle<Geom_Surface>&    theBlend,
+                         const TopoDS_Face&                  theBeyond,
+                         const double                        theTol3d,
+                         const double                        theTol2d,
+                         NCollection_Array1<double>&         theParams,
+                         gp_Pnt&                             thePoint)
+{
+  const ChFiDS_FaceInterference& aFI1 = theSD->Interference(1);
+  const ChFiDS_FaceInterference& aFI2 = theSD->Interference(2);
+  if (aFI1.PCurveOnSurf().IsNull() || aFI2.PCurveOnSurf().IsNull())
+  {
+    return false;
+  }
+  occ::handle<Geom_Curve>   aSection;
+  occ::handle<Geom2d_Curve> anOnBlend;
+  double                    aFrom = 0.0, aTo = 0.0, aReached = 0.0;
+  ChFi3d_ComputeArete(theSD->Vertex(theIsFirst, 1),
+                      aFI1.PCurveOnSurf()->Value(aFI1.Parameter(theIsFirst)),
+                      theSD->Vertex(theIsFirst, 2),
+                      aFI2.PCurveOnSurf()->Value(aFI2.Parameter(theIsFirst)),
+                      theBlend,
+                      aSection,
+                      anOnBlend,
+                      aFrom,
+                      aTo,
+                      theTol3d,
+                      theTol2d,
+                      aReached,
+                      0);
+  if (aSection.IsNull() || anOnBlend.IsNull())
+  {
+    return false;
+  }
+  GeomAPI_IntCS aMeet(new Geom_TrimmedCurve(aSection, aFrom, aTo), BRep_Tool::Surface(theBeyond));
+  if (!aMeet.IsDone())
+  {
+    return false;
+  }
+  int aFound = 0;
+  for (int i = 1; i <= aMeet.NbPoints() && aFound == 0; ++i)
+  {
+    const TopAbs_State aState = BRepClass_FaceClassifier(theBeyond, aMeet.Point(i), theTol3d).State();
+    if (aState == TopAbs_IN || aState == TopAbs_ON)
+    {
+      aFound = i;
+    }
+  }
+  if (aFound == 0)
+  {
+    return false;
+  }
+  double aU = 0.0, aV = 0.0, aW = 0.0;
+  aMeet.Parameters(aFound, aU, aV, aW);
+  const gp_Pnt2d anOn = anOnBlend->Value(aW);
+  thePoint            = aMeet.Point(aFound);
+  theParams(1)        = anOn.X();
+  theParams(2)        = anOn.Y();
+  theParams(3)        = aU;
+  theParams(4)        = aV;
+  return true;
+}
+
+} // namespace
+
+//=================================================================================================
+
+//! THE BLEND KEPT ON ITS SURFACE PAST AN EDGE, CUT BY THE FACE IT RUNS INTO (ChFi3d_KeepSurface):
+//! every surface of theStripe whose side touches a face laid on the surface of its face extended
+//! (StartSol) is laid against the face its sections cross instead - the face beyond the edge the
+//! contact ran off at, or another face bordering its face (a step the blend runs over) - its side
+//! the line the blend crosses that face along, so that the blend is cut by that face and the face by
+//! the blend. The point at the edge the contact ran off at stays on that edge. A side whose sections
+//! cross no such face (the contact come back onto its face) is refused.
+static void ChFi3d_LayOnBeyond(const occ::handle<ChFiDS_Stripe>&                theStripe,
+                               TopOpeBRepDS_DataStructure&                      theDS,
+                               const ChFiDS_Map&                                theEFMap,
+                               const NCollection_List<ChFi3d_Overflowed>&       theOverflowed,
+                               const double                                     theTol3d,
+                               const double                                     theTol2d)
+{
+  if (theOverflowed.IsEmpty())
+  {
+    return;
+  }
+  NCollection_Sequence<occ::handle<ChFiDS_SurfData>>& aSeq =
+    theStripe->ChangeSetOfSurfData()->ChangeSequence();
+  for (int anIndex = 1; anIndex <= aSeq.Length(); ++anIndex)
+  {
+    const occ::handle<ChFiDS_SurfData>& aSD = aSeq.Value(anIndex);
+    for (int aOnS = 1; aOnS <= 2; ++aOnS)
+    {
+      const TopoDS_Shape&      aFace = theDS.Shape(aSD->Index(aOnS));
+      const ChFi3d_Overflowed* anOver = nullptr;
+      for (NCollection_List<ChFi3d_Overflowed>::Iterator anIt(theOverflowed); anIt.More(); anIt.Next())
+      {
+        if (anIt.Value().Extended.IsSame(aFace))
+        {
+          anOver = &anIt.Value();
+        }
+      }
+      if (anOver == nullptr)
+      {
+        continue;
+      }
+      const occ::handle<Geom_Surface> aBlend = theDS.Surface(aSD->Surf()).Surface();
+      // the faces it may run into: the one beyond the edge, then every face bordering its face but
+      // the other face of the blend
+      NCollection_List<TopoDS_Shape> aCandidates;
+      aCandidates.Append(anOver->Beyond);
+      const TopoDS_Shape& anOther = theDS.Shape(aSD->Index(3 - aOnS));
+      for (TopExp_Explorer anEdges(anOver->Face, TopAbs_EDGE); anEdges.More(); anEdges.Next())
+      {
+        if (!theEFMap.Contains(anEdges.Current()))
+        {
+          continue;
+        }
+        for (NCollection_List<TopoDS_Shape>::Iterator aBy(theEFMap(anEdges.Current())); aBy.More(); aBy.Next())
+        {
+          if (!aBy.Value().IsSame(anOver->Face) && !aBy.Value().IsSame(anOther))
+          {
+            aCandidates.Append(aBy.Value());
+          }
+        }
+      }
+      TopoDS_Face                aBeyondFace;
+      NCollection_Array1<double> aStart(1, 4), anEnd(1, 4);
+      gp_Pnt                     aStartAt, anEndAt;
+      for (NCollection_List<TopoDS_Shape>::Iterator aTry(aCandidates); aTry.More() && aBeyondFace.IsNull();
+           aTry.Next())
+      {
+        const TopoDS_Face& aCandidate = TopoDS::Face(aTry.Value());
+        if (ChFi3d_SectionMeets(aSD, true, aBlend, aCandidate, theTol3d, theTol2d, aStart, aStartAt)
+            && ChFi3d_SectionMeets(aSD, false, aBlend, aCandidate, theTol3d, theTol2d, anEnd, anEndAt))
+        {
+          aBeyondFace = aCandidate;
+        }
+      }
+      if (aBeyondFace.IsNull())
+      {
+        throw Standard_Failure("the blend kept on its surface cuts no face it runs into");
+      }
+      const occ::handle<Geom_Surface> aBeyond = BRep_Tool::Surface(aBeyondFace);
+      occ::handle<Geom_Curve>   aLine;
+      occ::handle<Geom2d_Curve> anOnBlend, anOnBeyond;
+      double                    aReached = 0.0;
+      if (!ChFi3d_ComputeCurves(new GeomAdaptor_Surface(aBlend),
+                                new GeomAdaptor_Surface(aBeyond),
+                                aStart,
+                                anEnd,
+                                aLine,
+                                anOnBlend,
+                                anOnBeyond,
+                                theTol3d,
+                                theTol2d,
+                                aReached,
+                                false))
+      {
+        throw Standard_Failure("the blend kept on its surface does not cut the face beyond");
+      }
+      // the part of the face beyond the blend takes off lies on the side the blend faces out to:
+      // the side of the material taken off, read at the contact the side had on the extended face
+      const ChFiDS_FaceInterference& anOld = aSD->Interference(aOnS);
+      const double aMidOld = 0.5 * (anOld.FirstParameter() + anOld.LastParameter());
+      const gp_Pnt2d anOldOnBlend = anOld.PCurveOnSurf()->Value(aMidOld);
+      gp_Pnt aContact;
+      gp_Vec aDU, aDV;
+      aBlend->D1(anOldOnBlend.X(), anOldOnBlend.Y(), aContact, aDU, aDV);
+      gp_Vec aBlendNormal = aDU.Crossed(aDV);
+      const gp_Pnt2d anOldOnFace = anOld.PCurveOnFace()->Value(aMidOld);
+      gp_Pnt aOnFace;
+      gp_Vec aFU, aFV;
+      BRep_Tool::Surface(anOver->Face)->D1(anOldOnFace.X(), anOldOnFace.Y(), aOnFace, aFU, aFV);
+      gp_Vec aFaceOut = aFU.Crossed(aFV);
+      if (anOver->Face.Orientation() == TopAbs_REVERSED)
+      {
+        aFaceOut.Reverse();
+      }
+      if (aBlendNormal.Dot(aFaceOut) < 0.0)
+      {
+        aBlendNormal.Reverse();
+      }
+      const double   aMid = 0.5 * (aLine->FirstParameter() + aLine->LastParameter());
+      const gp_Pnt2d anOnBlendMid = anOnBlend->Value(aMid);
+      gp_Pnt         aMidAt;
+      aBlend->D1(anOnBlendMid.X(), anOnBlendMid.Y(), aMidAt, aDU, aDV);
+      gp_Vec aRemoved = aDU.Crossed(aDV);
+      if (aRemoved.Dot(aBlendNormal) < 0.0)
+      {
+        aRemoved.Reverse();
+      }
+      ChFiDS_FaceInterference& anFI = aSD->ChangeInterference(aOnS);
+      anFI.SetInterference(theDS.AddCurve(TopOpeBRepDS_Curve(aLine, std::max(aReached, theTol3d))),
+                           ChFi3d_KeptTransition(aBeyondFace, aLine, anOnBeyond, aMid, aRemoved),
+                           anOnBeyond,
+                           anOnBlend);
+      anFI.SetFirstParameter(aLine->FirstParameter());
+      anFI.SetLastParameter(aLine->LastParameter());
+      if (aOnS == 1)
+      {
+        aSD->ChangeIndexOfS1(theDS.AddShape(aBeyondFace));
+        aSD->SetIndexOfC1(0);
+      }
+      else
+      {
+        aSD->ChangeIndexOfS2(theDS.AddShape(aBeyondFace));
+        aSD->SetIndexOfC2(0);
+      }
+      // the ends of the side: where the sections cross the face beyond; the one at the edge the
+      // contact ran off at stays on it
+      for (const bool isFirst : {true, false})
+      {
+        ChFiDS_CommonPoint& anEnd = aSD->ChangeVertex(isFirst, aOnS);
+        if (anEnd.IsOnArc() && anEnd.Arc().IsSame(anOver->Edge))
+        {
+          continue;
+        }
+        const double aParameter = anEnd.Parameter();
+        anEnd.Reset();
+        anEnd.SetPoint(isFirst ? aStartAt : anEndAt);
+        anEnd.SetParameter(aParameter);
+        anEnd.SetTolerance(std::max(aReached, theTol3d));
+      }
+    }
+  }
+}
 //=================================================================================================
 
 void ChFi3d_Builder::PerformSetOfSurf(occ::handle<ChFiDS_Stripe>& Stripe, const bool Simul)
@@ -4488,6 +4790,7 @@ void ChFi3d_Builder::PerformSetOfSurf(occ::handle<ChFiDS_Stripe>& Stripe, const 
 
   if (!Simul)
   {
+    ChFi3d_LayOnBeyond(Stripe, DStr, myEFMap, myOverflowed, tolapp3d, tol2d);
     ChFi3d_EndStoppedAtPoint(Stripe, DStr, tolesp, tolapp3d);
     ChFi3d_PerformStoppedEnd(Stripe, DStr, myEFMap, myVDataMap, myEVIMap, tolesp, tolapp3d, tol2d);
     ChFi3d_MakeExtremities(Stripe, DStr, myEFMap, tolapp3d, tol2d);
