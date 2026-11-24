@@ -15,20 +15,27 @@
 // commercial license or contractual agreement.
 
 #include <Adaptor2d_Curve2d.hxx>
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
 #include <Blend_FuncInv.hxx>
 #include <BRepBlend_Line.hxx>
+#include <BRepGProp.hxx>
 #include <BRepLib.hxx>
 #include <BRepTopAdaptor_TopolTool.hxx>
+#include <BRep_Tool.hxx>
 #include <ChFi3d_Builder.hxx>
 #include <ChFi3d_Builder_0.hxx>
 #include <ChFiDS_CommonPoint.hxx>
 #include <ChFiDS_SurfData.hxx>
 #include <NCollection_Sequence.hxx>
 #include <NCollection_HSequence.hxx>
+#include <NCollection_IndexedDataMap.hxx>
 #include <ChFiDS_Stripe.hxx>
 #include <NCollection_List.hxx>
 #include <ChFiDS_Spine.hxx>
 #include <Geom2d_Curve.hxx>
+#include <GCPnts_AbscissaPoint.hxx>
+#include <GProp_GProps.hxx>
 #include <gp_Pnt2d.hxx>
 #include <Precision.hxx>
 #include <ShapeFix.hxx>
@@ -39,6 +46,8 @@
 #include <NCollection_Map.hxx>
 #include <TopAbs_ShapeEnum.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopExp.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
@@ -52,6 +61,8 @@
 #include <TopOpeBRepDS_HDataStructure.hxx>
 #include <TopOpeBRepDS_Interference.hxx>
 #include <TopOpeBRepDS_PointIterator.hxx>
+
+#include <cstring>
 
 #ifdef OCCT_DEBUG
   #include <OSD_Chronometer.hxx>
@@ -122,10 +133,16 @@ static void CompleteDS(TopOpeBRepDS_DataStructure& DStr, const TopoDS_Shape& S)
   // set the range on the DS Curves
   for (int ic = 1; ic <= DStr.NbCurves(); ic++)
   {
-    double parmin = RealLast(), parmax = RealFirst();
     const NCollection_List<occ::handle<TopOpeBRepDS_Interference>>& LI =
       DStr.CurveInterferences(ic);
-    for (TopOpeBRepDS_PointIterator it(LI); it.More(); it.Next())
+    TopOpeBRepDS_PointIterator it(LI);
+    if (!it.More())
+    {
+      continue;
+    }
+
+    double parmin = it.Parameter(), parmax = parmin;
+    for (it.Next(); it.More(); it.Next())
     {
       double par = it.Parameter();
       parmin     = std::min(parmin, par);
@@ -171,6 +188,80 @@ void ChFi3d_Builder::ExtentAnalyse()
         break;
     }
   }
+}
+
+//=================================================================================================
+
+//! how many edges of the shells of theShape bound one face only, seams and degenerated edges aside
+static int ChFi3d_FreeEdges(const TopoDS_Shape& theShape)
+{
+  NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>
+    anEdgeFaces;
+  TopExp::MapShapesAndAncestors(theShape, TopAbs_EDGE, TopAbs_FACE, anEdgeFaces);
+  int aFree = 0;
+  for (int i = 1; i <= anEdgeFaces.Extent(); ++i)
+  {
+    const TopoDS_Edge& anEdge = TopoDS::Edge(anEdgeFaces.FindKey(i));
+    if (BRep_Tool::Degenerated(anEdge) || anEdgeFaces(i).Extent() != 1)
+    {
+      continue;
+    }
+    if (!BRep_Tool::IsClosed(anEdge, TopoDS::Face(anEdgeFaces(i).First())))
+    {
+      ++aFree;
+    }
+  }
+  return aFree;
+}
+
+//=================================================================================================
+
+//! whether theResult of a blend of theInput holds together: no plane face of no or negative area (a
+//! face laid inside out where blends met across a face they ate whole: a step rounded 4 gave its
+//! wall -80 mm^2), no wire whose edges sum to less than theTol3d (the four edges of two ulp a cube
+//! of 10 rounded 5 on its top edges left at one vertex), and, where theInput is closed, no edge
+//! bounding one face only
+static bool ChFi3d_ResultHolds(const TopoDS_Shape& theInput,
+                               const TopoDS_Shape& theResult,
+                               const double        theTol3d)
+{
+  for (TopExp_Explorer aFaceExp(theResult, TopAbs_FACE); aFaceExp.More(); aFaceExp.Next())
+  {
+    const TopoDS_Face& aFace = TopoDS::Face(aFaceExp.Current());
+    if (BRepAdaptor_Surface(aFace, false).GetType() == GeomAbs_Plane)
+    {
+      GProp_GProps aProps;
+      BRepGProp::SurfaceProperties(aFace, aProps);
+      if (aProps.Mass() <= theTol3d * theTol3d)
+      {
+        return false;
+      }
+    }
+    for (TopExp_Explorer aWireExp(aFace, TopAbs_WIRE); aWireExp.More(); aWireExp.Next())
+    {
+      double aLength = 0.0;
+      for (TopExp_Explorer anEdgeExp(aWireExp.Current(), TopAbs_EDGE); anEdgeExp.More();
+           anEdgeExp.Next())
+      {
+        const TopoDS_Edge& anEdge = TopoDS::Edge(anEdgeExp.Current());
+        if (!BRep_Tool::Degenerated(anEdge))
+        {
+          aLength += GCPnts_AbscissaPoint::Length(BRepAdaptor_Curve(anEdge));
+        }
+        if (aLength >= theTol3d)
+        {
+          break;
+        }
+      }
+      if (aLength < theTol3d)
+      {
+        return false;
+      }
+    }
+  }
+  // a sheet or an open shell has edges bounding one face, and a blend ending on them adds the ends
+  // of its own: only a body closed before is held to staying closed
+  return ChFi3d_FreeEdges(theInput) > 0 || ChFi3d_FreeEdges(theResult) == 0;
 }
 
 //=================================================================================================
@@ -400,15 +491,20 @@ void ChFi3d_Builder::Compute()
 #ifdef OCCT_DEBUG
           std::cout << "EXCEPTION Fillets compute " << anException << std::endl;
 #endif
-          // The stripes met here may carry no spine any more: the words are kept only beside a live one. Both of
-          // the pair are named, each with the status of crossing: the one walked first is not the one to blame more
-          // than the other (measured: of two roundings R6 and R1 crossing, the one walked first is the edge of R1).
+          // The stripes met here may carry no spine any more: the words are kept only beside a live
+          // one. Both of the pair are named, each with the status of crossing: the one walked first
+          // is not the one to blame more than the other (measured: of two roundings R6 and R1
+          // crossing, the one walked first is the edge of R1). a face eaten to a point by the two
+          // is no crossing of theirs
+          const ChFiDS_ErrorStatus aStatus =
+            std::strcmp(anException.what(), THE_FACE_EATEN_TO_A_POINT) == 0 ? ChFiDS_FaceEaten
+                                                                            : ChFiDS_StripesCross;
           for (const occ::handle<ChFiDS_Stripe>& crossed : {st, aCheckStripe})
           {
             if (!crossed->Spine().IsNull())
             {
               crossed->Spine()->SetErrorMessage(anException.what());
-              crossed->Spine()->SetErrorStatus(ChFiDS_StripesCross);
+              crossed->Spine()->SetErrorStatus(aStatus);
             }
             bool listed = false;
             for (NCollection_List<occ::handle<ChFiDS_Stripe>>::Iterator bad(badstripes); bad.More(); bad.Next())
@@ -581,7 +677,40 @@ void ChFi3d_Builder::Compute()
           }
         }
       }
-      else
+      // a result merged from blends that meet across a face eaten whole is built, but may come out
+      // with a plane face turned inside out, a loop of edges of no length or a hole in its shell:
+      // such a result is refused, not given
+      bool aHolds = true;
+      if (!hasresult)
+      {
+        try
+        {
+          OCC_CATCH_SIGNALS
+          aHolds = ChFi3d_ResultHolds(myShape, myShapeResult, tolapp3d);
+        }
+        catch (Standard_Failure const&)
+        {
+          // a result whose faces or edges cannot be measured is no result to give
+          aHolds = false;
+        }
+      }
+      if (!aHolds)
+      {
+        // which of the blends ate the face cannot be told from the body: every contour is named,
+        // with the words; the contours are the stripes up to the first with no spine, as they are
+        // counted (`NbElements`)
+        for (NCollection_List<occ::handle<ChFiDS_Stripe>>::Iterator anEaten(myListStripe);
+             anEaten.More() && !anEaten.Value()->Spine().IsNull();
+             anEaten.Next())
+        {
+          anEaten.Value()->Spine()->SetErrorMessage(
+            "the blends meeting across a face they eat leave no sound body");
+          anEaten.Value()->Spine()->SetErrorStatus(ChFiDS_FaceEaten);
+          badstripes.Append(anEaten.Value());
+        }
+        hasresult = true;
+      }
+      if (hasresult)
       {
         done = false;
         B1.MakeCompound(TopoDS::Compound(badShape));

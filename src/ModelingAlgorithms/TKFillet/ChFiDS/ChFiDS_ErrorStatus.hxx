@@ -26,7 +26,11 @@ enum ChFiDS_ErrorStatus
   ChFiDS_StartsolFailure,
   ChFiDS_TwistedSurface,
   //! The stripe was built, and it crosses the stripe of a neighbouring contour: both of the pair carry this status.
-  ChFiDS_StripesCross
+  ChFiDS_StripesCross,
+  //! The stripes were built and merged, and the blends meeting across a face they ate whole left no
+  //! sound body (a plane face turned inside out, a loop of no length, a hole in the shell): every
+  //! contour carries this status.
+  ChFiDS_FaceEaten
 };
 
 #endif // _ChFiDS_ErrorStatus_HeaderFile

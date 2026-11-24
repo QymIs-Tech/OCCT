@@ -34,6 +34,7 @@
 #include <Extrema_LocateExtCC.hxx>
 #include <GCPnts_AbscissaPoint.hxx>
 #include <Geom2dInt_GInter.hxx>
+#include <IntRes2d_IntersectionSegment.hxx>
 #include <Geom2d_BezierCurve.hxx>
 #include <Geom2d_BSplineCurve.hxx>
 #include <Geom2d_Circle.hxx>
@@ -77,6 +78,9 @@
 #include <TopoDS_Vertex.hxx>
 #include <TopOpeBRepDS_InterferenceIterator.hxx>
 #include <TopOpeBRepDS_SolidSurfaceInterference.hxx>
+
+#include <algorithm>
+#include <cmath>
 
 #ifdef OCCT_DEBUG
 extern bool   ChFi3d_GetcontextFORCEBLEND();
@@ -2784,7 +2788,11 @@ void ChFi3d_FilDS(const int                         SolidIndex,
         if (ChFi3d_Contains(DStr.ShapeInterferences(Iarc1), Iarc1, Ipoin1)
             && (V1.TransitionOnArc() != V3.TransitionOnArc()))
         {
-          Interfp1 = ChFi3d_FilPointInDS(V1.TransitionOnArc(), Iarc1, Ipoin1, V1.ParameterOnArc());
+          Interfp1 = ChFi3d_FilPointInDS(V1.TransitionOnArc(),
+                                         Iarc1,
+                                         Ipoin1,
+                                         V1.ParameterOnArc(),
+                                         V1.IsVertex());
           DStr.ChangeShapeInterferences(V1.Arc()).Append(Interfp1);
         }
       }
@@ -2796,7 +2804,11 @@ void ChFi3d_FilDS(const int                         SolidIndex,
         if (ChFi3d_Contains(DStr.ShapeInterferences(Iarc2), Iarc2, Ipoin2)
             && (V2.TransitionOnArc() != V4.TransitionOnArc()))
         {
-          Interfp2 = ChFi3d_FilPointInDS(V2.TransitionOnArc(), Iarc2, Ipoin2, V2.ParameterOnArc());
+          Interfp2 = ChFi3d_FilPointInDS(V2.TransitionOnArc(),
+                                         Iarc2,
+                                         Ipoin2,
+                                         V2.ParameterOnArc(),
+                                         V2.IsVertex());
           DStr.ChangeShapeInterferences(V2.Arc()).Append(Interfp2);
         }
       }
@@ -3473,18 +3485,183 @@ void ChFi3d_FilDS(const int                         SolidIndex,
 }
 
 //=======================================================================
-// function : StripeEdgeInter
-// purpose  : This function examines two stripes for an intersection
-//           between curves of interference with faces. If the intersection
-//           exists, it will cause bad result, so it's better to quit.
-// remark   : If someone somewhen computes the interference between stripes,
-//           this function will become useless.
-// author   : akm, 06/02/02. Against bug OCC119.
+
+bool ChFi3d_HasTransversalIntersection(const Geom2dInt_GInter& theIntersector)
+{
+  for (int anIndex = 1; anIndex <= theIntersector.NbPoints(); ++anIndex)
+  {
+    const IntRes2d_IntersectionPoint& aPoint      = theIntersector.Point(anIndex);
+    const IntRes2d_TypeTrans          aFirstType  = aPoint.TransitionOfFirst().TransitionType();
+    const IntRes2d_TypeTrans          aSecondType = aPoint.TransitionOfSecond().TransitionType();
+    if (aFirstType == IntRes2d_In || aFirstType == IntRes2d_Out || aSecondType == IntRes2d_In
+        || aSecondType == IntRes2d_Out)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
 //=======================================================================
+
+static bool ChFi3d_HasCompleteCoincidence(const Geom2dInt_GInter&    theIntersector,
+                                          const Geom2dAdaptor_Curve& theFirstCurve,
+                                          const Geom2dAdaptor_Curve& theSecondCurve,
+                                          const double               theTolerance,
+                                          bool*                      theIsReversed)
+{
+  if (theIntersector.NbSegments() != 1)
+  {
+    return false;
+  }
+
+  const IntRes2d_IntersectionSegment& aSegment = theIntersector.Segment(1);
+  if (!aSegment.HasFirstPoint() || !aSegment.HasLastPoint())
+  {
+    return false;
+  }
+
+  const double aFirstOnFirst  = aSegment.FirstPoint().ParamOnFirst();
+  const double aLastOnFirst   = aSegment.LastPoint().ParamOnFirst();
+  const double aFirstOnSecond = aSegment.FirstPoint().ParamOnSecond();
+  const double aLastOnSecond  = aSegment.LastPoint().ParamOnSecond();
+  const bool   isComplete =
+    std::abs(std::min(aFirstOnFirst, aLastOnFirst) - theFirstCurve.FirstParameter()) <= theTolerance
+    && std::abs(std::max(aFirstOnFirst, aLastOnFirst) - theFirstCurve.LastParameter())
+         <= theTolerance
+    && std::abs(std::min(aFirstOnSecond, aLastOnSecond) - theSecondCurve.FirstParameter())
+         <= theTolerance
+    && std::abs(std::max(aFirstOnSecond, aLastOnSecond) - theSecondCurve.LastParameter())
+         <= theTolerance;
+  if (isComplete && theIsReversed != nullptr)
+  {
+    *theIsReversed = (aLastOnFirst - aFirstOnFirst) * (aLastOnSecond - aFirstOnSecond) < 0.0;
+  }
+  return isComplete;
+}
+
+//=======================================================================
+
+bool ChFi3d_HasCommonEndpoint(const Geom2dInt_GInter&    theIntersector,
+                              const Geom2dAdaptor_Curve& theFirstCurve,
+                              const Geom2dAdaptor_Curve& theSecondCurve,
+                              const double               theTolerance,
+                              bool&                      theFirstCurveStart,
+                              bool&                      theSecondCurveStart)
+{
+  const auto isEndpoint = [theTolerance](const double               theParameter,
+                                         const Geom2dAdaptor_Curve& theCurve,
+                                         bool&                      theCurveStart) {
+    if (std::abs(theParameter - theCurve.FirstParameter()) <= theTolerance)
+    {
+      theCurveStart = true;
+      return true;
+    }
+    if (std::abs(theParameter - theCurve.LastParameter()) <= theTolerance)
+    {
+      theCurveStart = false;
+      return true;
+    }
+    return false;
+  };
+
+  for (int anIndex = 1; anIndex <= theIntersector.NbPoints(); ++anIndex)
+  {
+    const IntRes2d_IntersectionPoint& aPoint = theIntersector.Point(anIndex);
+    if (isEndpoint(aPoint.ParamOnFirst(), theFirstCurve, theFirstCurveStart)
+        && isEndpoint(aPoint.ParamOnSecond(), theSecondCurve, theSecondCurveStart))
+    {
+      return true;
+    }
+  }
+
+  for (int anIndex = 1; anIndex <= theIntersector.NbSegments(); ++anIndex)
+  {
+    const IntRes2d_IntersectionSegment& aSegment = theIntersector.Segment(anIndex);
+    if (!aSegment.HasFirstPoint() || !aSegment.HasLastPoint())
+    {
+      continue;
+    }
+    const IntRes2d_IntersectionPoint& aFirstPoint = aSegment.FirstPoint();
+    const IntRes2d_IntersectionPoint& aLastPoint  = aSegment.LastPoint();
+    if (std::abs(aFirstPoint.ParamOnFirst() - aLastPoint.ParamOnFirst()) > theTolerance
+        || std::abs(aFirstPoint.ParamOnSecond() - aLastPoint.ParamOnSecond()) > theTolerance)
+    {
+      continue;
+    }
+    if (isEndpoint(aFirstPoint.ParamOnFirst(), theFirstCurve, theFirstCurveStart)
+        && isEndpoint(aFirstPoint.ParamOnSecond(), theSecondCurve, theSecondCurveStart))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+//=================================================================================================
+
+//! The words of the refusal of a face eaten to a point by the blends meeting on it, read back to
+//! name the status.
+const char* const THE_FACE_EATEN_TO_A_POINT = "StripeEdgeInter : a face eaten to a point";
+
+//=================================================================================================
+
+//! whether the middle of the line of contact theFI of a blend on theFace stands on an edge theOther
+//! rounds
+static bool ChFi3d_ContactRunsAlong(const ChFiDS_FaceInterference&    theFI,
+                                    const TopoDS_Face&                theFace,
+                                    const occ::handle<ChFiDS_Stripe>& theOther,
+                                    const double                      theTol2d)
+{
+  const occ::handle<ChFiDS_Spine>& aSpine = theOther->Spine();
+  if (aSpine.IsNull())
+  {
+    return false;
+  }
+  const gp_Pnt2d aMid2d =
+    theFI.PCurveOnFace()->Value(0.5 * (theFI.FirstParameter() + theFI.LastParameter()));
+  const gp_Pnt aMid = BRep_Tool::Surface(theFace)->Value(aMid2d.X(), aMid2d.Y());
+  // the middle of a line of contact laid on an edge stands off it by the tolerance of the walk that
+  // laid it, some tenfold that of the face (the wall rounded R2 on both edges: 1e-6 off for a face
+  // of 1e-7)
+  const double aTol = std::max(theTol2d, BRep_Tool::Tolerance(theFace)) * 10.0;
+  for (int i = 1; i <= aSpine->NbEdges(); ++i)
+  {
+    double                         aFirst = 0.0, aLast = 0.0;
+    const occ::handle<Geom_Curve>& aCurve = BRep_Tool::Curve(aSpine->Edges(i), aFirst, aLast);
+    if (aCurve.IsNull())
+    {
+      continue;
+    }
+    GeomAPI_ProjectPointOnCurve aProj(aMid, aCurve, aFirst, aLast);
+    if (aProj.NbPoints() > 0 && aProj.LowerDistance() <= aTol)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+//=================================================================================================
+
+//! whether a line of contact of a blend on a face stands at one place there: its ends and its
+//! middle within theTol2d of one another - a closed line (the contact of a rounded rim, a whole
+//! circle) has its ends together and its middle across
+static bool ChFi3d_ContactIsAPoint(const ChFiDS_FaceInterference& theFI, const double theTol2d)
+{
+  const occ::handle<Geom2d_Curve>& aCurve = theFI.PCurveOnFace();
+  const gp_Pnt2d                   aFirst = aCurve->Value(theFI.FirstParameter());
+  const gp_Pnt2d aMiddle = aCurve->Value(0.5 * (theFI.FirstParameter() + theFI.LastParameter()));
+  return aFirst.Distance(aCurve->Value(theFI.LastParameter())) <= theTol2d
+         && aFirst.Distance(aMiddle) <= theTol2d;
+}
+
+//=================================================================================================
+
 void ChFi3d_StripeEdgeInter(const occ::handle<ChFiDS_Stripe>& theStripe1,
                             const occ::handle<ChFiDS_Stripe>& theStripe2,
-                            TopOpeBRepDS_DataStructure& /*DStr*/,
-                            const double tol2d)
+                            TopOpeBRepDS_DataStructure&       DStr,
+                            const double                      tol2d)
 {
   // Do not check the stripeshaving common corner points
   for (int iSur1 = 1; iSur1 <= 2; iSur1++)
@@ -3524,23 +3701,28 @@ void ChFi3d_StripeEdgeInter(const occ::handle<ChFiDS_Stripe>& theStripe1,
 
       // Find those FaceInterferences able to intersect
       ChFiDS_FaceInterference aFI1, aFI2;
+      int                     aShared = 0;
       if (Ishape11 == Ishape21)
       {
+        aShared = Ishape11;
         aFI1 = aDat1->InterferenceOnS1();
         aFI2 = aDat2->InterferenceOnS1();
       }
       else if (Ishape11 == Ishape22)
       {
+        aShared = Ishape11;
         aFI1 = aDat1->InterferenceOnS1();
         aFI2 = aDat2->InterferenceOnS2();
       }
       else if (Ishape12 == Ishape21)
       {
+        aShared = Ishape12;
         aFI1 = aDat1->InterferenceOnS2();
         aFI2 = aDat2->InterferenceOnS1();
       }
       else if (Ishape12 == Ishape22)
       {
+        aShared = Ishape12;
         aFI1 = aDat1->InterferenceOnS2();
         aFI2 = aDat2->InterferenceOnS2();
       }
@@ -3557,6 +3739,35 @@ void ChFi3d_StripeEdgeInter(const occ::handle<ChFiDS_Stripe>& theStripe1,
         // Do not waste time on degenerates
         continue;
       }
+      // A line of contact whose ends stand within tol2d on the face is a point, not a line: blends
+      // meeting from every side of a face eaten whole leave their lines two ulp long there (a cube
+      // of 10, its four top edges rounded 5). Two such points at one place make the face a loop of
+      // edges of no length, which neither merges nor walks; the face eaten to a point is refused,
+      // and a lone point is passed over as the degenerates above are.
+      const bool aPoint1 = ChFi3d_ContactIsAPoint(aFI1, tol2d);
+      const bool aPoint2 = ChFi3d_ContactIsAPoint(aFI2, tol2d);
+      if (aPoint1 && aPoint2
+          && aFI1.PCurveOnFace()
+                 ->Value(aFI1.FirstParameter())
+                 .Distance(aFI2.PCurveOnFace()->Value(aFI2.FirstParameter()))
+               <= tol2d)
+      {
+        throw StdFail_NotDone(THE_FACE_EATEN_TO_A_POINT);
+      }
+      if (aPoint1 || aPoint2)
+      {
+        continue;
+      }
+      // a blend whose line of contact on the face they share runs along an edge the other blend
+      // rounds has eaten that edge: two edges of a wall as thick as the radius rounded R2 each, the
+      // line of each lands on the other, and the merge kept one of them - 382.83 mm^3 for both
+      // asked, the body of the one. Such blends cross.
+      const TopoDS_Face aSharedFace = TopoDS::Face(DStr.Shape(aShared));
+      if (ChFi3d_ContactRunsAlong(aFI1, aSharedFace, theStripe2, tol2d)
+          || ChFi3d_ContactRunsAlong(aFI2, aSharedFace, theStripe1, tol2d))
+      {
+        throw StdFail_NotDone("StripeEdgeInter : each blend reaches the edge the other rounds");
+      }
       // Examine for intersections
       Geom2dAdaptor_Curve aPCurve1(aFI1.PCurveOnFace(),
                                    aFI1.FirstParameter(),
@@ -3565,9 +3776,28 @@ void ChFi3d_StripeEdgeInter(const occ::handle<ChFiDS_Stripe>& theStripe1,
                                    aFI2.FirstParameter(),
                                    aFI2.LastParameter());
       anIntersector.Perform(aPCurve1, aPCurve2, tol2d, Precision::PConfusion());
-      if (anIntersector.NbSegments() > 0 || anIntersector.NbPoints() > 0)
+      bool isReversed = false;
+      if (ChFi3d_HasCompleteCoincidence(anIntersector, aPCurve1, aPCurve2, tol2d, &isReversed))
+      {
+        DStr.MergeEquivalentCurves(aFI1.LineIndex(), aFI2.LineIndex(), isReversed);
+      }
+      if (ChFi3d_HasTransversalIntersection(anIntersector))
       {
         throw StdFail_NotDone("StripeEdgeInter : fillets have too big radiuses");
+      }
+      bool isFirstCurveStart  = false;
+      bool isSecondCurveStart = false;
+      if (ChFi3d_HasCommonEndpoint(anIntersector,
+                                   aPCurve1,
+                                   aPCurve2,
+                                   tol2d,
+                                   isFirstCurveStart,
+                                   isSecondCurveStart))
+      {
+        DStr.MergeEquivalentCurvePoints(aFI1.LineIndex(),
+                                        isFirstCurveStart,
+                                        aFI2.LineIndex(),
+                                        isSecondCurveStart);
       }
     }
   }

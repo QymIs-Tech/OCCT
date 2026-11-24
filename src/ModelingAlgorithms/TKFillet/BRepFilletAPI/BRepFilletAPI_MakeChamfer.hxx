@@ -79,9 +79,9 @@ public:
   //! Returns the IV'th vertex where the computation failed, for IV in [1.. NbFaultyVertices], as a fillet tells it.
   Standard_EXPORT TopoDS_Vertex FaultyVertex(const int IV) const;
 
-  //! Returns the status of the contour IC: ChFiDS_StartsolFailure where the computation cannot start, perhaps the
-  //! distance is too big; ChFiDS_TwistedSurface, ChFiDS_WalkingFailure, ChFiDS_StripesCross, ChFiDS_Error as for a
-  //! fillet.
+  //! Returns the status of the contour IC: ChFiDS_StartsolFailure where the computation cannot
+  //! start, perhaps the distance is too big; ChFiDS_TwistedSurface, ChFiDS_WalkingFailure,
+  //! ChFiDS_StripesCross, ChFiDS_FaceEaten, ChFiDS_Error as for a fillet.
   Standard_EXPORT ChFiDS_ErrorStatus StripeStatus(const int IC) const;
 
   //! Returns the words of the failure at the IV'th faulty vertex; empty when the computation said nothing.
