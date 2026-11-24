@@ -1501,8 +1501,14 @@ void BRepOffset_Inter3d::ContextIntByArc(
       LInt2.Clear();
       TopAbs_Orientation anOri1, anOri2;
       BRepOffset_Tool::OrientSection(OE, CF, OF1, anOri1, anOri2);
-      //    if (mySide == TopAbs_OUT);
-      anOri1 = TopAbs::Reverse(anOri1);
+      // the section is turned for a cap whose walls run away from it (a convex cap, its side the
+      // side of the offset) and kept for one they run towards (the bottom of a pocket opened and
+      // walled 1 outward came out the body unchanged: the offset edge cut from the cap side with its
+      // vertices the other way round, no wall and no ring closed)
+      if (InSide == (mySide == TopAbs_OUT))
+      {
+        anOri1 = TopAbs::Reverse(anOri1);
+      }
       LInt1.First().Orientation(anOri1);
       Store(CF, OF1, LInt1, LInt2);
 
@@ -1558,8 +1564,11 @@ void BRepOffset_Inter3d::ContextIntByArc(
             LInt2.Clear();
             TopAbs_Orientation O1, O2;
             BRepOffset_Tool::OrientSection(OE, CF, OF1, O1, O2);
-            //            if (mySide == TopAbs_OUT);
-            O1 = TopAbs::Reverse(O1);
+            // turned as the section of the cap above
+            if (InSide == (mySide == TopAbs_OUT))
+            {
+              O1 = TopAbs::Reverse(O1);
+            }
             LInt1.First().Orientation(O1);
             Store(CF, OF1, LInt1, LInt2);
           }
