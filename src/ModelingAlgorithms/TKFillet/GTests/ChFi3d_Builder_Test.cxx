@@ -1185,6 +1185,29 @@ TEST(ChFi3d_BuilderTest, APartOfAnEdgeCutByVerticesInsideWholeFacesRoundsBetween
   EXPECT_NEAR(Volume(anInner.Shape()), 2500.0 + 10.0 * anArea, 1.e-6);
 }
 
+// A part of an edge cut by vertices inside whole faces rounds between flat caps with a radius of
+// its own at each end: the top front edge of a box 20 x 10 x 10 cut at x = 5 and 15, its middle
+// rounded from R1.5 to R2.5 (the kernel's law 1.5 + 3 t^2 - 2 t^3 between two radii), takes off the
+// section (1 - pi/4) r^2 integrated over 10: 2000 - (1 - pi/4) 10 (2.25 + 1.5 + 13/35) = 1991.155...
+// left, sound. Red: the walk ran past both vertices, inside faces that go on, and both corners failed.
+TEST(ChFi3d_BuilderTest, APartOfAnEdgeCutByVerticesInsideWholeFacesTakesAVariedRadius)
+{
+  const SplitEdge aCut = SplitByVertices(BRepPrimAPI_MakeBox(20.0, 10.0, 10.0).Shape(),
+                                         gp_Pnt(5.0, 0.0, 10.0),
+                                         gp_Pnt(15.0, 0.0, 10.0),
+                                         gp_Pnt(10.0, 0.0, 10.0));
+  ASSERT_FALSE(aCut.Middle.IsNull());
+  BRepFilletAPI_MakeFillet aRound(aCut.Body);
+  aRound.SetTangentPropagation(false);
+  aRound.Add(1.0, aCut.Middle);
+  aRound.SetRadius(1.5, 2.5, 1, 1);
+  aRound.Build();
+  ASSERT_TRUE(aRound.IsDone()) << aRound.NbFaultyVertices() << " corners failed";
+  EXPECT_TRUE(BRepCheck_Analyzer(aRound.Shape()).IsValid());
+  const double aWant = 2000.0 - (1.0 - M_PI / 4.0) * 10.0 * (2.25 + 1.5 + 13.0 / 35.0);
+  EXPECT_NEAR(Volume(aRound.Shape()), aWant, 1.e-3);
+}
+
 // An arc alone in a tangent chain rounds between its stops: the arc of the rounded upright of the
 // box, at (15 + 5/sqrt2, 15 + 5/sqrt2, 20), rounded R1 with the lines on from it not taken, builds
 // sound and takes off the section swept round the axis of the upright, 7891.088899 left

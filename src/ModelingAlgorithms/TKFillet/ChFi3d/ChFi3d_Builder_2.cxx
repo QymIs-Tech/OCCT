@@ -4108,11 +4108,16 @@ static void ChFi3d_EndStoppedAtPoint(occ::handle<ChFiDS_Stripe>& Stripe,
       continue;
     }
     const double aT = std::min(std::max(aEnd, v0), v1);
-    if (aSurf->Value(u0, aT).Distance(aSurf->Value(u1, aT)) > tol3d)
+    // the section is a point at the vertex, or a full section the walking carried on past it inside
+    // faces that go on (a box of 20, its top front edge cut by vertices at 5 and 15 and rounded from
+    // R1.5 to R2.5 between them, was walked over 4.9 .. 15.1; both corners then found no arc to end
+    // on and failed): the stripe ends there
+    const bool aToPoint = aSurf->Value(u0, aT).Distance(aSurf->Value(u1, aT)) <= tol3d;
+    const bool aPast    = isFirst ? aSD->FirstSpineParam() < aEnd - tolesp : aSD->LastSpineParam() > aEnd + tolesp;
+    if (!aToPoint && !aPast)
     {
       continue;
     }
-    // the section is a point at the vertex: the stripe ends there
     if (isFirst)
     {
       for (int k = 1; k < aK; k++)
@@ -4139,6 +4144,20 @@ static void ChFi3d_EndStoppedAtPoint(occ::handle<ChFiDS_Stripe>& Stripe,
       aEndSD->LastSpineParam(aT);
       aEndSD->ChangeInterferenceOnS1().SetLastParameter(aT);
       aEndSD->ChangeInterferenceOnS2().SetLastParameter(aT);
+    }
+    if (!aToPoint)
+    {
+      // the section across the vertex: its ends inside the faces, the cap laid on it
+      for (int aOnS = 1; aOnS <= 2; aOnS++)
+      {
+        const gp_Pnt2d      aUV = aEndSD->Interference(aOnS).PCurveOnSurf()->Value(aT);
+        ChFiDS_CommonPoint& aCP = aEndSD->ChangeVertex(isFirst, aOnS);
+        aCP.Reset();
+        aCP.SetPoint(aSurf->Value(aUV.X(), aUV.Y()));
+        aCP.SetParameter(aT);
+        aCP.SetTolerance(tol3d);
+      }
+      continue;
     }
     const TopoDS_Vertex aVtx = isFirst ? sp->FirstVertex() : sp->LastVertex();
     const gp_Pnt        aPV  = BRep_Tool::Pnt(aVtx);
