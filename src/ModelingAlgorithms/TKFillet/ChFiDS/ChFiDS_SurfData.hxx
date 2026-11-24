@@ -21,11 +21,32 @@
 
 #include <ChFiDS_CommonPoint.hxx>
 #include <ChFiDS_FaceInterference.hxx>
+#include <Geom2d_Curve.hxx>
+#include <Geom_Curve.hxx>
 #include <gp_Pnt2d.hxx>
 #include <Standard_Real.hxx>
 #include <Standard_Integer.hxx>
 #include <TopAbs_Orientation.hxx>
 #include <Standard_Transient.hxx>
+
+//! A STEP AT AN END OF A SURFACE: the section of the surface at that end crosses, beyond the point
+//! of its side OnS, a face Face (its index in the data structure) - the face beyond the edge the side
+//! ran off at, the end of a lip whose next surface lies on another face from the point where its own
+//! section crosses that face. Curve runs on the surface from the point of the side to that point
+//! (OnSurf, from First to Last), and on the face (OnFace) with the transition Transition of the face
+//! across it. Face 0: no step.
+struct ChFiDS_SideStep
+{
+  int                       Face = 0;
+  int                       OnS  = 0;
+  occ::handle<Geom_Curve>   Curve;
+  occ::handle<Geom2d_Curve> OnSurf;
+  occ::handle<Geom2d_Curve> OnFace;
+  double                    First      = 0.0;
+  double                    Last       = 0.0;
+  double                    Tolerance  = 0.0;
+  TopAbs_Orientation        Transition = TopAbs_FORWARD;
+};
 
 //! data structure for all information related to the
 //! fillet and to 2 faces vis a vis
@@ -149,6 +170,15 @@ public:
 
   void TwistOnS2(const bool T);
 
+  //! The step at the first (theIsFirst) or the last end (ChFiDS_SideStep); its Face 0 where none.
+  const ChFiDS_SideStep& Step(const bool theIsFirst) const { return theIsFirst ? myFirstStep : myLastStep; }
+
+  //! Sets the step at the first (theIsFirst) or the last end.
+  void SetStep(const bool theIsFirst, const ChFiDS_SideStep& theStep)
+  {
+    (theIsFirst ? myFirstStep : myLastStep) = theStep;
+  }
+
   DEFINE_STANDARD_RTTIEXT(ChFiDS_SurfData, Standard_Transient)
 
 private:
@@ -177,6 +207,8 @@ private:
   bool                            twistons1;
   bool                            twistons2;
   TopAbs_Orientation              orientation;
+  ChFiDS_SideStep                 myFirstStep;
+  ChFiDS_SideStep                 myLastStep;
 };
 
 #include <ChFiDS_SurfData.lxx>

@@ -2777,35 +2777,126 @@ TEST(BRepFilletAPI_MakeFilletTest, FilletKeptOnItsSurfaceComesBackOntoItsFacePas
   EXPECT_NEAR(aProps.Mass(), aWant, 1.e-4);
 }
 
-// A rounding kept on its surface that would run into a face apart from the edge it runs off at - a
-// lip 5 deep then 2 deep, its step square across, R3 - is refused naming its contour, not built
-// with the face across the edge left standing.
-TEST(BRepFilletAPI_MakeFilletTest, FilletOverflowingIntoAStepApartFromItsEdgeIsRefused)
+// A rounding kept on its surface that runs into a face apart from the edge it runs off at: a plate
+// [0,20] x [0,10] x [0,9] with a lip 1 high on top, 5 deep on one half and w deep on the other, its
+// step square across at x = 10, its front top edge rounded R3 kept on its surface. On the deep half
+// the rounding takes A_full = 9 (1 - pi/4) across x, on the shallow one A_cut(w) - cut by the back
+// of the lip there; at the step the end of the deep half is cut by the rounding where it stands above
+// the circle of the rounding (3 (3 - w) - int_0^(3-w) sqrt(9 - u^2) du of its (5 - w)), and no corner
+// of the lip is left at (10, w, 10). The same with the halves the other way round, and the body
+// mirrored across z (the lip under the plate: the face run off a reversed face of its box) and across
+// y (the back of the lip a reversed face); w from 1 to 2.5, where the circle stands above the plate
+// across the step (7 + sqrt(9 - (3 - w)^2) >= 9).
+TEST(BRepFilletAPI_MakeFilletTest, FilletOverflowingIntoAStepApartFromItsEdgeIsCutByTheStepAndCutsIt)
 {
-  BRepAlgoAPI_Fuse aPlate(BRepPrimAPI_MakeBox(gp_Pnt(0.0, 0.0, 0.0), 20.0, 10.0, 9.0).Shape(),
-                          BRepPrimAPI_MakeBox(gp_Pnt(0.0, 0.0, 9.0), 10.0, 5.0, 1.0).Shape());
-  ASSERT_TRUE(aPlate.IsDone());
-  BRepAlgoAPI_Fuse aStep(aPlate.Shape(), BRepPrimAPI_MakeBox(gp_Pnt(10.0, 0.0, 9.0), 10.0, 2.0, 1.0).Shape());
-  ASSERT_TRUE(aStep.IsDone());
-  ShapeUpgrade_UnifySameDomain anUnify(aStep.Shape(), true, true, false);
-  anUnify.Build();
-  const TopoDS_Shape aBody = anUnify.Shape();
-  TopoDS_Edge        aFront;
-  for (TopExp_Explorer anExp(aBody, TopAbs_EDGE); anExp.More() && aFront.IsNull(); anExp.Next())
+  const auto aPrimitive = [](const double u) {
+    return 0.5 * u * std::sqrt(9.0 - u * u) + 4.5 * std::asin(u / 3.0);
+  };
+  const auto aCutAt = [&](const double w) {
+    return 3.0 * w - (aPrimitive(3.0) - aPrimitive(3.0 - w));
+  };
+  const double aFull = 9.0 * (1.0 - M_PI / 4.0);
+  // the body as drawn, mirrored across z = 5, mirrored across y = 0
+  enum class Mirror
   {
-    const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
-    BRepAdaptor_Curve  aCurve(anEdge);
-    const gp_Pnt       aMid = aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()));
-    if (aCurve.GetType() == GeomAbs_Line && std::abs(aMid.Y()) < 1.e-9 && std::abs(aMid.Z() - 10.0) < 1.e-9)
+    None,
+    AcrossZ,
+    AcrossY
+  };
+  for (const Mirror aMirror : {Mirror::None, Mirror::AcrossZ, Mirror::AcrossY})
+  {
+    const auto aMap = [aMirror](const gp_Pnt& p) {
+      switch (aMirror)
+      {
+        case Mirror::AcrossZ:
+          return gp_Pnt(p.X(), p.Y(), 10.0 - p.Z());
+        case Mirror::AcrossY:
+          return gp_Pnt(p.X(), -p.Y(), p.Z());
+        case Mirror::None:
+          break;
+      }
+      return p;
+    };
+    // a box between two corners as drawn, laid where the mirror puts it
+    const auto aBoxOf = [&aMap](const gp_Pnt& aLo, const gp_Pnt& aHi) {
+      const gp_Pnt a = aMap(aLo);
+      const gp_Pnt b = aMap(aHi);
+      return BRepPrimAPI_MakeBox(gp_Pnt(std::min(a.X(), b.X()), std::min(a.Y(), b.Y()), std::min(a.Z(), b.Z())),
+                                 gp_Pnt(std::max(a.X(), b.X()), std::max(a.Y(), b.Y()), std::max(a.Z(), b.Z())))
+        .Shape();
+    };
+    const gp_Pnt aFrontAt = aMap(gp_Pnt(0.0, 0.0, 10.0));
+  for (const double w : {1.0, 1.5, 2.0, 2.5})
+  {
+    for (const bool isDeepFirst : {true, false})
     {
-      aFront = anEdge;
+      const double aDeepX    = isDeepFirst ? 0.0 : 10.0;
+      const double aShallowX = isDeepFirst ? 10.0 : 0.0;
+      BRepAlgoAPI_Fuse aPlate(aBoxOf(gp_Pnt(0.0, 0.0, 0.0), gp_Pnt(20.0, 10.0, 9.0)),
+                              aBoxOf(gp_Pnt(aDeepX, 0.0, 9.0), gp_Pnt(aDeepX + 10.0, 5.0, 10.0)));
+      ASSERT_TRUE(aPlate.IsDone());
+      BRepAlgoAPI_Fuse aStep(aPlate.Shape(),
+                             aBoxOf(gp_Pnt(aShallowX, 0.0, 9.0), gp_Pnt(aShallowX + 10.0, w, 10.0)));
+      ASSERT_TRUE(aStep.IsDone());
+      ShapeUpgrade_UnifySameDomain anUnify(aStep.Shape(), true, true, false);
+      anUnify.Build();
+      const TopoDS_Shape aBody = anUnify.Shape();
+      TopoDS_Edge        aFront;
+      for (TopExp_Explorer anExp(aBody, TopAbs_EDGE); anExp.More() && aFront.IsNull(); anExp.Next())
+      {
+        const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+        BRepAdaptor_Curve  aCurve(anEdge);
+        const gp_Pnt       aMid = aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()));
+        if (aCurve.GetType() == GeomAbs_Line && std::abs(aMid.Y() - aFrontAt.Y()) < 1.e-9
+            && std::abs(aMid.Z() - aFrontAt.Z()) < 1.e-9)
+        {
+          aFront = anEdge;
+        }
+      }
+      ASSERT_FALSE(aFront.IsNull()) << "w " << w;
+      BRepFilletAPI_MakeFillet aFillet(aBody);
+      aFillet.SetOverflow(ChFi3d_KeepSurface);
+      aFillet.Add(3.0, aFront);
+      aFillet.Build();
+      ASSERT_TRUE(aFillet.IsDone()) << "w " << w << (isDeepFirst ? ", deep first" : ", shallow first");
+      const TopoDS_Shape& aResult = aFillet.Shape();
+      EXPECT_TRUE(BRepCheck_Analyzer(aResult).IsValid()) << "w " << w;
+      // every edge between two faces
+      NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher> aFaces;
+      TopExp::MapShapesAndAncestors(aResult, TopAbs_EDGE, TopAbs_FACE, aFaces);
+      for (int i = 1; i <= aFaces.Extent(); ++i)
+      {
+        EXPECT_EQ(aFaces(i).Extent(), 2) << "w " << w << ", an edge in " << aFaces(i).Extent() << " faces";
+      }
+      GProp_GProps aProps;
+      BRepGProp::VolumeProperties(aResult, aProps);
+      EXPECT_NEAR(aProps.Mass(), 1850.0 + 10.0 * w - 10.0 * aFull - 10.0 * aCutAt(w), 1.e-4) << "w " << w;
+      // the end of the deep half: the plane x = 10, cut above the circle
+      const double aStepWant = (5.0 - w) - (3.0 * (3.0 - w) - aPrimitive(3.0 - w));
+      double       aStepArea = 0.0;
+      int          aStepFaces = 0;
+      for (TopExp_Explorer anExp(aResult, TopAbs_FACE); anExp.More(); anExp.Next())
+      {
+        const TopoDS_Face&  aFace = TopoDS::Face(anExp.Current());
+        BRepAdaptor_Surface aSurface(aFace);
+        if (aSurface.GetType() != GeomAbs_Plane || !aSurface.Plane().Axis().Direction().IsParallel(gp::DX(), 1.e-9)
+            || std::abs(aSurface.Plane().Location().X() - 10.0) > 1.e-9)
+        {
+          continue;
+        }
+        GProp_GProps anArea;
+        BRepGProp::SurfaceProperties(aFace, anArea);
+        aStepArea += anArea.Mass();
+        ++aStepFaces;
+      }
+      EXPECT_EQ(aStepFaces, 1) << "w " << w;
+      EXPECT_NEAR(aStepArea, aStepWant, 1.e-4) << "w " << w;
+      for (TopExp_Explorer anExp(aResult, TopAbs_VERTEX); anExp.More(); anExp.Next())
+      {
+        EXPECT_GT(BRep_Tool::Pnt(TopoDS::Vertex(anExp.Current())).Distance(aMap(gp_Pnt(10.0, w, 10.0))), 1.e-3)
+          << "w " << w << ", the corner of the lip left";
+      }
     }
   }
-  ASSERT_FALSE(aFront.IsNull());
-  BRepFilletAPI_MakeFillet aFillet(aBody);
-  aFillet.SetOverflow(ChFi3d_KeepSurface);
-  aFillet.Add(3.0, aFront);
-  aFillet.Build();
-  EXPECT_FALSE(aFillet.IsDone());
-  EXPECT_GE(aFillet.NbFaultyContours(), 1);
+  }
 }

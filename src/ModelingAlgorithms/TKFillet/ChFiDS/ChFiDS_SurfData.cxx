@@ -69,6 +69,9 @@ void ChFiDS_SurfData::Copy(const occ::handle<ChFiDS_SurfData>& Other)
 
   twistons1 = Other->twistons1;
   twistons2 = Other->twistons2;
+
+  myFirstStep = Other->myFirstStep;
+  myLastStep  = Other->myLastStep;
 }
 
 //=================================================================================================

@@ -559,7 +559,24 @@ void ChFi3d_Builder::Compute()
       }
       // 05/02/02 akm ^^^
       int solidindex = st->SolidIndex();
-      ChFi3d_FilDS(solidindex, st, DStr, myRegul, tolapp3d, tol2d);
+      try
+      {
+        OCC_CATCH_SIGNALS
+        ChFi3d_FilDS(solidindex, st, DStr, myRegul, tolapp3d, tol2d);
+      }
+      catch (Standard_Failure const& anException)
+      {
+        // a stripe the data structure cannot take (the end of a lip cut where it cannot be laid) is
+        // a faulty contour named in its words, not an open shell
+        if (!st->Spine().IsNull())
+        {
+          st->Spine()->SetErrorMessage(anException.what());
+          st->Spine()->SetErrorStatus(ChFiDS_Error);
+        }
+        badstripes.Append(st);
+        hasresult = false;
+        done      = false;
+      }
       if (!done)
       {
         break;

@@ -2650,6 +2650,54 @@ static occ::handle<Geom2d_Curve> JunctionAlongTheRoundSide(const gp_Pnt2d& theU1
   return new Geom2d_BezierCurve(aPoles);
 }
 
+//! Where the curve of a step of a lip runs in the data structure: from the point of the side of the
+//! surface on the edge run off (From), to the point the side next to it starts at (To), each a
+//! vertex or not, on the surface Surf with the transition OnSurf.
+struct ChFi3d_StepEnds
+{
+  int                From;
+  bool               FromIsVertex;
+  int                To;
+  bool               ToIsVertex;
+  int                Surf;
+  TopAbs_Orientation OnSurf;
+};
+
+//! THE STEP OF A LIP IN THE DATA STRUCTURE (ChFiDS_SideStep): its curve between its two points
+//! (theEnds), on the surface of the blend and on the end of the lip, whose face the blend cuts there.
+static void ChFi3d_StepInDS(const ChFiDS_SideStep&      theStep,
+                            const ChFi3d_StepEnds&      theEnds,
+                            TopOpeBRepDS_DataStructure& theDS)
+{
+  const int aCurve = theDS.AddCurve(TopOpeBRepDS_Curve(theStep.Curve, theStep.Tolerance));
+  theDS.ChangeCurveInterferences(aCurve).Append(
+    ChFi3d_FilPointInDS(TopAbs_FORWARD, aCurve, theEnds.From, theStep.First, theEnds.FromIsVertex));
+  theDS.ChangeCurveInterferences(aCurve).Append(
+    ChFi3d_FilPointInDS(TopAbs_REVERSED, aCurve, theEnds.To, theStep.Last, theEnds.ToIsVertex));
+  theDS.ChangeSurfaceInterferences(theEnds.Surf)
+    .Append(ChFi3d_FilCurveInDS(aCurve, theEnds.Surf, theStep.OnSurf, theEnds.OnSurf));
+  theDS.ChangeShapeInterferences(theStep.Face)
+    .Append(ChFi3d_FilCurveInDS(aCurve, theStep.Face, theStep.OnFace, theStep.Transition));
+}
+
+//! A point of a side of a surface on an edge put on that edge in the data structure, once.
+static void ChFi3d_PointOnItsArc(const ChFiDS_CommonPoint& thePoint, const int theIndex, TopOpeBRepDS_DataStructure& theDS)
+{
+  if (!thePoint.IsOnArc())
+  {
+    return;
+  }
+  const int anArc = theDS.AddShape(thePoint.Arc());
+  if (!ChFi3d_Contains(theDS.ShapeInterferences(anArc), anArc, theIndex))
+  {
+    theDS.ChangeShapeInterferences(anArc).Append(ChFi3d_FilPointInDS(thePoint.TransitionOnArc(),
+                                                                     anArc,
+                                                                     theIndex,
+                                                                     thePoint.ParameterOnArc(),
+                                                                     thePoint.IsVertex()));
+  }
+}
+
 //=================================================================================================
 
 void ChFi3d_FilDS(const int                         SolidIndex,
@@ -2749,6 +2797,11 @@ void ChFi3d_FilDS(const int                         SolidIndex,
     Isurf                                  = Fd->Surf();
     Ishape1                                = Fd->IndexOfS1();
     Ishape2                                = Fd->IndexOfS2();
+    // a step of a lip at the last end (ChFiDS_SideStep): its side, and the point the next surface
+    // starts at, which the point of that side becomes once the points of this one are on their edges
+    int  aStepSide     = 0;
+    int  aStepTo       = 0;
+    bool aStepToVertex = false;
 
     // eap, Apr 29 2002, occ 293
     // now IsInDS() returns nb of surfaces at end being in DS;
@@ -2780,6 +2833,18 @@ void ChFi3d_FilDS(const int                         SolidIndex,
     const ChFiDS_FaceInterference& Fi2 = Fd->InterferenceOnS2();
     const ChFiDS_CommonPoint&      V1  = Fd->VertexFirstOnS1();
     const ChFiDS_CommonPoint&      V2  = Fd->VertexFirstOnS2();
+    // a step of a lip is laid at a junction between two surfaces laid here, with no end of a stripe
+    // nor a piece with no line on a side beside it; anywhere else it would leave the end of the lip open
+    {
+      const bool aBareBefore = SideWithNoLine(Fd) != 0 || (j > 1 && SideWithNoLine(SeqFil(j - 1)) != 0);
+      const bool aBareAfter =
+        SideWithNoLine(Fd) != 0 || (j < SeqFil.Length() && SideWithNoLine(SeqFil(j + 1)) != 0);
+      if ((Fd->Step(true).Face != 0 && (j == 1 || isInDS1 || aBareBefore))
+          || (Fd->Step(false).Face != 0 && (j == SeqFil.Length() || isInDS2 || aBareAfter)))
+      {
+        throw Standard_Failure("the end of a lip cut by a blend kept on its surface stands where it cannot be laid");
+      }
+    }
 
     // Processing to manage double interferences
     if (j > 1)
@@ -3020,6 +3085,10 @@ void ChFi3d_FilDS(const int                         SolidIndex,
         TopOpeBRepDS_Curve& TCurv = DStr.ChangeCurve(Icurv);
         if (Degene)
         {
+          if (Fd->Step(true).Face != 0)
+          {
+            throw Standard_Failure("the end of a lip cut by a blend kept on its surface stands at a pinch");
+          }
           // pcurve is associated via SCI to TopOpeBRepDSCurve.
           ChFi3d_ComputePCurv(UV1, UV2, PCurv, Pardeb, Parfin);
           Interfc1 = ChFi3d_FilCurveInDS(Icurv, Isurf, PCurv, ET1);
@@ -3042,6 +3111,25 @@ void ChFi3d_FilDS(const int                         SolidIndex,
           }
           else
           {
+            // A STEP OF A LIP AT THE FIRST END (ChFiDS_SideStep): the junction starts on its side at
+            // the point the surface before ends at, and the step runs from the point of the side on
+            // the edge run off to it
+            const ChFiDS_SideStep& aStep = Fd->Step(true);
+            if (aStep.Face != 0)
+            {
+              const ChFiDS_CommonPoint& aP = SeqFil(j - 1)->Vertex(false, aStep.OnS);
+              const ChFiDS_CommonPoint& aR = Fd->Vertex(true, aStep.OnS);
+              // P on this surface: the end of the step's own curve on it
+              (aStep.OnS == 1 ? UV1 : UV2) = aStep.OnSurf->Value(aStep.Last);
+              int&      anIpoin  = aStep.OnS == 1 ? Ipoin1 : Ipoin2;
+              bool&     anIsVtx  = aStep.OnS == 1 ? isVertex1 : isVertex2;
+              const int anIpR    = ChFi3d_IndexPointInDS(aR, DStr);
+              const TopAbs_Orientation anOnSurf = aStep.OnS == 1 ? ET1 : TopAbs::Reverse(ET1);
+              ChFi3d_StepInDS(aStep, ChFi3d_StepEnds{anIpR, aR.IsVertex(), anIpoin, anIsVtx, Isurf, anOnSurf}, DStr);
+              ChFi3d_PointOnItsArc(aR, anIpR, DStr);
+              anIpoin = anIpR;
+              anIsVtx = aR.IsVertex();
+            }
             ChFi3d_ComputePCurv(TCurv.ChangeCurve(),
                                 UV1,
                                 UV2,
@@ -3358,28 +3446,54 @@ void ChFi3d_FilDS(const int                         SolidIndex,
         }
         else
         {
-          ChFi3d_ComputeArete(
-            Fd->VertexLastOnS1(),
-            Fd->InterferenceOnS1().PCurveOnSurf()->Value(Fd->InterferenceOnS1().LastParameter()),
-            Fd->VertexLastOnS2(),
-            Fd->InterferenceOnS2().PCurveOnSurf()->Value(Fd->InterferenceOnS2().LastParameter()),
-            DStr.Surface(Fd->Surf()).Surface(),
-            C3d,
-            PCurv,
-            Pardeb,
-            Parfin,
-            tol3d,
-            tol2d,
-            tolreached,
-            0);
+          ChFiDS_CommonPoint aJ1 = Fd->VertexLastOnS1();
+          ChFiDS_CommonPoint aJ2 = Fd->VertexLastOnS2();
+          gp_Pnt2d aUV1 = Fd->InterferenceOnS1().PCurveOnSurf()->Value(Fd->InterferenceOnS1().LastParameter());
+          gp_Pnt2d aUV2 = Fd->InterferenceOnS2().PCurveOnSurf()->Value(Fd->InterferenceOnS2().LastParameter());
+          // A STEP OF A LIP AT THE LAST END (ChFiDS_SideStep): the junction starts on its side at the
+          // point the next surface starts at, and the step runs from the point of the side on the
+          // edge run off to it
+          const ChFiDS_SideStep& aStep = Fd->Step(false);
+          if (aStep.Face != 0)
+          {
+            const ChFiDS_CommonPoint& aP = SeqFil(j + 1)->Vertex(true, aStep.OnS);
+            (aStep.OnS == 1 ? aJ1 : aJ2) = aP;
+            // P on this surface: the end of the step's own curve on it
+            (aStep.OnS == 1 ? aUV1 : aUV2) = aStep.OnSurf->Value(aStep.Last);
+            aStepSide     = aStep.OnS;
+            aStepTo       = ChFi3d_IndexPointInDS(aP, DStr);
+            aStepToVertex = aP.IsVertex();
+            const int                aFrom     = aStep.OnS == 1 ? Ipoin1 : Ipoin2;
+            const bool               aFromVtx  = aStep.OnS == 1 ? isVertex1 : isVertex2;
+            const TopAbs_Orientation anOnSurf  = aStep.OnS == 1 ? ET1 : TopAbs::Reverse(ET1);
+            ChFi3d_StepInDS(aStep, ChFi3d_StepEnds{aFrom, aFromVtx, aStepTo, aStepToVertex, Isurf, anOnSurf}, DStr);
+            ChFi3d_PointOnItsArc(aP, aStepTo, DStr);
+          }
+          ChFi3d_ComputeArete(aJ1,
+                              aUV1,
+                              aJ2,
+                              aUV2,
+                              DStr.Surface(Fd->Surf()).Surface(),
+                              C3d,
+                              PCurv,
+                              Pardeb,
+                              Parfin,
+                              tol3d,
+                              tol2d,
+                              tolreached,
+                              0);
         }
         Crv   = TopOpeBRepDS_Curve(C3d, tolreached);
         Icurv = DStr.AddCurve(Crv);
         regfilfil.SetCurve(Icurv);
         regfilfil.SetS1(Isurf, false);
-        Interfp5 = ChFi3d_FilPointInDS(TopAbs_FORWARD, Icurv, Ipoin1, Pardeb, isVertex1);
+        const int  aJunction1 = aStepSide == 1 ? aStepTo : Ipoin1;
+        const bool aVertex1   = aStepSide == 1 ? aStepToVertex : isVertex1;
+        const int  aJunction2 = aStepSide == 2 ? aStepTo : Ipoin2;
+        const bool aVertex2   = aStepSide == 2 ? aStepToVertex : isVertex2;
+        Interfp5 = ChFi3d_FilPointInDS(TopAbs_FORWARD, Icurv, aJunction1, Pardeb, aVertex1);
         DStr.ChangeCurveInterferences(Icurv).Append(Interfp5);
-        Interfp6 = ChFi3d_FilPointInDS(TopAbs_REVERSED, Icurv, Ipoin2, Parfin, isVertex2);
+        Interfp6 = ChFi3d_FilPointInDS(TopAbs_REVERSED, Icurv, aJunction2, Parfin, aVertex2);
         DStr.ChangeCurveInterferences(Icurv).Append(Interfp6);
         Interfc1 = ChFi3d_FilCurveInDS(Icurv, Isurf, PCurv, ET1);
         DStr.ChangeSurfaceInterferences(Isurf).Append(Interfc1);
@@ -3483,6 +3597,18 @@ void ChFi3d_FilDS(const int                         SolidIndex,
           }
         }
       }
+    }
+    // the point of the stepped side, on the edge run off above, moves to where the next surface
+    // starts: its junction and its side begin there
+    if (aStepSide == 1)
+    {
+      Ipoin1    = aStepTo;
+      isVertex1 = aStepToVertex;
+    }
+    else if (aStepSide == 2)
+    {
+      Ipoin2    = aStepTo;
+      isVertex2 = aStepToVertex;
     }
   }
 }

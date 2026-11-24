@@ -68,6 +68,8 @@
 #include <Geom_Surface.hxx>
 #include <GeomAdaptor_Surface.hxx>
 #include <GeomAPI_ProjectPointOnCurve.hxx>
+#include <GeomAPI_ProjectPointOnSurf.hxx>
+#include <GeomProjLib.hxx>
 #include <GeomFill_ConstrainedFilling.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Pnt2d.hxx>
@@ -4776,6 +4778,45 @@ static double ChFi3d_TurnAcross(const TopoDS_Edge&             theArc,
   return anAlongArc.Crossed(anAlongContact);
 }
 
+//! -1 for a reversed shape, 1 for any other.
+static double ChFi3d_SignOf(const TopoDS_Shape& theShape)
+{
+  return theShape.Orientation() == TopAbs_REVERSED ? -1.0 : 1.0;
+}
+
+//! An edge of a face and the parameter of a point on it.
+struct ChFi3d_OnEdge
+{
+  TopoDS_Edge Edge;
+  double      Parameter = 0.0;
+};
+
+//! The edge of theFace nearest thePoint within theTol, as the face holds it (oriented), with the
+//! parameter of the point on it; a null edge where none is so near.
+static ChFi3d_OnEdge ChFi3d_EdgeHolding(const TopoDS_Face& theFace, const gp_Pnt& thePoint, const double theTol)
+{
+  ChFi3d_OnEdge aFound;
+  double        aNearest = theTol;
+  for (TopExp_Explorer anEdges(theFace, TopAbs_EDGE); anEdges.More(); anEdges.Next())
+  {
+    const TopoDS_Edge&            anEdge = TopoDS::Edge(anEdges.Current());
+    double                        aF = 0.0, aL = 0.0;
+    const occ::handle<Geom_Curve> aCurve = BRep_Tool::Curve(anEdge, aF, aL);
+    if (aCurve.IsNull())
+    {
+      continue;
+    }
+    GeomAPI_ProjectPointOnCurve aProject(thePoint, aCurve, aF, aL);
+    if (aProject.NbPoints() > 0 && aProject.LowerDistance() <= aNearest)
+    {
+      aNearest            = aProject.LowerDistance();
+      aFound.Edge         = anEdge;
+      aFound.Parameter    = aProject.LowerDistanceParameter();
+    }
+  }
+  return aFound;
+}
+
 //! THE SURFACE DATA AT theIndex OF theSeq CUT WHERE THE CONTACT OF ITS SIDE COMES BACK ONTO THE FACE
 //! IT RAN OFF (theReturn): the walk parameter of the return found by halving between where it is
 //! off and where it is on; the piece before kept at theIndex, the piece after put after it - its own
@@ -4812,26 +4853,12 @@ static bool ChFi3d_CutAtReturn(NCollection_Sequence<occ::handle<ChFiDS_SurfData>
   const gp_Pnt2d                  anUV     = anFI.PCurveOnFace()->Value(aW);
   const occ::handle<Geom_Surface> aSurface = BRep_Tool::Surface(theOver.Face);
   const gp_Pnt                    aBack    = aSurface->Value(anUV.X(), anUV.Y());
-  TopoDS_Edge                     anArc;
-  double                          anOnArc  = 0.0;
-  double                          aNearest = theTol3d;
-  for (TopExp_Explorer anEdges(theOver.Face, TopAbs_EDGE); anEdges.More(); anEdges.Next())
-  {
-    const TopoDS_Edge&            anEdge = TopoDS::Edge(anEdges.Current());
-    double                        aF = 0.0, aL = 0.0;
-    const occ::handle<Geom_Curve> aCurve = BRep_Tool::Curve(anEdge, aF, aL);
-    if (aCurve.IsNull())
-    {
-      continue;
-    }
-    GeomAPI_ProjectPointOnCurve aProject(aBack, aCurve, aF, aL);
-    if (aProject.NbPoints() > 0 && aProject.LowerDistance() <= aNearest)
-    {
-      aNearest = aProject.LowerDistance();
-      anArc    = anEdge;
-      anOnArc  = aProject.LowerDistanceParameter();
-    }
-  }
+  // the edges as the walker sees them, on the face forward: a transition on an arc is read against
+  // the edge oriented in that face
+  const ChFi3d_OnEdge aHolding =
+    ChFi3d_EdgeHolding(TopoDS::Face(theOver.Face.Oriented(TopAbs_FORWARD)), aBack, theTol3d);
+  const TopoDS_Edge&              anArc    = aHolding.Edge;
+  const double                    anOnArc  = aHolding.Parameter;
   if (anArc.IsNull())
   {
     return false;
@@ -4843,8 +4870,9 @@ static bool ChFi3d_CutAtReturn(NCollection_Sequence<occ::handle<ChFiDS_SurfData>
   if (aLeft.IsOnArc())
   {
     const double aLeftTurn =
-      ChFi3d_TurnAcross(aLeft.Arc(), theOver.Face, aLeft.ParameterOnArc(), anFI, anFI.FirstParameter());
-    const double aBackTurn = ChFi3d_TurnAcross(anArc, theOver.Face, anOnArc, anFI, aW);
+      ChFi3d_TurnAcross(aLeft.Arc(), theOver.Face, aLeft.ParameterOnArc(), anFI, anFI.FirstParameter())
+      * ChFi3d_SignOf(aLeft.Arc());
+    const double aBackTurn = ChFi3d_TurnAcross(anArc, theOver.Face, anOnArc, anFI, aW) * ChFi3d_SignOf(anArc);
     aBy = aLeftTurn * aBackTurn > 0.0 ? aLeft.TransitionOnArc() : TopAbs::Reverse(aLeft.TransitionOnArc());
   }
   // the piece after: a surface data of its own, its surface and its curves copies of the piece's
@@ -4890,13 +4918,173 @@ static bool ChFi3d_CutAtReturn(NCollection_Sequence<occ::handle<ChFiDS_SurfData>
   return true;
 }
 
+//! How far the point where a side laid on the face it runs into starts may stand off the surface of
+//! the blend next to it, in tolerances of the stripe: the two surfaces are approximations of one
+//! blend, each within the tolerance of the walk, so a point of one stands off the other by up to the
+//! sum of the two sags of their approximations - set two orders of magnitude over the 3D tolerance
+//! of the stripe, below which a point apart from the blend is not taken for one of its own.
+static constexpr double THE_STEP_REACH = 100.0;
+
+//! A side laid on the face it runs into whose end stands on the edge it ran off at while its section
+//! crosses that face apart from there: the surfaces of the stripe, the surface data at Index and the
+//! side OnS of it, the end (IsFirst), the face run off (Over), the face run into (Into), where the
+//! section crosses it (At), the side as it was before it was laid there (Old), and the tolerances.
+struct ChFi3d_StepAt
+{
+  NCollection_Sequence<occ::handle<ChFiDS_SurfData>>& Seq;
+  int                                                 Index;
+  int                                                 OnS;
+  bool                                                IsFirst;
+  const ChFi3d_Overflowed&                            Over;
+  const TopoDS_Face&                                  Into;
+  gp_Pnt                                              At;
+  const ChFiDS_FaceInterference&                      Old;
+  double                                              Tol3d;
+  double                                              Tol2d;
+};
+
+//! THE STEP OF A LIP AT THE END OF A SIDE LAID ON THE FACE IT RUNS INTO (theStep): the surface data
+//! next to it at that end, on the face run off, has its section at that end cross the face beyond
+//! the edge run off at - the end of the lip - between the point of its side on that edge (R) and
+//! the point the side laid starts at (P). That piece of its section is the edge it shares with the
+//! end of the lip: laid as the step of its end (ChFiDS_SideStep), on its surface and on the face
+//! beyond, the face kept on the side away from the material the blend takes off. The end of the
+//! side laid moves from R to P, on the edge of the face run into that holds P, its transition read
+//! against the one it had at R - the same where the contact crosses its edge the same way, the other
+//! where the other way. False, and nothing changed, where the next surface data is not on the face
+//! run off at R, its section between R and P leaves the face beyond, or no edge holds P.
+static bool ChFi3d_StepOfLip(const ChFi3d_StepAt& theStep, TopOpeBRepDS_DataStructure& theDS)
+{
+  const int aNext = theStep.IsFirst ? theStep.Index - 1 : theStep.Index + 1;
+  if (aNext < 1 || aNext > theStep.Seq.Length())
+  {
+    return false;
+  }
+  const occ::handle<ChFiDS_SurfData>& aSD    = theStep.Seq.Value(theStep.Index);
+  const occ::handle<ChFiDS_SurfData>& aBy    = theStep.Seq.Value(aNext);
+  const ChFiDS_CommonPoint&           anEnd  = aSD->Vertex(theStep.IsFirst, theStep.OnS);
+  const ChFiDS_CommonPoint&           aR     = aBy->Vertex(!theStep.IsFirst, theStep.OnS);
+  const double                        aTol   = std::max(anEnd.Tolerance(), theStep.Tol3d);
+  const ChFiDS_FaceInterference&      aByFI  = aBy->Interference(theStep.OnS);
+  if (!anEnd.IsOnArc() || !anEnd.Arc().IsSame(theStep.Over.Edge) || aR.Point().Distance(anEnd.Point()) > aTol
+      || aBy->Index(theStep.OnS) != theDS.Shape(theStep.Over.Face) || aByFI.PCurveOnSurf().IsNull()
+      || aByFI.PCurveOnFace().IsNull())
+  {
+    return false;
+  }
+  // the piece of the section of the next surface data from R to P, on its surface
+  const occ::handle<Geom_Surface> aSurf = theDS.Surface(aBy->Surf()).Surface();
+  const double                    aByAt = aByFI.Parameter(!theStep.IsFirst);
+  const gp_Pnt2d                  aUVR  = aByFI.PCurveOnSurf()->Value(aByAt);
+  GeomAPI_ProjectPointOnSurf      aProject(theStep.At, aSurf);
+  if (aProject.NbPoints() == 0 || aProject.LowerDistance() > THE_STEP_REACH * aTol)
+  {
+    return false;
+  }
+  double aU = 0.0, aV = 0.0;
+  aProject.LowerDistanceParameters(aU, aV);
+  ChFiDS_CommonPoint aP;
+  aP.SetPoint(theStep.At);
+  aP.SetTolerance(std::max(aTol, aProject.LowerDistance()));
+  occ::handle<Geom_Curve>   aCurve;
+  occ::handle<Geom2d_Curve> anOnSurf;
+  double                    aFirst = 0.0, aLast = 0.0, aReached = 0.0;
+  ChFi3d_ComputeArete(aR, aUVR, aP, gp_Pnt2d(aU, aV), aSurf, aCurve, anOnSurf, aFirst, aLast, theStep.Tol3d,
+                      theStep.Tol2d, aReached, 0);
+  if (aCurve.IsNull() || anOnSurf.IsNull())
+  {
+    return false;
+  }
+  // it lies on the face beyond the edge run off at
+  const TopoDS_Face&              aLip     = theStep.Over.Beyond;
+  const occ::handle<Geom_Surface> aLipSurf = BRep_Tool::Surface(aLip);
+  const double                    aMid     = 0.5 * (aFirst + aLast);
+  const gp_Pnt                    aMidAt   = aCurve->Value(aMid);
+  GeomAPI_ProjectPointOnSurf      aOnLip(aMidAt, aLipSurf);
+  const double                    aReach = std::max(aReached, aP.Tolerance());
+  const TopAbs_State              aState = BRepClass_FaceClassifier(aLip, aMidAt, aReach).State();
+  if (aOnLip.NbPoints() == 0 || aOnLip.LowerDistance() > aReach || (aState != TopAbs_IN && aState != TopAbs_ON))
+  {
+    return false;
+  }
+  double                          aOnLipTol = aReach;
+  const occ::handle<Geom2d_Curve> anOnLip   = GeomProjLib::Curve2d(aCurve, aFirst, aLast, aLipSurf, aOnLipTol);
+  // the edge of the face run into holding P
+  // on the face forward, as the walker sees its edges: a transition on an arc is read against the
+  // edge oriented in that face
+  const ChFi3d_OnEdge aHolding =
+    ChFi3d_EdgeHolding(TopoDS::Face(theStep.Into.Oriented(TopAbs_FORWARD)), theStep.At, aReach);
+  if (anOnLip.IsNull() || aHolding.Edge.IsNull())
+  {
+    return false;
+  }
+  // the material the blend takes off: on the side of its surface facing out of the face run off
+  const gp_Pnt2d aUVOnFace = aByFI.PCurveOnFace()->Value(aByAt);
+  gp_Pnt         aPnt;
+  gp_Vec         aDU, aDV, aFU, aFV;
+  aSurf->D1(aUVR.X(), aUVR.Y(), aPnt, aDU, aDV);
+  const gp_Vec aAtR = aDU.Crossed(aDV);
+  BRep_Tool::Surface(theStep.Over.Face)->D1(aUVOnFace.X(), aUVOnFace.Y(), aPnt, aFU, aFV);
+  const double   aOut   = ChFi3d_SignOf(theStep.Over.Face) * aFU.Crossed(aFV).Dot(aAtR) < 0.0 ? -1.0 : 1.0;
+  const gp_Pnt2d aUVMid = anOnSurf->Value(aMid);
+  aSurf->D1(aUVMid.X(), aUVMid.Y(), aPnt, aDU, aDV);
+  const gp_Vec aRemoved = aDU.Crossed(aDV).Multiplied(aOut);
+  // the transition at P against the one at R
+  const double aTurnR = ChFi3d_TurnAcross(anEnd.Arc(), theStep.Over.Face, anEnd.ParameterOnArc(), theStep.Old,
+                                          theStep.Old.Parameter(theStep.IsFirst))
+                        * ChFi3d_SignOf(anEnd.Arc());
+  const ChFiDS_FaceInterference& aNew  = aSD->Interference(theStep.OnS);
+  const double                   aTurnP = ChFi3d_TurnAcross(aHolding.Edge, theStep.Into, aHolding.Parameter, aNew,
+                                                            aNew.Parameter(theStep.IsFirst))
+                         * ChFi3d_SignOf(aHolding.Edge);
+  if (aTurnR == 0.0 || aTurnP == 0.0)
+  {
+    return false;
+  }
+  const TopAbs_Orientation aTransition =
+    aTurnR * aTurnP > 0.0 ? anEnd.TransitionOnArc() : TopAbs::Reverse(anEnd.TransitionOnArc());
+  ChFiDS_SideStep aLaid;
+  aLaid.Face       = theDS.AddShape(aLip);
+  aLaid.OnS        = theStep.OnS;
+  aLaid.Curve      = aCurve;
+  aLaid.OnSurf     = anOnSurf;
+  aLaid.OnFace     = anOnLip;
+  aLaid.First      = aFirst;
+  aLaid.Last       = aLast;
+  aLaid.Tolerance  = std::max(aReach, aOnLipTol);
+  aLaid.Transition = ChFi3d_KeptTransition(aLip, aCurve, anOnLip, aMid, aRemoved);
+  aBy->SetStep(!theStep.IsFirst, aLaid);
+  // the end of the side laid, from R to P on its edge (at a vertex of it where P is one)
+  const double       aParameter = anEnd.Parameter();
+  ChFiDS_CommonPoint aMoved;
+  aMoved.Reset();
+  TopoDS_Vertex aV1, aV2;
+  TopExp::Vertices(aHolding.Edge, aV1, aV2);
+  for (const TopoDS_Vertex& aVertex : {aV1, aV2})
+  {
+    if (!aVertex.IsNull() && BRep_Tool::Pnt(aVertex).Distance(theStep.At) <= aReach + BRep_Tool::Tolerance(aVertex))
+    {
+      aMoved.SetVertex(aVertex);
+    }
+  }
+  const double anOnEdge = aMoved.IsVertex() ? BRep_Tool::Parameter(aMoved.Vertex(), aHolding.Edge) : aHolding.Parameter;
+  aMoved.SetArc(aReach, aHolding.Edge, anOnEdge, aTransition);
+  aMoved.SetPoint(aMoved.IsVertex() ? BRep_Tool::Pnt(aMoved.Vertex()) : theStep.At);
+  aMoved.SetParameter(aParameter);
+  aMoved.SetTolerance(aReach);
+  aSD->ChangeVertex(theStep.IsFirst, theStep.OnS) = aMoved;
+  return true;
+}
+
 //! THE BLEND KEPT ON ITS SURFACE PAST AN EDGE, CUT BY THE FACE IT RUNS INTO (ChFi3d_KeepSurface):
 //! every surface of theStripe whose side touches a face laid on the surface of its face extended
 //! (StartSol) is laid against the face its sections cross instead - the face beyond the edge the
 //! contact ran off at, or another face bordering its face (a step the blend runs over) - its side
 //! the line the blend crosses that face along, so that the blend is cut by that face and the face by
-//! the blend. The point at the edge the contact ran off at stays on that edge. A side whose sections
-//! cross no such face (the contact come back onto its face) is refused.
+//! the blend. The point at the edge the contact ran off at stays on that edge where the face run into
+//! borders it there; apart from it - the end of a deeper lip - it moves to where the section crosses
+//! the face run into, and the end of the lip is cut by the blend next to it (ChFi3d_StepOfLip). A
+//! side whose sections cross no such face is refused.
 static void ChFi3d_LayOnBeyond(const occ::handle<ChFiDS_Stripe>&                theStripe,
                                TopOpeBRepDS_DataStructure&                      theDS,
                                const ChFiDS_Map&                                theEFMap,
@@ -5008,7 +5196,7 @@ static void ChFi3d_LayOnBeyond(const occ::handle<ChFiDS_Stripe>&                
       }
       // the part of the face beyond the blend takes off lies on the side the blend faces out to:
       // the side of the material taken off, read at the contact the side had on the extended face
-      const ChFiDS_FaceInterference& anOld = aSD->Interference(aOnS);
+      const ChFiDS_FaceInterference anOld = aSD->Interference(aOnS);
       const double aMidOld = 0.5 * (anOld.FirstParameter() + anOld.LastParameter());
       const gp_Pnt2d anOldOnBlend = anOld.PCurveOnSurf()->Value(aMidOld);
       gp_Pnt aContact;
@@ -5061,10 +5249,14 @@ static void ChFi3d_LayOnBeyond(const occ::handle<ChFiDS_Stripe>&                
         ChFiDS_CommonPoint& anEnd = aSD->ChangeVertex(isFirst, aOnS);
         if (anEnd.IsOnArc())
         {
-          // the side ends on that edge only where the face it runs into borders the edge there; a step
-          // apart from it leaves a piece of the face across the edge to be cut by the end of the blend
-          // next to it, which one surface data cannot say
-          if (anEnd.Point().Distance(isFirst ? aStartAt : anEndAt) > std::max(anEnd.Tolerance(), theTol3d))
+          // the side ends on that edge where the face it runs into borders the edge there; a step
+          // apart from it - the end of a lip - is the edge the blend next to it shares with the end
+          // of the lip, and the side starts where its section crosses the face it runs into
+          const gp_Pnt aCrossing = isFirst ? aStartAt : anEndAt;
+          if (anEnd.Point().Distance(aCrossing) > std::max(anEnd.Tolerance(), theTol3d)
+              && !ChFi3d_StepOfLip(
+                ChFi3d_StepAt{aSeq, anIndex, aOnS, isFirst, *anOver, aBeyondFace, aCrossing, anOld, theTol3d, theTol2d},
+                theDS))
           {
             throw Standard_Failure(
               "the blend kept on its surface runs into a face apart from the edge it runs off at");
