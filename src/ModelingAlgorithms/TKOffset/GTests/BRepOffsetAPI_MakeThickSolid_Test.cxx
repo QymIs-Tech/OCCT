@@ -13,6 +13,7 @@
 
 #include <BRep_Tool.hxx>
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
 #include <gp_Pnt.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <TopoDS_Compound.hxx>
@@ -290,8 +291,9 @@ TEST(BRepOffsetAPI_MakeThickSolidTest, PartsApartShelledAsOneComeOutASolidEach)
 
 // A cap meeting the part along concave edges is unwound from its own side: a block of 20 with a
 // pocket 10 x 10 x 5 in its top, the bottom of the pocket opened and the walls grown 1 outward by
-// arcs, comes out done and sound; the side of the sign of the offset alone would unwind that cap
-// against the pocket.
+// arcs, comes out done and sound, a wall 1 thick along the side of the pocket (at x = 5.5) and
+// nothing over its opened bottom (at z = 15.5); the side of the sign of the offset alone would unwind
+// that cap against the pocket.
 TEST(BRepOffsetAPI_MakeThickSolidTest, ACapAtTheBottomOfAPocketIsOpenedFromItsOwnSide)
 {
   const TopoDS_Shape aBlock  = BRepPrimAPI_MakeBox(20.0, 20.0, 20.0).Shape();
@@ -314,7 +316,9 @@ TEST(BRepOffsetAPI_MakeThickSolidTest, ACapAtTheBottomOfAPocketIsOpenedFromItsOw
   aMaker.Build();
   ASSERT_TRUE(aMaker.IsDone()) << "error " << aMaker.MakeOffset().Error();
   EXPECT_TRUE(BRepCheck_Analyzer(aMaker.Shape()).IsValid());
-  GProp_GProps aProps;
-  BRepGProp::VolumeProperties(aMaker.Shape(), aProps);
-  EXPECT_GT(std::abs(aProps.Mass()), 0.0);
+  // the wall grown 1 into the pocket stands along its side; over its opened bottom nothing stands
+  BRepClass3d_SolidClassifier aBesideWall(aMaker.Shape(), gp_Pnt(5.5, 10.0, 17.0), 1.e-7);
+  EXPECT_EQ(aBesideWall.State(), TopAbs_IN) << "no wall grown along the side of the pocket";
+  BRepClass3d_SolidClassifier aOverBottom(aMaker.Shape(), gp_Pnt(10.0, 10.0, 15.5), 1.e-7);
+  EXPECT_EQ(aOverBottom.State(), TopAbs_OUT) << "the bottom of the pocket closed by the wall";
 }

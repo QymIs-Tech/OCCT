@@ -4643,7 +4643,7 @@ bool ChFi3d_SectionMeets(const occ::handle<ChFiDS_SurfData>& theSD,
 
 //! Where the contact of a side of a surface data kept on the surface of its face stands against
 //! that face: off it all along (cut by the face it runs into), back on it all along, off it then back
-//! on it (cut where it comes back), or on it then off it.
+//! on it once (cut where it comes back), or on and off it more often than that.
 enum class ChFi3d_Contact
 {
   Off,
@@ -4651,6 +4651,24 @@ enum class ChFi3d_Contact
   Returns,
   Leaves
 };
+
+//! The face run off past an edge whose extended face the side theOnS of theSD touches; null where the
+//! side touches a face of the shape.
+static const ChFi3d_Overflowed* ChFi3d_OverflowOf(const occ::handle<ChFiDS_SurfData>&       theSD,
+                                                  const int                                 theOnS,
+                                                  const TopOpeBRepDS_DataStructure&         theDS,
+                                                  const NCollection_List<ChFi3d_Overflowed>& theOverflowed)
+{
+  const TopoDS_Shape& aFace = theDS.Shape(theSD->Index(theOnS));
+  for (NCollection_List<ChFi3d_Overflowed>::Iterator anIt(theOverflowed); anIt.More(); anIt.Next())
+  {
+    if (anIt.Value().Extended.IsSame(aFace))
+    {
+      return &anIt.Value();
+    }
+  }
+  return nullptr;
+}
 
 //! Whether the contact of theSD on its side theOnS at its walk parameter theT lies on theFace (inside
 //! or on its bounds): the curve of the contact on the extended face is on the surface of theFace.
@@ -4665,10 +4683,15 @@ static bool ChFi3d_ContactInside(const occ::handle<ChFiDS_SurfData>& theSD,
   return aState == TopAbs_IN || aState == TopAbs_ON;
 }
 
-//! Where the contact of theSD on theOnS stands against theFace, read a hair inside both ends of it.
+//! The stations along the contact of a side its standing against the face is read at, ends excluded.
+static constexpr int THE_CONTACT_STATIONS = 16;
+
+//! Where the contact of theSD on theOnS stands against the face it ran off: read at stations inside
+//! it; an end standing on the edge the contact ran off at counts as off the face, as it is by its
+//! making. Off then on once is a return; on all along is back; anything changing more is refused.
 static ChFi3d_Contact ChFi3d_ContactOn(const occ::handle<ChFiDS_SurfData>& theSD,
                                        const int                           theOnS,
-                                       const TopoDS_Face&                  theFace,
+                                       const ChFi3d_Overflowed&            theOver,
                                        const double                        theTol2d)
 {
   const ChFiDS_FaceInterference& anFI = theSD->Interference(theOnS);
@@ -4678,18 +4701,36 @@ static ChFi3d_Contact ChFi3d_ContactOn(const occ::handle<ChFiDS_SurfData>& theSD
   }
   const double aFirst = anFI.FirstParameter();
   const double aLast  = anFI.LastParameter();
-  const double aHair  = 1.e-3 * (aLast - aFirst);
-  const bool   anIn0  = ChFi3d_ContactInside(theSD, theOnS, theFace, aFirst + aHair, theTol2d);
-  const bool   anIn1  = ChFi3d_ContactInside(theSD, theOnS, theFace, aLast - aHair, theTol2d);
-  if (anIn0 && anIn1)
+  int          aChanges = 0;
+  int          aBackAt  = 0;
+  bool         aPrevIn  = false;
+  bool         anAnyIn  = false;
+  bool         anAllIn  = true;
+  for (int k = 1; k <= THE_CONTACT_STATIONS; ++k)
+  {
+    const double aT  = aFirst + (aLast - aFirst) * (k - 0.5) / THE_CONTACT_STATIONS;
+    const bool   anIn = ChFi3d_ContactInside(theSD, theOnS, theOver.Face, aT, theTol2d);
+    if (k > 1 && anIn != aPrevIn)
+    {
+      ++aChanges;
+      aBackAt = anIn ? k : aBackAt;
+    }
+    aPrevIn = anIn;
+    anAnyIn = anAnyIn || anIn;
+    anAllIn = anAllIn && anIn;
+  }
+  const ChFiDS_CommonPoint& aStart = theSD->Vertex(true, theOnS);
+  const bool aStartsAtRunOff = aStart.IsOnArc() && aStart.Arc().IsSame(theOver.Edge);
+  if (anAllIn && !aStartsAtRunOff)
   {
     return ChFi3d_Contact::Back;
   }
-  if (!anIn0 && anIn1)
+  if (!anAnyIn)
   {
-    return ChFi3d_Contact::Returns;
+    return ChFi3d_Contact::Off;
   }
-  return anIn0 ? ChFi3d_Contact::Leaves : ChFi3d_Contact::Off;
+  // off at the first station then on from one station to the end: one return
+  return aChanges == 1 && aBackAt > 1 && aPrevIn ? ChFi3d_Contact::Returns : ChFi3d_Contact::Leaves;
 }
 
 //! The side theOnS of theSD laid on the face of index theFace.
@@ -4705,23 +4746,62 @@ static void ChFi3d_SideOn(const occ::handle<ChFiDS_SurfData>& theSD, const int t
   }
 }
 
-//! THE SURFACE DATA AT theIndex OF theSeq, ON THE SURFACE theBlend, CUT WHERE THE CONTACT OF ITS SIDE
-//! theOnS COMES BACK ONTO THE FACE IT RAN OFF: the walk parameter of the return found by halving between where it is off and
-//! where it is on; the piece before kept at theIndex, the piece after - the same surface, its
-//! interferences from the cut on - put after it. At the cut the side theOnS stands on the edge of the
-//! face nearest it, its transition on it the other way of the one the contact left the face by; the
-//! other side at its own point. False where no edge of the face holds the point of return.
+//! The side of a surface data whose contact comes back onto the face it ran off, that face, and the
+//! tolerance the cut is laid at.
+struct ChFi3d_Return
+{
+  int                      OnS;
+  const ChFi3d_Overflowed* Over;
+  double                   Tol3d;
+};
+
+//! The sign of the turn from the curve of theArc on theFace to the contact curve of theSide at
+//! theT, both in the parameters of the face: which way across the edge the contact goes.
+static double ChFi3d_TurnAcross(const TopoDS_Edge&             theArc,
+                                const TopoDS_Face&             theFace,
+                                const double                   theOnArc,
+                                const ChFiDS_FaceInterference& theSide,
+                                const double                   theT)
+{
+  double                          aF = 0.0, aL = 0.0;
+  const occ::handle<Geom2d_Curve> anArc2d = BRep_Tool::CurveOnSurface(theArc, theFace, aF, aL);
+  if (anArc2d.IsNull())
+  {
+    return 0.0;
+  }
+  gp_Pnt2d aP;
+  gp_Vec2d anAlongArc, anAlongContact;
+  anArc2d->D1(theOnArc, aP, anAlongArc);
+  theSide.PCurveOnFace()->D1(theT, aP, anAlongContact);
+  return anAlongArc.Crossed(anAlongContact);
+}
+
+//! THE SURFACE DATA AT theIndex OF theSeq CUT WHERE THE CONTACT OF ITS SIDE COMES BACK ONTO THE FACE
+//! IT RAN OFF (theReturn): the walk parameter of the return found by halving between where it is
+//! off and where it is on; the piece before kept at theIndex, the piece after put after it - its own
+//! copy of the surface, of the curves and of their curves on the faces, its interferences from the cut
+//! on. At the cut the side stands on the edge of the face nearest the point of return, its transition
+//! on it read against the one the contact left the face by - the same where it crosses its edge the
+//! same way, the other where the other way; the other side at its point on the blend. False where no
+//! edge of the face holds the point of return or a curve is missing.
 static bool ChFi3d_CutAtReturn(NCollection_Sequence<occ::handle<ChFiDS_SurfData>>& theSeq,
                                const int                                          theIndex,
-                               const int                                          theOnS,
-                               const ChFi3d_Overflowed&                           theOver,
-                               const occ::handle<Geom_Surface>&                   theBlend,
-                               const double                                       theTol3d)
+                               const ChFi3d_Return&                               theReturn,
+                               TopOpeBRepDS_DataStructure&                        theDS)
 {
+  const int                          theOnS = theReturn.OnS;
+  const ChFi3d_Overflowed&           theOver = *theReturn.Over;
+  const double                       theTol3d = theReturn.Tol3d;
   const occ::handle<ChFiDS_SurfData> aSD  = theSeq.Value(theIndex);
   const ChFiDS_FaceInterference&     anFI = aSD->Interference(theOnS);
-  double                             aLo  = anFI.FirstParameter();
-  double                             aHi  = anFI.LastParameter();
+  const ChFiDS_FaceInterference&     anOtherFI = aSD->Interference(3 - theOnS);
+  if (anFI.PCurveOnFace().IsNull() || anOtherFI.PCurveOnSurf().IsNull() || anOtherFI.PCurveOnFace().IsNull())
+  {
+    return false;
+  }
+  const occ::handle<Geom_Surface> aBlend = theDS.Surface(aSD->Surf()).Surface();
+  double                          aLo    = anFI.FirstParameter();
+  double                          aHi    = anFI.LastParameter();
   for (int k = 0; k < 40 && aHi - aLo > Precision::PConfusion(); ++k)
   {
     const double aMid = 0.5 * (aLo + aHi);
@@ -4729,16 +4809,16 @@ static bool ChFi3d_CutAtReturn(NCollection_Sequence<occ::handle<ChFiDS_SurfData>
   }
   const double aW = 0.5 * (aLo + aHi);
   // the point of return on the face, and the edge of the face holding it
-  const gp_Pnt2d                  anUV = anFI.PCurveOnFace()->Value(aW);
+  const gp_Pnt2d                  anUV     = anFI.PCurveOnFace()->Value(aW);
   const occ::handle<Geom_Surface> aSurface = BRep_Tool::Surface(theOver.Face);
-  const gp_Pnt                    aBack = aSurface->Value(anUV.X(), anUV.Y());
+  const gp_Pnt                    aBack    = aSurface->Value(anUV.X(), anUV.Y());
   TopoDS_Edge                     anArc;
-  double                          anOnArc = 0.0;
+  double                          anOnArc  = 0.0;
   double                          aNearest = theTol3d;
   for (TopExp_Explorer anEdges(theOver.Face, TopAbs_EDGE); anEdges.More(); anEdges.Next())
   {
-    const TopoDS_Edge& anEdge = TopoDS::Edge(anEdges.Current());
-    double             aF = 0.0, aL = 0.0;
+    const TopoDS_Edge&            anEdge = TopoDS::Edge(anEdges.Current());
+    double                        aF = 0.0, aL = 0.0;
     const occ::handle<Geom_Curve> aCurve = BRep_Tool::Curve(anEdge, aF, aL);
     if (aCurve.IsNull())
     {
@@ -4756,20 +4836,35 @@ static bool ChFi3d_CutAtReturn(NCollection_Sequence<occ::handle<ChFiDS_SurfData>
   {
     return false;
   }
-  // the transition of the return: the other way of the leaving, read off the start of the side
+  // the transition of the return: as the leaving's where the contact crosses its edge the same way
+  // as it left by, the other where the other way
   const ChFiDS_CommonPoint& aLeft = aSD->Vertex(true, theOnS);
-  const TopAbs_Orientation  aBy =
-    aLeft.IsOnArc() ? TopAbs::Reverse(aLeft.TransitionOnArc()) : TopAbs_FORWARD;
+  TopAbs_Orientation        aBy   = TopAbs_FORWARD;
+  if (aLeft.IsOnArc())
+  {
+    const double aLeftTurn =
+      ChFi3d_TurnAcross(aLeft.Arc(), theOver.Face, aLeft.ParameterOnArc(), anFI, anFI.FirstParameter());
+    const double aBackTurn = ChFi3d_TurnAcross(anArc, theOver.Face, anOnArc, anFI, aW);
+    aBy = aLeftTurn * aBackTurn > 0.0 ? aLeft.TransitionOnArc() : TopAbs::Reverse(aLeft.TransitionOnArc());
+  }
+  // the piece after: a surface data of its own, its surface and its curves copies of the piece's
   occ::handle<ChFiDS_SurfData> anAfter = new ChFiDS_SurfData();
   anAfter->Copy(aSD);
-  const double aSpine = aSD->FirstSpineParam()
-                        + (aSD->LastSpineParam() - aSD->FirstSpineParam())
-                            * (aW - anFI.FirstParameter()) / (anFI.LastParameter() - anFI.FirstParameter());
+  anAfter->ChangeSurf(theDS.AddSurface(TopOpeBRepDS_Surface(
+    occ::down_cast<Geom_Surface>(aBlend->Copy()), theDS.Surface(aSD->Surf()).Tolerance())));
+  for (int aSide = 1; aSide <= 2; ++aSide)
+  {
+    ChFiDS_FaceInterference&       anOwn  = anAfter->ChangeInterference(aSide);
+    const TopOpeBRepDS_Curve&      aCurve = theDS.Curve(anOwn.LineIndex());
+    const occ::handle<Geom_Curve>  aCopy  = occ::down_cast<Geom_Curve>(aCurve.Curve()->Copy());
+    anOwn.SetLineIndex(theDS.AddCurve(TopOpeBRepDS_Curve(aCopy, aCurve.Tolerance())));
+    anOwn.ChangePCurveOnFace() = occ::down_cast<Geom2d_Curve>(anOwn.PCurveOnFace()->Copy());
+    anOwn.ChangePCurveOnSurf() = occ::down_cast<Geom2d_Curve>(anOwn.PCurveOnSurf()->Copy());
+  }
   for (int aSide = 1; aSide <= 2; ++aSide)
   {
     ChFiDS_CommonPoint aCut;
     aCut.Reset();
-    const ChFiDS_FaceInterference& aSideFI = aSD->Interference(aSide);
     if (aSide == theOnS)
     {
       aCut.SetArc(theTol3d, anArc, anOnArc, aBy);
@@ -4778,18 +4873,19 @@ static bool ChFi3d_CutAtReturn(NCollection_Sequence<occ::handle<ChFiDS_SurfData>
     else
     {
       // the point of the other side at the same walk parameter, on the surface of the blend
-      const gp_Pnt2d anOther = aSideFI.PCurveOnSurf()->Value(aW);
-      aCut.SetPoint(theBlend->Value(anOther.X(), anOther.Y()));
+      const gp_Pnt2d anOther = anOtherFI.PCurveOnSurf()->Value(aW);
+      aCut.SetPoint(aBlend->Value(anOther.X(), anOther.Y()));
     }
-    aCut.SetParameter(aSpine);
+    // the interference parameters are the walk's, which is the spine's
+    aCut.SetParameter(aW);
     aCut.SetTolerance(theTol3d);
     aSD->ChangeVertex(false, aSide)    = aCut;
     anAfter->ChangeVertex(true, aSide) = aCut;
     aSD->ChangeInterference(aSide).SetLastParameter(aW);
     anAfter->ChangeInterference(aSide).SetFirstParameter(aW);
   }
-  aSD->LastSpineParam(aSpine);
-  anAfter->FirstSpineParam(aSpine);
+  aSD->LastSpineParam(aW);
+  anAfter->FirstSpineParam(aW);
   theSeq.InsertAfter(theIndex, anAfter);
   return true;
 }
@@ -4814,41 +4910,46 @@ static void ChFi3d_LayOnBeyond(const occ::handle<ChFiDS_Stripe>&                
   }
   NCollection_Sequence<occ::handle<ChFiDS_SurfData>>& aSeq =
     theStripe->ChangeSetOfSurfData()->ChangeSequence();
+  // first every side whose contact comes back onto its face, on both sides of every surface data:
+  // laid on that face again, or the surface data cut where it comes back - before any side is laid
+  // against the face it runs into, whose curve no longer runs on the walk's parameter
   for (int anIndex = 1; anIndex <= aSeq.Length(); ++anIndex)
   {
     const occ::handle<ChFiDS_SurfData>& aSD = aSeq.Value(anIndex);
     for (int aOnS = 1; aOnS <= 2; ++aOnS)
     {
-      const TopoDS_Shape&      aFace = theDS.Shape(aSD->Index(aOnS));
-      const ChFi3d_Overflowed* anOver = nullptr;
-      for (NCollection_List<ChFi3d_Overflowed>::Iterator anIt(theOverflowed); anIt.More(); anIt.Next())
-      {
-        if (anIt.Value().Extended.IsSame(aFace))
-        {
-          anOver = &anIt.Value();
-        }
-      }
+      const ChFi3d_Overflowed* anOver = ChFi3d_OverflowOf(aSD, aOnS, theDS, theOverflowed);
       if (anOver == nullptr)
       {
         continue;
       }
-      // the contact come back onto its face: wholly - the side laid on the face again - or from a
-      // parameter on, the surface data cut there and the rest looked at next
-      switch (ChFi3d_ContactOn(aSD, aOnS, anOver->Face, theTol2d))
+      switch (ChFi3d_ContactOn(aSD, aOnS, *anOver, theTol2d))
       {
         case ChFi3d_Contact::Back:
           ChFi3d_SideOn(aSD, aOnS, theDS.AddShape(anOver->Face));
-          continue;
+          break;
         case ChFi3d_Contact::Returns:
-          if (ChFi3d_CutAtReturn(aSeq, anIndex, aOnS, *anOver, theDS.Surface(aSD->Surf()).Surface(), theTol3d))
+          if (!ChFi3d_CutAtReturn(aSeq, anIndex, ChFi3d_Return{aOnS, anOver, theTol3d}, theDS))
           {
-            break;
+            throw Standard_Failure("the blend kept on its surface comes back onto its face where it cannot be cut");
           }
-          throw Standard_Failure("the blend kept on its surface comes back onto its face where it cannot be cut");
+          break;
         case ChFi3d_Contact::Leaves:
-          throw Standard_Failure("the blend kept on its surface leaves its face a second time");
+          throw Standard_Failure("the blend kept on its surface leaves its face and comes back more than once");
         case ChFi3d_Contact::Off:
           break;
+      }
+    }
+  }
+  for (int anIndex = 1; anIndex <= aSeq.Length(); ++anIndex)
+  {
+    const occ::handle<ChFiDS_SurfData>& aSD = aSeq.Value(anIndex);
+    for (int aOnS = 1; aOnS <= 2; ++aOnS)
+    {
+      const ChFi3d_Overflowed* anOver = ChFi3d_OverflowOf(aSD, aOnS, theDS, theOverflowed);
+      if (anOver == nullptr)
+      {
+        continue;
       }
       const occ::handle<Geom_Surface> aBlend = theDS.Surface(aSD->Surf()).Surface();
       // the faces it may run into: the one beyond the edge, then every face bordering its face but
@@ -4953,16 +5054,16 @@ static void ChFi3d_LayOnBeyond(const occ::handle<ChFiDS_Stripe>&                
         aSD->ChangeIndexOfS2(theDS.AddShape(aBeyondFace));
         aSD->SetIndexOfC2(0);
       }
-      // the ends of the side: where the sections cross the face beyond; the one at the edge the
-      // contact ran off at stays on it
+      // the ends of the side: where the sections cross the face beyond; an end on an edge of its face
+      // (where the contact ran off, or where it comes back) stays on it
       for (const bool isFirst : {true, false})
       {
         ChFiDS_CommonPoint& anEnd = aSD->ChangeVertex(isFirst, aOnS);
-        if (anEnd.IsOnArc() && anEnd.Arc().IsSame(anOver->Edge))
+        if (anEnd.IsOnArc())
         {
-          // the side starts where the contact ran off only where the face it runs into borders that
-          // edge; a step beyond it leaves a piece of the face across the edge to be cut by the end of
-          // the blend before it, which one surface data cannot say
+          // the side ends on that edge only where the face it runs into borders the edge there; a step
+          // apart from it leaves a piece of the face across the edge to be cut by the end of the blend
+          // next to it, which one surface data cannot say
           if (anEnd.Point().Distance(isFirst ? aStartAt : anEndAt) > std::max(anEnd.Tolerance(), theTol3d))
           {
             throw Standard_Failure(

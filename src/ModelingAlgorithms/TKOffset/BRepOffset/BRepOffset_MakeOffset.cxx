@@ -755,40 +755,90 @@ static void RemoveCorks(TopoDS_Shape&                                           
 
 //=================================================================================================
 
-//! Whether the offset comes at theCap from inside it: by the sign of theOffset (inward for a wall
-//! going in) where the cap meets the rest of the shape along convex edges, the other way where it
-//! meets it along concave ones - a cap at the bottom of a pocket opened by an outward wall. The edges
-//! are read against the face beyond each in theEdgeFaces, most of them deciding.
-static bool CapInSide(const TopoDS_Face& theCap,
-                      const NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>&
-                                   theEdgeFaces,
-                      const double theOffset)
+//! Whether the faces of S hang together as one shell.
+static bool IsConnectedShell(const TopoDS_Shape& S)
 {
-  int aConvex = 0, aConcave = 0;
-  for (TopExp_Explorer anExp(theCap, TopAbs_EDGE); anExp.More(); anExp.Next())
+  BRepTools_Quilt Glue;
+  Glue.Add(S);
+  TopoDS_Shape    SS = Glue.Shells();
+  TopExp_Explorer Explo(SS, TopAbs_SHELL);
+  Explo.Next();
+  return !Explo.More();
+}
+
+//=================================================================================================
+
+//! THE CAPS THE OFFSET COMES AT FROM INSIDE: the caps of theCaps joined along edges they share are
+//! one group, and a group takes one side - by the sign of theOffset (inward for a wall going in)
+//! where its edges with the rest of theShape are mostly convex, the other way where they are mostly
+//! concave (the bottom of a pocket opened by an outward wall). Edges between two caps do not vote.
+//! theShape still holds the caps.
+static NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> CapsInside(
+  const TopoDS_Shape&                                                  theShape,
+  const NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>& theCaps,
+  const double                                                         theOffset)
+{
+  NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher> anEF;
+  TopExp::MapShapesAndAncestors(theShape, TopAbs_EDGE, TopAbs_FACE, anEF);
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> anInside;
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aGrouped;
+  for (int i = 1; i <= theCaps.Extent(); ++i)
   {
-    const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
-    const NCollection_List<TopoDS_Shape>* aFaces = theEdgeFaces.Seek(anEdge);
-    if (aFaces == nullptr || aFaces->Extent() != 2 || BRep_Tool::Degenerated(anEdge))
+    if (aGrouped.Contains(theCaps(i)))
     {
       continue;
     }
-    const TopoDS_Face& aBeyond =
-      TopoDS::Face(aFaces->First().IsSame(theCap) ? aFaces->Last() : aFaces->First());
-    switch (ChFi3d::DefineConnectType(anEdge, theCap, aBeyond, Precision::Angular(), false))
+    // the group of caps joined to this one, grown as a wave, and the vote of its edges to the part
+    NCollection_List<TopoDS_Shape> aGroup;
+    NCollection_List<TopoDS_Shape> aWave;
+    aWave.Append(theCaps(i));
+    aGrouped.Add(theCaps(i));
+    int aConvex = 0, aConcave = 0;
+    while (!aWave.IsEmpty())
     {
-      case ChFiDS_Convex:
-        ++aConvex;
-        break;
-      case ChFiDS_Concave:
-        ++aConcave;
-        break;
-      default:
-        break;
+      const TopoDS_Face aCap = TopoDS::Face(aWave.First());
+      aWave.RemoveFirst();
+      aGroup.Append(aCap);
+      for (TopExp_Explorer anExp(aCap, TopAbs_EDGE); anExp.More(); anExp.Next())
+      {
+        const TopoDS_Edge&                    anEdge = TopoDS::Edge(anExp.Current());
+        const NCollection_List<TopoDS_Shape>* aFaces = anEF.Seek(anEdge);
+        if (aFaces == nullptr || aFaces->Extent() != 2 || BRep_Tool::Degenerated(anEdge))
+        {
+          continue;
+        }
+        const TopoDS_Shape& aBeyond = aFaces->First().IsSame(aCap) ? aFaces->Last() : aFaces->First();
+        if (theCaps.Contains(aBeyond))
+        {
+          if (aGrouped.Add(aBeyond))
+          {
+            aWave.Append(aBeyond);
+          }
+          continue;
+        }
+        switch (ChFi3d::DefineConnectType(anEdge, aCap, TopoDS::Face(aBeyond), Precision::Angular(), false))
+        {
+          case ChFiDS_Convex:
+            ++aConvex;
+            break;
+          case ChFiDS_Concave:
+            ++aConcave;
+            break;
+          default:
+            break;
+        }
+      }
+    }
+    const bool anInward = theOffset < 0.;
+    if (aConcave > aConvex ? !anInward : anInward)
+    {
+      for (NCollection_List<TopoDS_Shape>::Iterator anIt(aGroup); anIt.More(); anIt.Next())
+      {
+        anInside.Add(anIt.Value());
+      }
     }
   }
-  const bool anInward = theOffset < 0.;
-  return aConcave > aConvex ? !anInward : anInward;
+  return anInside;
 }
 
 //=================================================================================================
@@ -894,8 +944,10 @@ void BRepOffset_MakeOffset::MakeOffsetShape(const Message_ProgressRange& theRang
   //------------------------------------------
   // Construction of myShape without caps.
   //------------------------------------------
+  myCapsInside.Clear();
   if (!myFaces.IsEmpty())
   {
+    myCapsInside = CapsInside(myFaceComp, myFaces, myOffset);
     RemoveCorks(myShape, myOriginalFaces);
     RemoveCorks(myFaceComp, myFaces);
   }
@@ -1195,7 +1247,8 @@ void BRepOffset_MakeOffset::MakeThickSolid(const Message_ProgressRange& theRange
     Res.Closed(true);
     myOffsetShape = Res;
     // the shells of parts apart are no cavities of one another: a solid of several shells the check
-    // refuses is laid as a compound of its solids, each its outer shell with the cavities inside it
+    // refuses is laid as a compound of its solids (CorrectSolid: the largest shell outer, every shell
+    // outside it a solid of its own - parts with no cavities)
     if (Res.NbChildren() > 1 && !BRepCheck_Analyzer(Res, false).IsValid())
     {
       NCollection_List<TopoDS_Shape> aRest;
@@ -3005,13 +3058,10 @@ void BRepOffset_MakeOffset::Intersection3D(BRepOffset_Inter3d&          Inter,
     // side intersected together, then those of the other
     if (myJoin == GeomAbs_Arc)
     {
-      NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher> anEF;
-      TopExp::MapShapesAndAncestors(myShape, TopAbs_EDGE, TopAbs_FACE, anEF);
       NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aSides[2];
       for (int i = 1; i <= myFaces.Extent(); ++i)
       {
-        const bool anIn = CapInSide(TopoDS::Face(myFaces(i)), anEF, myOffset);
-        aSides[anIn ? 1 : 0].Add(myFaces(i));
+        aSides[myCapsInside.Contains(myFaces(i)) ? 1 : 0].Add(myFaces(i));
       }
       Message_ProgressScope aCaps(aPS.Next(), nullptr, 2);
       for (int aSide = 0; aSide < 2; ++aSide)
@@ -3164,13 +3214,11 @@ void BRepOffset_MakeOffset::MakeLoops(
   // unwinding of caps.
   //-----------------------------------------
   // each cap unwound from its own side: inside where the offset comes at it from inside (an inward
-  // wall at a cap meeting the part along convex edges), outside otherwise (CapInSide)
-  NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher> anEF;
-  TopExp::MapShapesAndAncestors(myShape, TopAbs_EDGE, TopAbs_FACE, anEF);
+  // wall at a cap meeting the part along convex edges), outside otherwise (CapsInside)
   NCollection_List<TopoDS_Shape> aCapsIn;
   for (i = 1; i <= myFaces.Extent(); i++)
   {
-    (CapInSide(TopoDS::Face(myFaces(i)), anEF, myOffset) ? aCapsIn : LC).Append(myFaces(i));
+    (myCapsInside.Contains(myFaces(i)) ? aCapsIn : LC).Append(myFaces(i));
   }
   Message_ProgressScope aLoops(aPS.Next(myFaces.Extent()), nullptr, 2);
   myMakeLoops.BuildOnContext(aCapsIn, myAnalyse, myAsDes, myImageOffset, true, aLoops.Next());
@@ -4543,8 +4591,15 @@ bool BRepOffset_MakeOffset::CheckInputData(const Message_ProgressRange& theRange
     }
   }
 
-  // A shape in parts not connected to one another is offset part by part as one: the intersections meet
-  // neighbours only, and the thick solid is laid one solid to each part (MakeThickSolid).
+  // A shape in parts not connected to one another is offset as one where the faces meet their
+  // neighbours only, the thick solid laid one solid to each part (MakeThickSolid); with the complete
+  // intersection every offset face is cut against every other, the faces of parts apart too, and such
+  // a shape is refused as before.
+  if (myInter && !IsConnectedShell(myFaceComp))
+  {
+    myError = BRepOffset_NotConnectedShell;
+    return false;
+  }
 
   // Normals check and continuity check.
   const int                                   aPntPerDim = 20; // 21 points on each dimension.

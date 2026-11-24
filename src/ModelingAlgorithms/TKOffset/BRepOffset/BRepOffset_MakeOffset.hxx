@@ -283,6 +283,9 @@ private:
   bool                 myIsPlanar;
   //! the full mode of intersection is run on curved faces too (SetCompleteOnCurved)
   bool                 myIsCompleteOnCurved;
+  //! the caps the offset comes at from inside (CapsInside), read before the caps are taken out of
+  //! the shape
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> myCapsInside;
   TopoDS_Shape         myBadShape;
   NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher> myFacePlanfaceMap;
   NCollection_List<TopoDS_Shape>                                           myGenerated;

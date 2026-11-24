@@ -75,6 +75,7 @@
 #include <Standard_Failure.hxx>
 
 #include <gtest/gtest.h>
+#include <gp.hxx>
 #include <gp_Pln.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <ChFi3d_Overflow.hxx>
@@ -2710,6 +2711,70 @@ TEST(BRepFilletAPI_MakeFilletTest, FilletOverflowingPastANarrowingLipKeepsTheSur
     BRepGProp::VolumeProperties(anOnEdge.Shape(), anOnEdgeProps);
     EXPECT_GT(std::abs(anOnEdgeProps.Mass() - aProps.Mass()), 1.e-3);
   }
+}
+
+// A rounding kept on its surface runs off its face and comes back onto it: a plate [0,20] x [0,10] x
+// [0,9] with a lip on top 5 deep and 1 high, a round bite out of its back (a cylinder of R4 about
+// (10, 6) upright), its front top edge rounded R3 kept on its surface. Over the bite the lip is
+// w(x) = 6 - sqrt(16 - (x - 10)^2) deep, under 3 for |x - 10| < sqrt 7: the rounding runs off the top
+// past the bite, is cut by its round face, and comes back onto the top past it. Across x it takes
+// A_full = 9 (1 - pi/4) where the lip holds it and A_cut(w) where the lip is w deep:
+// 1800 + (100 - bite) - (20 - 2 sqrt 7) A_full - int A_cut(w(x)) dx left.
+TEST(BRepFilletAPI_MakeFilletTest, FilletKeptOnItsSurfaceComesBackOntoItsFacePastABite)
+{
+  const TopoDS_Shape aLipBlock = BRepPrimAPI_MakeBox(gp_Pnt(0.0, 0.0, 9.0), 20.0, 5.0, 1.0).Shape();
+  const TopoDS_Shape aBiter =
+    BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(10.0, 6.0, 8.0), gp::DZ()), 4.0, 3.0).Shape();
+  BRepAlgoAPI_Cut aLip(aLipBlock, aBiter);
+  ASSERT_TRUE(aLip.IsDone());
+  BRepAlgoAPI_Fuse aPlate(BRepPrimAPI_MakeBox(20.0, 10.0, 9.0).Shape(), aLip.Shape());
+  ASSERT_TRUE(aPlate.IsDone());
+  ShapeUpgrade_UnifySameDomain anUnify(aPlate.Shape(), true, true, false);
+  anUnify.Build();
+  const TopoDS_Shape aBody = anUnify.Shape();
+  // the bite of the lip: the segment of the circle of 4 under y = 5, 3 deep
+  const double aBite = 16.0 * std::acos(0.25) - std::sqrt(15.0);
+  GProp_GProps aBodyProps;
+  BRepGProp::VolumeProperties(aBody, aBodyProps);
+  ASSERT_NEAR(aBodyProps.Mass(), 1900.0 - aBite, 1.e-6);
+  TopoDS_Edge aFront;
+  for (TopExp_Explorer anExp(aBody, TopAbs_EDGE); anExp.More() && aFront.IsNull(); anExp.Next())
+  {
+    const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+    BRepAdaptor_Curve  aCurve(anEdge);
+    const gp_Pnt       aMid = aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()));
+    if (aCurve.GetType() == GeomAbs_Line && std::abs(aMid.Y()) < 1.e-9 && std::abs(aMid.Z() - 10.0) < 1.e-9)
+    {
+      aFront = anEdge;
+    }
+  }
+  ASSERT_FALSE(aFront.IsNull());
+  const auto aPrimitive = [](const double u) {
+    return 0.5 * u * std::sqrt(9.0 - u * u) + 4.5 * std::asin(u / 3.0);
+  };
+  const auto aCutAt = [&](const double w) {
+    return 3.0 * w - (aPrimitive(3.0) - aPrimitive(3.0 - w));
+  };
+  const double aHalf  = std::sqrt(7.0);
+  const int    aSteps = 2000;
+  double       aSimpson = 0.0;
+  for (int k = 0; k <= aSteps; ++k)
+  {
+    const double x      = 10.0 - aHalf + 2.0 * aHalf * k / aSteps;
+    const double weight = (k == 0 || k == aSteps) ? 1.0 : (k % 2 == 1 ? 4.0 : 2.0);
+    aSimpson += weight * aCutAt(6.0 - std::sqrt(16.0 - (x - 10.0) * (x - 10.0)));
+  }
+  aSimpson *= 2.0 * aHalf / aSteps / 3.0;
+  const double aWant = 1900.0 - aBite - (20.0 - 2.0 * aHalf) * 9.0 * (1.0 - M_PI / 4.0) - aSimpson;
+  BRepFilletAPI_MakeFillet aFillet(aBody);
+  aFillet.SetOverflow(ChFi3d_KeepSurface);
+  aFillet.Add(3.0, aFront);
+  aFillet.Build();
+  ASSERT_TRUE(aFillet.IsDone());
+  EXPECT_TRUE(BRepCheck_Analyzer(aFillet.Shape()).IsValid());
+  GProp_GProps aProps;
+  BRepGProp::VolumeProperties(aFillet.Shape(), aProps);
+  EXPECT_NEAR(aProps.Mass(), aWant, 1.e-4);
 }
 
 // A rounding kept on its surface that would run into a face apart from the edge it runs off at - a
