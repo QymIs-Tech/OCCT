@@ -6,4 +6,5 @@ set(OCCT_TKFillet_GTests_FILES
   BRepFilletAPI_MakeFillet_Test.cxx
   ChFi3d_Builder_Test.cxx
   ChFi3d_Hatching_Test.cxx
+  ChFi3d_SideSurface_Test.cxx
 )
