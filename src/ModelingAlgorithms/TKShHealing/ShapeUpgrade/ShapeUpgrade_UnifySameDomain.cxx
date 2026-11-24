@@ -4179,10 +4179,19 @@ void ShapeUpgrade_UnifySameDomain::IntUnifyFaces(
                                       Vperiod,
                                       NextEdge,
                                       NextPoint);
+                // the seam laid ends where the wire goes on: its last vertex and the point of it there
+                if (!NextEdge.IsNull())
+                {
+                  LastVertexOfSeam = TopExp::LastVertex(NextEdge, true);
+                  StartOfNextEdge  = NextPoint;
+                }
 
                 // Check: may be it is the end
+                // as at the end of a wire below: the start reached within half a period each way
+                // the surface is periodic
                 if (LastVertexOfSeam.IsSame(StartVertex)
-                    && std::abs(StartPoint.X() - StartOfNextEdge.X()) < Uperiod / 2)
+                    && (Uperiod == 0. || std::abs(StartPoint.X() - StartOfNextEdge.X()) < Uperiod / 2)
+                    && (Vperiod == 0. || std::abs(StartPoint.Y() - StartOfNextEdge.Y()) < Vperiod / 2))
                 {
                   EndOfWire = true;
                 }
@@ -4200,6 +4209,14 @@ void ShapeUpgrade_UnifySameDomain::IntUnifyFaces(
 
             if (EndOfWire)
             {
+              // the seam laid closes the wire: it goes into the wire before the wire ends, or the wire
+              // stops one seam short of its start
+              if (!NextEdge.IsNull())
+              {
+                BB.Add(aNewWire, NextEdge);
+                UsedEdges.Add(NextEdge);
+                RemoveEdgeFromMap(NextEdge, VEmap);
+              }
               break;
             }
           }

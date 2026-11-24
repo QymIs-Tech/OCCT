@@ -11,18 +11,23 @@
 // Alternatively, this file may be used under the terms of Open CASCADE
 // commercial license or contractual agreement.
 
+#include <BRep_Tool.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepGProp.hxx>
+#include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <GProp_GProps.hxx>
 #include <NCollection_List.hxx>
+#include <Poly_Triangulation.hxx>
 #include <Precision.hxx>
 #include <TopAbs_ShapeEnum.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
@@ -204,6 +209,32 @@ TEST(BRepOffsetAPI_MakeThickSolidTest, RimOfAShellEatenAcrossItsWidthLeavesTheRe
     {
       aRim += aProps.Mass();
       ++aRims;
+      // the rim is one face of one wire, not a ring of two wires along the line the roundings met on:
+      // its triangles cover its own area (288 mm^2), where a ring is covered across the roundings (333)
+      int aWires = 0;
+      for (TopExp_Explorer aWireExp(aFaceExp.Current(), TopAbs_WIRE); aWireExp.More(); aWireExp.Next())
+      {
+        ++aWires;
+      }
+      EXPECT_EQ(aWires, 1) << "the rim a ring of wires";
+      const TopoDS_Shape aMeshed = BRepBuilderAPI_Copy(aFaceExp.Current()).Shape();
+      BRepMesh_IncrementalMesh(aMeshed, 0.1, false, 0.3, false).Perform();
+      TopLoc_Location                         aLoc;
+      const occ::handle<Poly_Triangulation> aTri = BRep_Tool::Triangulation(TopoDS::Face(aMeshed), aLoc);
+      ASSERT_FALSE(aTri.IsNull()) << "the rim not covered";
+      double aCovered = 0.0;
+      for (int t = 1; t <= aTri->NbTriangles(); ++t)
+      {
+        int n1 = 0;
+        int n2 = 0;
+        int n3 = 0;
+        aTri->Triangle(t).Get(n1, n2, n3);
+        const gp_Pnt p1 = aTri->Node(n1).Transformed(aLoc.Transformation());
+        const gp_Pnt p2 = aTri->Node(n2).Transformed(aLoc.Transformation());
+        const gp_Pnt p3 = aTri->Node(n3).Transformed(aLoc.Transformation());
+        aCovered += 0.5 * gp_Vec(p1, p2).Crossed(gp_Vec(p1, p3)).Magnitude();
+      }
+      EXPECT_NEAR(aCovered, aProps.Mass(), 0.05 * aProps.Mass()) << "the rim covered wrong";
     }
   }
   EXPECT_EQ(aRims, 1);

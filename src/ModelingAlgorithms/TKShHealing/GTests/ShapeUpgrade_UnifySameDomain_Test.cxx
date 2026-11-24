@@ -12,29 +12,29 @@
 // commercial license or contractual agreement.
 
 #include <gtest/gtest.h>
-#include <gp_Circ.hxx>
-#include <GProp_GProps.hxx>
-#include <GC_MakeArcOfCircle.hxx>
-#include <BRepPrimAPI_MakePrism.hxx>
-#include <BRepPrimAPI_MakeCylinder.hxx>
-#include <BRepGProp.hxx>
-#include <BRepCheck_Analyzer.hxx>
-#include <BRepAlgoAPI_Fuse.hxx>
 
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepGProp.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <GC_MakeArcOfCircle.hxx>
 #include <Geom_CylindricalSurface.hxx>
 #include <Geom2d_Line.hxx>
+#include <gp_Circ.hxx>
 #include <gp_Dir2d.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Pnt2d.hxx>
 #include <gp_Vec2d.hxx>
+#include <GProp_GProps.hxx>
 #include <Precision.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <TopExp_Explorer.hxx>
@@ -643,12 +643,11 @@ TEST(ShapeUpgrade_UnifySameDomainTest, UnifyCylindersOfOppositeAxes)
 }
 
 // The same part with the bosses pushed down, their seams turned every 15 deg: the bosses
-// right-handed with their axes down from z 10, the corners of the plate pushed up. Where the merge
-// of a corner and its boss is given up - a turn of 30 to 180 deg - the faces are left as they were,
-// sound, the rest merged. Red: the curves laid for the merge on the surface of the corner stayed on it, the edge
-// between corner and boss with two curves a period apart, the corner torn and the body refused by
-// the check at 11 of the 24 turns.
-TEST(ShapeUpgrade_UnifySameDomainTest, AMergeGivenUpLeavesTheFacesSound)
+// right-handed with their axes down from z 10, the corners of the plate pushed up. At every turn each
+// corner merges with its boss into one face, 11 faces in all, sound, of the volume of the part: the
+// wire of the merged face closes over the seam laid anew. Reported behaviour: at the turns of 30 to
+// 180 deg the corner and its boss stayed two faces.
+TEST(ShapeUpgrade_UnifySameDomainTest, EveryTurnOfTheSeamsMergesEachCornerWithItsBoss)
 {
   const double            R    = 5.0;
   const gp_Pnt2d          C[3] = {gp_Pnt2d(-15, 0), gp_Pnt2d(15, 0), gp_Pnt2d(0, 30)};
@@ -693,7 +692,7 @@ TEST(ShapeUpgrade_UnifySameDomainTest, AMergeGivenUpLeavesTheFacesSound)
       return aCount;
     };
     EXPECT_LT(aFacesOf(aMerged), aFacesOf(aBody)) << "the seams turned " << aTurn << " deg";
-    EXPECT_GE(aFacesOf(aMerged), 11) << "the seams turned " << aTurn << " deg";
+    EXPECT_EQ(aFacesOf(aMerged), 11) << "the seams turned " << aTurn << " deg";
     GProp_GProps aProps;
     BRepGProp::VolumeProperties(aMerged, aProps);
     EXPECT_NEAR(aProps.Mass(), 6247.847310, 1.e-4) << "the seams turned " << aTurn << " deg";
