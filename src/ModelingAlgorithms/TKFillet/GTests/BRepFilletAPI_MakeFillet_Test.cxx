@@ -2640,7 +2640,8 @@ TEST(BRepFilletAPI_MakeFilletTest, SewnHalfDiscsRoundedAtEveryShiftBuildSoundOrA
 // the lip, and the rounding keeps to the plane of the top and is cut by the slanted face. Across x the
 // rounding takes A_full = 9 (1 - pi/4) where the lip holds it, and A_cut(w) = int_0^w 3 - sqrt(9 - (3 -
 // y)^2) dy where the lip is w deep: 1880 - 15 A_full - int_15^20 A_cut(w(x)) dx left. Rolled along the
-// edge of the lip instead (by default) it leaves another volume.
+// edge of the lip instead (by default) it is the same: the slanted back stands across the path of the
+// contact, and the walk runs into it and is cut by it whichever way.
 TEST(BRepFilletAPI_MakeFilletTest, FilletOverflowingPastANarrowingLipKeepsTheSurfaceAndIsCutByIt)
 {
   BRepBuilderAPI_MakePolygon anOutline;
@@ -2702,15 +2703,15 @@ TEST(BRepFilletAPI_MakeFilletTest, FilletOverflowingPastANarrowingLipKeepsTheSur
   GProp_GProps aProps;
   BRepGProp::VolumeProperties(aFillet.Shape(), aProps);
   EXPECT_NEAR(aProps.Mass(), aWant, 1.e-4);
+  // where the lip narrows across the path of the contact, the walk runs into the back of the lip
+  // either way: rolled along the edge it is cut by the back alike, the same volume
   BRepFilletAPI_MakeFillet anOnEdge(aBody);
   anOnEdge.Add(3.0, aFront);
   anOnEdge.Build();
-  if (anOnEdge.IsDone())
-  {
-    GProp_GProps anOnEdgeProps;
-    BRepGProp::VolumeProperties(anOnEdge.Shape(), anOnEdgeProps);
-    EXPECT_GT(std::abs(anOnEdgeProps.Mass() - aProps.Mass()), 1.e-3);
-  }
+  ASSERT_TRUE(anOnEdge.IsDone());
+  GProp_GProps anOnEdgeProps;
+  BRepGProp::VolumeProperties(anOnEdge.Shape(), anOnEdgeProps);
+  EXPECT_NEAR(anOnEdgeProps.Mass(), aProps.Mass(), 1.e-6);
 }
 
 // A rounding kept on its surface runs off its face and comes back onto it: a plate [0,20] x [0,10] x
