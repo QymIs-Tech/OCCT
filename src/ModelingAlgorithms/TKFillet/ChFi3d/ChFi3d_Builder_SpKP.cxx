@@ -438,6 +438,18 @@ void ChFi3d_Builder::Trunc(const occ::handle<ChFiDS_SurfData>&   SD,
   {
     tron = true;
   }
+  // a stopped end of the spine is cut at its vertex where the surface runs past the end of its
+  // edge: a particular case laid between two faces that go on past the vertex reaches to where
+  // the faces end (a box of 20, its top front edge split by vertices at 5 and 15 and rounded R1
+  // between them, took 1995.71 of the whole edge instead of 1997.85); one ending at its edge is
+  // left as it is, its common points on the arcs kept
+  const bool aStopped = (isfirst ? iedge == 1 : iedge == Spine->NbEdges()) && Spine->IsStoppedExtremity(isfirst);
+  if (aStopped
+      && (isfirst ? SD->FirstSpineParam() < Spine->FirstParameter(iedge) - tolesp
+                  : SD->LastSpineParam() > Spine->LastParameter(iedge) + tolesp))
+  {
+    tron = true;
+  }
   int ivois;
   if (!tron && YaUnVoisin(Spine, iedge, ivois, isfirst))
   {

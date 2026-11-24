@@ -23,8 +23,10 @@
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepAlgoAPI_Splitter.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
@@ -50,6 +52,7 @@
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Compound.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Vertex.hxx>
@@ -463,11 +466,12 @@ TEST(ChFi3d_BuilderTest, RoundingsPastOneAnotherAcrossAFaceAreAllNamed)
   }
 }
 
-// Roundings of a plate 2 thick crossing one another across its faces: every edge of a plate of
-// 20 x 20 x 2 rounded R1.05 to R1.3 is not done, and at least two contours are named crossing; R0.5
-// and R0.99, whose roundings meet only at the corners, are done and sound. Reported behaviour: done
-// past the ceiling of the tolerance, no edge named.
-TEST(ChFi3d_BuilderTest, RoundingsCrossingInsideAFaceTheyLeanOnAreNamedCrossing)
+// Roundings of a plate 2 thick meeting across its sides: every edge of a plate of 20 x 20 x 2
+// rounded R1.05 to R1.3 is not done - the roundings of the top and the bottom edge of a side, each
+// over 1, eat the side 2 high whole - and every contour is named by what failed it, crossing or the
+// face eaten; R0.5 and R0.99, whose roundings meet only at the corners, are done and sound. Reported
+// behaviour: done past the ceiling of the tolerance, no edge named.
+TEST(ChFi3d_BuilderTest, RoundingsMeetingAcrossTheSidesOfAPlateAreEachNamedByWhatFailedThem)
 {
   for (const double aRadius : {0.5, 0.99})
   {
@@ -491,17 +495,18 @@ TEST(ChFi3d_BuilderTest, RoundingsCrossingInsideAFaceTheyLeanOnAreNamedCrossing)
     }
     aFillet.Build();
     ASSERT_FALSE(aFillet.IsDone()) << "R" << aRadius;
-    int aCrossing = 0;
+    int aNamed = 0;
     for (int i = 1; i <= aFillet.NbFaultyContours(); ++i)
     {
       const int aContour = aFillet.FaultyContour(i);
       if (aContour >= 1 && aContour <= aFillet.NbContours()
-          && aFillet.StripeStatus(aContour) == ChFiDS_StripesCross)
+          && (aFillet.StripeStatus(aContour) == ChFiDS_StripesCross
+              || aFillet.StripeStatus(aContour) == ChFiDS_FaceEaten))
       {
-        ++aCrossing;
+        ++aNamed;
       }
     }
-    EXPECT_GE(aCrossing, 2) << "R" << aRadius;
+    EXPECT_EQ(aNamed, aFillet.NbContours()) << "R" << aRadius;
   }
 }
 
@@ -1113,6 +1118,71 @@ TEST(ChFi3d_BuilderTest, APartOfAnEdgeSplitAtTwoVerticesRoundsBetweenFlatCaps)
   }
   EXPECT_NEAR(aCaps[0], anArea, 1.e-6) << "the cap at x = 5";
   EXPECT_NEAR(aCaps[1], anArea, 1.e-6) << "the cap at x = 15";
+}
+
+namespace
+{
+//! The body `theBody` with its edge through `theAt` cut by vertices at `theFrom` and `theTo` - its
+//! faces left whole - and the middle piece, through `theAt`.
+struct SplitEdge
+{
+  TopoDS_Shape Body;
+  TopoDS_Edge  Middle;
+};
+
+SplitEdge SplitByVertices(const TopoDS_Shape& theBody, const gp_Pnt& theFrom, const gp_Pnt& theTo, const gp_Pnt& theAt)
+{
+  BRep_Builder    aBuilder;
+  TopoDS_Compound aCuts;
+  aBuilder.MakeCompound(aCuts);
+  aBuilder.Add(aCuts, BRepBuilderAPI_MakeVertex(theFrom).Vertex());
+  aBuilder.Add(aCuts, BRepBuilderAPI_MakeVertex(theTo).Vertex());
+  BRepAlgoAPI_Splitter           aSplitter;
+  NCollection_List<TopoDS_Shape> anArgs;
+  NCollection_List<TopoDS_Shape> aTools;
+  anArgs.Append(theBody);
+  aTools.Append(aCuts);
+  aSplitter.SetArguments(anArgs);
+  aSplitter.SetTools(aTools);
+  aSplitter.Build();
+  return SplitEdge{aSplitter.Shape(), EdgeThrough(aSplitter.Shape(), theAt)};
+}
+} // namespace
+
+// A part of an edge cut at two vertices inside faces left whole rounds between flat caps: the top
+// front edge of a box 20 x 10 x 10 cut at x = 5 and x = 15 by vertices only, its middle rounded R1
+// with the tangent chain off, takes off the section 1 - pi/4 over 10 (1997.853982 left), not the
+// whole edge (1995.71: the rounding of two planes run on to where its faces end); the inner edge of
+// a step - a plate 20 x 20 x 5 with a wall 20 x 5 x 5 on its front - cut the same way and rounded R1
+// adds the section over 10 (2502.146018) and is sound, its caps facing the material it adds.
+TEST(ChFi3d_BuilderTest, APartOfAnEdgeCutByVerticesInsideWholeFacesRoundsBetweenFlatCaps)
+{
+  const double    anArea = 1.0 - M_PI / 4.0;
+  const SplitEdge aConvex = SplitByVertices(BRepPrimAPI_MakeBox(20.0, 10.0, 10.0).Shape(),
+                                            gp_Pnt(5.0, 0.0, 10.0),
+                                            gp_Pnt(15.0, 0.0, 10.0),
+                                            gp_Pnt(10.0, 0.0, 10.0));
+  ASSERT_FALSE(aConvex.Middle.IsNull());
+  BRepFilletAPI_MakeFillet aRound(aConvex.Body);
+  aRound.SetTangentPropagation(false);
+  aRound.Add(1.0, aConvex.Middle);
+  aRound.Build();
+  ASSERT_TRUE(aRound.IsDone());
+  EXPECT_TRUE(BRepCheck_Analyzer(aRound.Shape()).IsValid());
+  EXPECT_NEAR(Volume(aRound.Shape()), 2000.0 - 10.0 * anArea, 1.e-6);
+  BRepAlgoAPI_Fuse aStep(BRepPrimAPI_MakeBox(20.0, 20.0, 5.0).Shape(),
+                         BRepPrimAPI_MakeBox(gp_Pnt(0.0, 0.0, 5.0), 20.0, 5.0, 5.0).Shape());
+  ASSERT_TRUE(aStep.IsDone());
+  const SplitEdge aConcave =
+    SplitByVertices(aStep.Shape(), gp_Pnt(5.0, 5.0, 5.0), gp_Pnt(15.0, 5.0, 5.0), gp_Pnt(10.0, 5.0, 5.0));
+  ASSERT_FALSE(aConcave.Middle.IsNull());
+  BRepFilletAPI_MakeFillet anInner(aConcave.Body);
+  anInner.SetTangentPropagation(false);
+  anInner.Add(1.0, aConcave.Middle);
+  anInner.Build();
+  ASSERT_TRUE(anInner.IsDone());
+  EXPECT_TRUE(BRepCheck_Analyzer(anInner.Shape()).IsValid());
+  EXPECT_NEAR(Volume(anInner.Shape()), 2500.0 + 10.0 * anArea, 1.e-6);
 }
 
 // An arc alone in a tangent chain rounds between its stops: the arc of the rounded upright of the

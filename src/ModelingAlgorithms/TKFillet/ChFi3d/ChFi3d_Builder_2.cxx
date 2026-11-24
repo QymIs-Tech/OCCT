@@ -3206,8 +3206,10 @@ void ChFi3d_Builder::PerformSetOfKPart(occ::handle<ChFiDS_Stripe>& Stripe, const
 
     if (ChFi3d_KParticular(Spine, iedge, *HS1, *HS2))
     {
-      intf = ((iedge == 1) && !Spine->IsPeriodic());
-      intl = ((iedge == Spine->NbEdges()) && !Spine->IsPeriodic());
+      // an end of the spine stopped at a vertex inside its faces is cut there, not run on to where
+      // the faces end
+      intf = ((iedge == 1) && !Spine->IsPeriodic() && !Spine->IsStoppedExtremity(true));
+      intl = ((iedge == Spine->NbEdges()) && !Spine->IsPeriodic() && !Spine->IsStoppedExtremity(false));
       Or1  = HS1->Face().Orientation();
       Or2  = HS2->Face().Orientation();
       ChFi3d::NextSide(Or1, Or2, RefOr1, RefOr2, RefChoix);
@@ -4389,10 +4391,23 @@ static void ChFi3d_CapEnd(const occ::handle<ChFiDS_Stripe>& theStripe,
     return;
   }
   // the material the blend takes off lies back along the spine from its last end, on from its
-  // first; the sides run in the order of the stripe: from the section to the vertex at the last
-  // end, from the vertex to the section at the first
-  const gp_Vec   aRemoved = isFirst ? aTangent : aTangent.Reversed();
-  const bool     aToV     = !isFirst;
+  // first, and the sides keep to it; the blend of a concave edge adds material there instead, so its
+  // cap faces the other way (a rounding R1 over the middle of the inner edge of a step capped as a
+  // convex one had both caps BadOrientationOfSubshape, their areas -0.214602; turning the sides with
+  // it left 2500.109 for 2502.146); the sides run in the order of the stripe: from the section to the
+  // vertex at the last end, from the vertex to the section at the first
+  const TopoDS_Edge& anEndEdge = aSpine->Edges(isFirst ? 1 : aSpine->NbEdges());
+  const bool         aConcave =
+    aSD->Index(1) > 0 && aSD->Index(2) > 0
+    && ChFi3d::DefineConnectType(anEndEdge,
+                                 TopoDS::Face(theDS.Shape(aSD->Index(1))),
+                                 TopoDS::Face(theDS.Shape(aSD->Index(2))),
+                                 Precision::Angular(),
+                                 false)
+         == ChFiDS_Concave;
+  const gp_Vec aRemoved = isFirst ? aTangent : aTangent.Reversed();
+  const gp_Vec aFaced   = aConcave ? aRemoved.Reversed() : aRemoved;
+  const bool   aToV     = !isFirst;
   ChFi3d_CapSide aSides[2];
   bool           aSidesFound = true;
   for (int aOnS = 1; aOnS <= 2; ++aOnS)
@@ -4506,12 +4521,13 @@ static void ChFi3d_CapEnd(const occ::handle<ChFiDS_Stripe>& theStripe,
   }
   aCapSD->FirstSpineParam(aEnd);
   aCapSD->LastSpineParam(aEnd);
-  // the cap faces the material taken off: its own normal there FORWARD
+  // the cap faces the material taken off, or the material added past a concave edge: its own normal
+  // there FORWARD
   gp_Pnt aMid;
   gp_Vec aDU, aDV;
   aCap->D1(0.5, 0.5 * (aV1 + aV2), aMid, aDU, aDV);
   aCapSD->ChangeOrientation() =
-    aDU.Crossed(aDV).Dot(aRemoved) > 0.0 ? TopAbs_FORWARD : TopAbs_REVERSED;
+    aDU.Crossed(aDV).Dot(aFaced) > 0.0 ? TopAbs_FORWARD : TopAbs_REVERSED;
   if (isFirst)
   {
     aSeq.Prepend(aCapSD);
