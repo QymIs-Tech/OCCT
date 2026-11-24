@@ -1593,7 +1593,10 @@ bool ChFi3d_Builder::StartSol(
           HS->Initialize(anExtended);
           W    = aCommonPoint.ParameterOnArc();
           pons = aPCurve->Value(W);
-          RecS = true;
+          // the end of the section before is a solution on the surface extended, inside its domain:
+          // there is no edge of the face extended to reframe it onto, and the walk asked to reframe it
+          // failed ("Path failed") over the bite of a lip the blend runs off and comes back from
+          RecS = false;
           return true;
         }
       }
