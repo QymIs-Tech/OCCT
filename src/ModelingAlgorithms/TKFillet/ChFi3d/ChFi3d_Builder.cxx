@@ -219,13 +219,14 @@ static int ChFi3d_FreeEdges(const TopoDS_Shape& theShape)
 
 //! whether theResult of a blend of theInput holds together: no plane face of no or negative area (a
 //! face laid inside out where blends met across a face they ate whole: a step rounded 4 gave its
-//! wall -80 mm^2), no wire whose edges sum to less than theTol3d (the four edges of two ulp a cube
-//! of 10 rounded 5 on its top edges left at one vertex), and, where theInput is closed, no edge
-//! bounding one face only
-static bool ChFi3d_ResultHolds(const TopoDS_Shape& theInput,
-                               const TopoDS_Shape& theResult,
-                               const double        theTol3d)
+//! wall -80 mm^2), no wire whose edges sum to less than the confusion (the four edges of two ulp a
+//! cube of 10 rounded 5 on its top edges left at one vertex), and, where theInput is closed, no edge
+//! bounding one face only. Both bounds are the confusion, not the tolerance of the blend: a single
+//! chamfer of 1.5 on a frame left four plane slivers of 2.0e-10 mm^2 in wires of 6.8e-5 mm, sound and
+//! closed, and was refused by a bound of the tolerance squared
+static bool ChFi3d_ResultHolds(const TopoDS_Shape& theInput, const TopoDS_Shape& theResult)
 {
+  const double aLeast = Precision::Confusion();
   for (TopExp_Explorer aFaceExp(theResult, TopAbs_FACE); aFaceExp.More(); aFaceExp.Next())
   {
     const TopoDS_Face& aFace = TopoDS::Face(aFaceExp.Current());
@@ -233,7 +234,7 @@ static bool ChFi3d_ResultHolds(const TopoDS_Shape& theInput,
     {
       GProp_GProps aProps;
       BRepGProp::SurfaceProperties(aFace, aProps);
-      if (aProps.Mass() <= theTol3d * theTol3d)
+      if (aProps.Mass() <= aLeast * aLeast)
       {
         return false;
       }
@@ -249,12 +250,12 @@ static bool ChFi3d_ResultHolds(const TopoDS_Shape& theInput,
         {
           aLength += GCPnts_AbscissaPoint::Length(BRepAdaptor_Curve(anEdge));
         }
-        if (aLength >= theTol3d)
+        if (aLength >= aLeast)
         {
           break;
         }
       }
-      if (aLength < theTol3d)
+      if (aLength < aLeast)
       {
         return false;
       }
@@ -740,7 +741,7 @@ void ChFi3d_Builder::Compute()
         try
         {
           OCC_CATCH_SIGNALS
-          aHolds = ChFi3d_ResultHolds(myShape, myShapeResult, tolapp3d);
+          aHolds = ChFi3d_ResultHolds(myShape, myShapeResult);
         }
         catch (Standard_Failure const&)
         {
