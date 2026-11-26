@@ -3852,7 +3852,8 @@ TEST(BRepFilletAPI_MakeFilletTest, AFaceBeyondAFaceARoundingEatsWholeIsTheImageO
 // block 20 x 10 x 10, rounded R2.5 past the bottom, is cut by the opposite wall and keeps
 // 1953.328774169, a slot 3 x 5 at R3.5 1876.229017617 - the body with the rectangle between the
 // wall, the bottom, the opposite wall and the line of the touch on the wall, less the disc of the
-// ball. Each on the body, turned 0.7
+// ball; a tunnel 2 x 2 at R2.5, both its faces covered and cut by the faces beyond, 1973.244933551.
+// Each on the body, turned 0.7
 // rad and mirrored.
 TEST(BRepFilletAPI_MakeFilletTest, AFilletKeptOnItsSurfaceWiderThanItsFaceIsCutByTheFaceBeyond)
 {
@@ -3916,6 +3917,13 @@ TEST(BRepFilletAPI_MakeFilletTest, AFilletKeptOnItsSurfaceWiderThanItsFaceIsCutB
      gp_Pnt(8, 5, 5),
      3.5,
      1876.229017617},
+    {"the tunnel 2 x 2 R2.5, past both its faces",
+     BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(20.0, 10.0, 10.0).Shape(),
+                     BRepPrimAPI_MakeBox(gp_Pnt(8.0, -1.0, 5.0), gp_Pnt(10.0, 11.0, 7.0)).Shape())
+       .Shape(),
+     gp_Pnt(8, 5, 5),
+     2.5,
+     1973.244933551},
     {"the plate R31, past both far edges",
      BRepPrimAPI_MakeBox(40.0, 30.0, 10.0).Shape(),
      gp_Pnt(20, 0, 10),
@@ -4188,5 +4196,37 @@ TEST(BRepFilletAPI_MakeFilletTest,
       }
       aBefore = aProps.Mass();
     }
+  }
+}
+
+// A concave fill that would grow material over a face is refused, never built otherwise: kept on
+// its surface, the bottom of a slot 4 wide and 3 deep cut from x = 8 in a block 20 x 10 x 10,
+// rounded R3.5, would have the top grow over the slot past the wall, and R4.01 is wider than both
+// the wall and the bottom with the top beyond the wall.
+TEST(BRepFilletAPI_MakeFilletTest, AConcaveFillThatWouldGrowAFaceOverASlotIsRefused)
+{
+  const TopoDS_Shape aSlotted =
+    BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(20.0, 10.0, 10.0).Shape(),
+                    BRepPrimAPI_MakeBox(gp_Pnt(8.0, -1.0, 7.0), gp_Pnt(12.0, 11.0, 11.0)).Shape())
+      .Shape();
+  TopoDS_Edge anEdge;
+  for (TopExp_Explorer anExp(aSlotted, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    BRepAdaptor_Curve aCurve(TopoDS::Edge(anExp.Current()));
+    if (aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()))
+          .Distance(gp_Pnt(8, 5, 7))
+        < 1.e-7)
+    {
+      anEdge = TopoDS::Edge(anExp.Current());
+    }
+  }
+  ASSERT_FALSE(anEdge.IsNull());
+  for (const double aRadius : {3.5, 4.01})
+  {
+    BRepFilletAPI_MakeFillet aFillet(aSlotted);
+    aFillet.SetOverflow(ChFi3d_KeepSurface);
+    aFillet.Add(aRadius, anEdge);
+    aFillet.Build();
+    EXPECT_FALSE(aFillet.IsDone()) << "R" << aRadius;
   }
 }
