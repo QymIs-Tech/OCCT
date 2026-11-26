@@ -40,6 +40,7 @@
 #include <Geom_Surface.hxx>
 #include <TopOpeBRepDS_ShapeWithState.hxx>
 #include <TopOpeBRepDS_Config.hxx>
+#include <NCollection_DynamicArray.hxx>
 class Geom_Surface;
 class TopoDS_Edge;
 class TopOpeBRepDS_Interference;
@@ -50,6 +51,17 @@ class TopOpeBRepDS_ShapeWithState;
 //! New geometries : points, curves, and surfaces.
 //! Topological shapes : vertices, edges, faces.
 //! The new geometries and the topological shapes have interferences.
+//! A stretch of a curve another, shorter curve covers whole: two blends meeting along one line on a
+//! face they share, the one ending inside the other. The edges built of the long curve between the
+//! ends of the short one are the edges of the short curve, which leave the face they share.
+struct TopOpeBRepDS_CurveStretch
+{
+  int  Long       = 0; //!< The index of the long curve.
+  int  Short      = 0; //!< The index of the short curve.
+  int  Face       = 0; //!< The index of the face the two curves lie on and the blends meet across.
+  bool IsReversed = false; //!< Whether the short curve runs against the long one.
+};
+
 class TopOpeBRepDS_DataStructure
 {
 public:
@@ -266,6 +278,12 @@ public:
                                              const int  theSecond,
                                              const bool theIsReversed);
 
+  //! Records that the short curve of `theStretch` covers a stretch of its long curve whole.
+  Standard_EXPORT void MergeCurveStretch(const TopOpeBRepDS_CurveStretch& theStretch);
+
+  //! The stretches recorded.
+  Standard_EXPORT const NCollection_DynamicArray<TopOpeBRepDS_CurveStretch>& CurveStretches() const;
+
   //! Returns the point of index <I>.
   Standard_EXPORT const TopOpeBRepDS_Point& Point(const int I) const;
 
@@ -346,6 +364,7 @@ private:
   int                                                myNbCurves;
   NCollection_DataMap<int, TopOpeBRepDS_CurveData>   myCurves;
   NCollection_FlatDataMap<int, int>                  myEquivalentCurvePoints;
+  NCollection_DynamicArray<TopOpeBRepDS_CurveStretch> myCurveStretches;
   int                                                myNbPoints;
   NCollection_DataMap<int, TopOpeBRepDS_PointData>   myPoints;
   NCollection_IndexedDataMap<TopoDS_Shape, TopOpeBRepDS_ShapeData, TopTools_ShapeMapHasher>

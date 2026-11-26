@@ -6059,7 +6059,13 @@ void BRepOffset_BuildOffsetFaces::IntersectFaces(
     TopExp_Explorer                                        aExpF(aCB, TopAbs_FACE);
     for (; aExpF.More(); aExpF.Next())
     {
-      aMFArt.Add(aDMFImF.Find(aExpF.Current()));
+      // a split of no offset face known (a face the healing of a narrow bevel made) is not counted:
+      // read unguarded, its lookup threw and ended the whole offset (an outline rounded R1/R3 with
+      // a foot bevelled 1, walled 2)
+      if (const TopoDS_Shape* pFIm = aDMFImF.Seek(aExpF.Current()))
+      {
+        aMFArt.Add(*pFIm);
+      }
     }
     //
     bool bAlone = (aMFArt.Extent() == 1);
@@ -6095,7 +6101,12 @@ void BRepOffset_BuildOffsetFaces::IntersectFaces(
             NCollection_List<TopoDS_Shape>::Iterator aItLEOr(*pLEOr);
             for (; aItLEOr.More(); aItLEOr.Next())
             {
-              NCollection_List<TopoDS_Shape>::Iterator aItLEIm(myOEImages.Find(aItLEOr.Value()));
+              const NCollection_List<TopoDS_Shape>* pLEIm = myOEImages.Seek(aItLEOr.Value());
+              if (!pLEIm)
+              {
+                continue;
+              }
+              NCollection_List<TopoDS_Shape>::Iterator aItLEIm(*pLEIm);
               for (; aItLEIm.More(); aItLEIm.Next())
               {
                 aMEAvoid.Add(aItLEIm.Value());
@@ -6172,8 +6183,13 @@ void BRepOffset_BuildOffsetFaces::IntersectFaces(
       {
         const TopoDS_Shape& aEOr = aItLEOr.Value();
         //
-        const NCollection_List<TopoDS_Shape>&    aLEIm = myOEImages.Find(aEOr);
-        NCollection_List<TopoDS_Shape>::Iterator aItLEIm(aLEIm);
+        // an origin edge of no images has none to take
+        const NCollection_List<TopoDS_Shape>* pLEIm = myOEImages.Seek(aEOr);
+        if (!pLEIm)
+        {
+          continue;
+        }
+        NCollection_List<TopoDS_Shape>::Iterator aItLEIm(*pLEIm);
         for (; aItLEIm.More(); aItLEIm.Next())
         {
           const TopoDS_Shape& aEIm = aItLEIm.Value();

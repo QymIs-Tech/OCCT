@@ -328,8 +328,11 @@ void BRepOffset_Analyse::TreatTangentFaces(const NCollection_List<TopoDS_Shape>&
 
     const double* pOffsetVal1  = myFaceOffsetMap.Seek(aF1);
     const double* pOffsetVal2  = myFaceOffsetMap.Seek(aF2);
-    const double  anOffsetVal1 = pOffsetVal1 ? std::abs(*pOffsetVal1) : myOffset;
-    const double  anOffsetVal2 = pOffsetVal2 ? std::abs(*pOffsetVal2) : myOffset;
+    // the offset of a face of no own value is the offset of the whole, compared by its size as the
+    // own values are: read signed, a wall inward (-2) beside a face held at 0 gave max(0, -2) = 0
+    // and a prism of no length below
+    const double anOffsetVal1 = pOffsetVal1 ? std::abs(*pOffsetVal1) : std::abs(myOffset);
+    const double anOffsetVal2 = pOffsetVal2 ? std::abs(*pOffsetVal2) : std::abs(myOffset);
     if (anOffsetVal1 != anOffsetVal2)
     {
       BRep_Builder().Add(aCETangent, aE);
@@ -489,7 +492,11 @@ void BRepOffset_Analyse::TreatTangentFaces(const NCollection_List<TopoDS_Shape>&
         }
       }
 
-      // Make the prism
+      // Make the prism; a block of edges offset by nothing has none to make
+      if (anOffset < Precision::Confusion())
+      {
+        continue;
+      }
       BRepPrimAPI_MakePrism aMP(aBlock, gp_Vec(aDN1.XYZ()) * anOffset);
       if (!aMP.IsDone())
       {

@@ -51,6 +51,7 @@ void TopOpeBRepDS_DataStructure::Init()
   mySurfaces.Clear();
   myCurves.Clear();
   myEquivalentCurvePoints.Clear();
+  myCurveStretches.Clear();
   myPoints.Clear();
   myShapes.Clear();
   // Begin modified by NIZHNY-MZV  Tue Apr 18 16:33:26 2000
@@ -1196,6 +1197,21 @@ void TopOpeBRepDS_DataStructure::MergeEquivalentCurves(const int  theFirst,
   const bool isRootReversed = isFirstReversed ^ isSecondReversed ^ theIsReversed;
   ChangeCurve(aReference).SetEquivalentCurve(aReference, false);
   ChangeCurve(anEquivalent).SetEquivalentCurve(aReference, isRootReversed);
+}
+
+//=================================================================================================
+
+void TopOpeBRepDS_DataStructure::MergeCurveStretch(const TopOpeBRepDS_CurveStretch& theStretch)
+{
+  myCurveStretches.Append(theStretch);
+}
+
+//=================================================================================================
+
+const NCollection_DynamicArray<TopOpeBRepDS_CurveStretch>& TopOpeBRepDS_DataStructure::
+  CurveStretches() const
+{
+  return myCurveStretches;
 }
 
 //=================================================================================================

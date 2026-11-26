@@ -158,6 +158,40 @@ public:
   //! Returns the faces created on surface <I>.
   Standard_EXPORT const NCollection_List<TopoDS_Shape>& NewFaces(const int I) const;
 
+  //! Whether the edge <E> among the edges of curve <iC> is an edge of a short curve covering a
+  //! stretch of <iC>
+  //! (`TopOpeBRepDS_DataStructure::CurveStretches`); <theIsReversed> tells whether it runs against
+  //! <iC>.
+  Standard_EXPORT bool IsStretchEdge(const int           iC,
+                                     const TopoDS_Shape& E,
+                                     bool&               theIsReversed) const;
+
+  //! Whether the edge <E> of curve <iC> is left off <theFace>: an edge of a stretch cut, on the
+  //! face the two blends meet across (`TopOpeBRepDS_CurveStretch::Face`), where the edge stands
+  //! inside the face.
+  Standard_EXPORT bool DropsStretchEdge(const TopoDS_Shape& theFace,
+                                        const int           iC,
+                                        const TopoDS_Shape& E) const;
+
+  //! The curve on <theFace> of the edge <E> of the short curve of a stretch: projected, its
+  //! parameters being those of the short curve, and moved by periods of the surface onto
+  //! <theLongPCurve>, the curve on the face of the long one. Null where the projection gives none:
+  //! the caller lays the curve it has.
+  Standard_EXPORT occ::handle<Geom2d_Curve> StretchPCurve(
+    const TopoDS_Shape&              theFace,
+    const TopoDS_Shape&              E,
+    const occ::handle<Geom2d_Curve>& theLongPCurve) const;
+
+  //! Lays the edge <E> of curve <iC> on <theFace> in orientation <theOrientation>, the curve on the
+  //! face given as <thePCurve>; an edge of the short curve of a stretch among the edges of the long
+  //! one is turned the way it runs on the long curve, and its curve on the face is projected, its
+  //! parameters being those of the short curve.
+  Standard_EXPORT void LayCurveEdge(TopoDS_Shape&                    theFace,
+                                    TopoDS_Shape&                    E,
+                                    const int                        iC,
+                                    const TopAbs_Orientation         theOrientation,
+                                    const occ::handle<Geom2d_Curve>& thePCurve) const;
+
   //! Returns True if the shape <S> has been split.
   Standard_EXPORT bool IsSplit(const TopoDS_Shape& S, const TopAbs_State TB) const;
 
@@ -866,6 +900,9 @@ protected:
   occ::handle<NCollection_HArray1<TopoDS_Shape>>                           myNewVertices;
   NCollection_DataMap<int, NCollection_List<TopoDS_Shape>>                 myNewEdges;
   NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher> myCoincidentEdges;
+  //! The long curves of stretches cut at the ends of their short curves: a stretch not cut leaves
+  //! both curves whole.
+  NCollection_Map<int>                                                     myCutStretches;
   NCollection_DataMap<TopoDS_Shape, bool, TopTools_ShapeMapHasher>         myConsumedFaces;
   NCollection_DataMap<TopoDS_Shape, bool, TopTools_ShapeMapHasher>         myConsumedFaceEdges;
   occ::handle<NCollection_HArray1<NCollection_List<TopoDS_Shape>>>         myNewFaces;

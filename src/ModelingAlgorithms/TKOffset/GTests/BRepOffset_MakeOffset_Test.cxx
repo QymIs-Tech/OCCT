@@ -17,6 +17,9 @@
 #include <TopTools_ShapeMapHasher.hxx>
 #include <TopExp.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepFilletAPI_MakeChamfer.hxx>
+#include <BRepAlgoAPI_Defeaturing.hxx>
 #include <Geom_RectangularTrimmedSurface.hxx>
 #include <Geom_CylindricalSurface.hxx>
 #include <Geom_BSplineSurface.hxx>
@@ -1319,5 +1322,100 @@ TEST(BRepOffset_MakeOffsetTest, ACylinderOpenedAtAnEndIsWalledInwardAndOutward)
     BRepGProp::VolumeProperties(aThick.Shape(), aProps);
     const double aWant = aWall < 0.0 ? M_PI * (25.0 * 20.0 - 9.0 * 18.0) : M_PI * (49.0 * 22.0 - 25.0 * 20.0);
     EXPECT_NEAR(aProps.Mass(), aWant, 1.e-4) << "wall " << aWall;
+  }
+}
+
+// An outline of six convex corners rounded R1 and two concave ones R3, 12 high, its foot bevelled
+// 1: the roundings a wall of 2 inward swallows taken off, the copy offset by -2 in the full mode,
+// its top held at its place. The bevel, narrower than the wall next to the concave corners, leaves
+// splits of no offset face known among the faces the full mode heals; a lookup of one throws
+// (NCollection_DataMap::Find) and ends the offset. A split of no face known is passed over: the
+// offset answers, done or failed, without an exception, and what it makes done is sound and walled
+// inside the body.
+TEST(BRepOffset_MakeOffsetTest,
+     AnOffsetOfAnOutlineBevelledNarrowerThanItsWallAnswersWithoutAnException)
+{
+  BRepBuilderAPI_MakePolygon anOutline;
+  for (const gp_Pnt& aCorner : {gp_Pnt(0, 0, 0),
+                                gp_Pnt(40, 0, 0),
+                                gp_Pnt(40, 10, 0),
+                                gp_Pnt(30, 10, 0),
+                                gp_Pnt(30, 25, 0),
+                                gp_Pnt(15, 25, 0),
+                                gp_Pnt(15, 15, 0),
+                                gp_Pnt(0, 15, 0)})
+  {
+    anOutline.Add(aCorner);
+  }
+  anOutline.Close();
+  TopoDS_Shape aBody =
+    BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(anOutline.Wire()).Face(), gp_Vec(0, 0, 12))
+      .Shape();
+  BRepFilletAPI_MakeFillet anUprights(aBody);
+  for (TopExp_Explorer anExp(aBody, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+    const gp_Pnt       aFrom  = BRep_Tool::Pnt(TopExp::FirstVertex(anEdge));
+    const gp_Pnt       aTo    = BRep_Tool::Pnt(TopExp::LastVertex(anEdge));
+    if (std::abs(aFrom.X() - aTo.X()) < 1e-9 && std::abs(aFrom.Y() - aTo.Y()) < 1e-9)
+    {
+      const bool isConcave =
+        (std::abs(aFrom.X() - 30) < 1e-9 && std::abs(aFrom.Y() - 10) < 1e-9)
+        || (std::abs(aFrom.X() - 15) < 1e-9 && std::abs(aFrom.Y() - 15) < 1e-9);
+      anUprights.Add(isConcave ? 3.0 : 1.0, anEdge);
+    }
+  }
+  anUprights.Build();
+  ASSERT_TRUE(anUprights.IsDone());
+  aBody = anUprights.Shape();
+  BRepFilletAPI_MakeChamfer aFoot(aBody);
+  for (TopExp_Explorer anExp(aBody, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    BRepAdaptor_Curve aCurve(TopoDS::Edge(anExp.Current()));
+    if (std::abs(aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter())).Z()) < 1e-9)
+    {
+      aFoot.Add(1.0, TopoDS::Edge(anExp.Current()));
+    }
+  }
+  aFoot.Build();
+  ASSERT_TRUE(aFoot.IsDone());
+  aBody = aFoot.Shape();
+  // the roundings the wall swallows: the convex uprights R1
+  NCollection_List<TopoDS_Shape> aRounds;
+  TopoDS_Face                    aTop;
+  for (TopExp_Explorer anExp(aBody, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    const TopoDS_Face&  aFace = TopoDS::Face(anExp.Current());
+    BRepAdaptor_Surface aSurface(aFace);
+    if (aSurface.GetType() == GeomAbs_Cylinder && aSurface.Cylinder().Radius() < 1.5)
+    {
+      aRounds.Append(aFace);
+    }
+    GProp_GProps aProps;
+    BRepGProp::SurfaceProperties(aFace, aProps);
+    if (aSurface.GetType() == GeomAbs_Plane && std::abs(aProps.CentreOfMass().Z() - 12.0) < 1e-9)
+    {
+      aTop = aFace;
+    }
+  }
+  ASSERT_FALSE(aTop.IsNull());
+  BRepAlgoAPI_Defeaturing aPlain;
+  aPlain.SetShape(aBody);
+  aPlain.AddFacesToRemove(aRounds);
+  aPlain.Build();
+  ASSERT_TRUE(aPlain.IsDone());
+  const NCollection_List<TopoDS_Shape>& aTopNow = aPlain.Modified(aTop);
+  const TopoDS_Face     anOpen = TopoDS::Face(aTopNow.Extent() == 1 ? aTopNow.First() : aTop);
+  BRepOffset_MakeOffset aCopy;
+  aCopy.Initialize(aPlain.Shape(), -2.0, 1.e-3, BRepOffset_Skin, true, false, GeomAbs_Intersection);
+  aCopy.SetOffsetOnFace(anOpen, 0.0);
+  ASSERT_NO_THROW(aCopy.MakeOffsetShape());
+  if (aCopy.IsDone() && !aCopy.Shape().IsNull())
+  {
+    EXPECT_TRUE(BRepCheck_Analyzer(aCopy.Shape()).IsValid()) << "the offset done is not sound";
+    GProp_GProps aBefore, anAfter;
+    BRepGProp::VolumeProperties(aPlain.Shape(), aBefore);
+    BRepGProp::VolumeProperties(aCopy.Shape(), anAfter);
+    EXPECT_LT(std::abs(anAfter.Mass()), aBefore.Mass()) << "the offset inward grew the body";
   }
 }

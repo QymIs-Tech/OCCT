@@ -14,17 +14,27 @@
 // Alternatively, this file may be used under the terms of Open CASCADE
 // commercial license or contractual agreement.
 
-#include <Standard_Integer.hxx>
+#include <BRep_Builder.hxx>
+#include <BRep_Tool.hxx>
 #include <Geom2dAdaptor_Curve.hxx>
+#include <Geom2dAPI_ProjectPointOnCurve.hxx>
 #include <Geom2dInt_GInter.hxx>
+#include <Geom_Curve.hxx>
+#include <Geom_Surface.hxx>
+#include <GeomAPI_ProjectPointOnCurve.hxx>
 #include <IntRes2d_IntersectionSegment.hxx>
 #include <NCollection_Array1.hxx>
 #include <NCollection_HArray1.hxx>
+#include <NCollection_IndexedDataMap.hxx>
 #include <NCollection_LinearVector.hxx>
 #include <Precision.hxx>
-#include <TopoDS.hxx>
+#include <Standard_Integer.hxx>
+#include <TopAbs.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopoDS.hxx>
 #include <TopoDS_Shape.hxx>
+#include <TopoDS_Vertex.hxx>
 #include <TopOpeBRepBuild_define.hxx>
 #include <TopOpeBRepBuild_EdgeBuilder.hxx>
 #include <TopOpeBRepBuild_PaveSet.hxx>
@@ -34,6 +44,8 @@
 #include <TopOpeBRepDS_CurveIterator.hxx>
 #include <TopOpeBRepDS_HDataStructure.hxx>
 #include <TopOpeBRepDS_PointIterator.hxx>
+#include <TopOpeBRepTool_2d.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
 
 #include <algorithm>
 #include <cmath>
@@ -169,6 +181,19 @@ void TopOpeBRepBuild_Builder::BuildEdges(const int                              
     return;
   }
 
+  // the short curve of a stretch is built once: the long curve builds it first when it comes before
+  // it
+  if (!NewEdges(iC).IsEmpty())
+  {
+    for (const TopOpeBRepDS_CurveStretch& aStretchOf : HDS->DS().CurveStretches())
+    {
+      if (aStretchOf.Short == iC)
+      {
+        return;
+      }
+    }
+  }
+
   if (C.EquivalentCurve() > 0 && C.EquivalentCurve() != iC)
   {
     const int aReferenceCurve = C.EquivalentCurve();
@@ -205,6 +230,127 @@ void TopOpeBRepBuild_Builder::BuildEdges(const int                              
   TopOpeBRepBuild_PaveSet    PVS(anEdge);
   TopOpeBRepDS_PointIterator CPIT(HDS->CurvePoints(iC));
   FillVertexSet(CPIT, TopAbs_IN, PVS);
+  // THE LONG CURVE OF A STRETCH IS CUT WHERE THE SHORT ONE ENDS: at the free ends of the edges of
+  // the short curve, the vertices the two then share; the pieces between them are taken by the
+  // edges of the short curve below
+  const TopOpeBRepDS_CurveStretch* aStretch = nullptr;
+  for (const TopOpeBRepDS_CurveStretch& aStretchOf : HDS->DS().CurveStretches())
+  {
+    if (aStretchOf.Long == iC)
+    {
+      aStretch = &aStretchOf;
+      break;
+    }
+  }
+  double aStretchLow    = 0.0;
+  double aStretchHigh   = 0.0;
+  bool   isStretchCut   = false;
+  bool   isStretchRound = false;
+  if (aStretch != nullptr && !C3D.IsNull())
+  {
+    if (NewEdges(aStretch->Short).IsEmpty())
+    {
+      BuildEdges(aStretch->Short, HDS);
+    }
+    NCollection_IndexedDataMap<TopoDS_Shape,
+                               NCollection_List<TopoDS_Shape>,
+                               TopTools_ShapeMapHasher>
+      aVertexEdges;
+    for (NCollection_List<TopoDS_Shape>::Iterator aShortIt(NewEdges(aStretch->Short));
+         aShortIt.More();
+         aShortIt.Next())
+    {
+      TopExp::MapShapesAndAncestors(aShortIt.Value(), TopAbs_VERTEX, TopAbs_EDGE, aVertexEdges);
+    }
+    NCollection_List<TopoDS_Shape> anEnds;
+    for (int aVertexIndex = 1; aVertexIndex <= aVertexEdges.Extent(); ++aVertexIndex)
+    {
+      // a free end stands on one edge of the short curve; the vertices between its edges stand on
+      // two
+      if (aVertexEdges.FindFromIndex(aVertexIndex).Extent() == 1)
+      {
+        anEnds.Append(aVertexEdges.FindKey(aVertexIndex));
+      }
+    }
+    if (anEnds.Extent() == 2)
+    {
+      double aParams[2]  = {0.0, 0.0};
+      int    anEnd       = 0;
+      bool   isOnCurve   = true;
+      double aCurveFirst = C3D->FirstParameter();
+      double aCurveLast  = C3D->LastParameter();
+      double aRangeFirst = 0.0;
+      double aRangeLast  = 0.0;
+      if (curC.Range(aRangeFirst, aRangeLast))
+      {
+        aCurveFirst = aRangeFirst;
+        aCurveLast  = aRangeLast;
+      }
+      for (NCollection_List<TopoDS_Shape>::Iterator anEndIt(anEnds); anEndIt.More();
+           anEndIt.Next(), ++anEnd)
+      {
+        // projected within the curve: on a closed curve a point projects onto either turn
+        const TopoDS_Vertex&        aVertex = TopoDS::Vertex(anEndIt.Value());
+        GeomAPI_ProjectPointOnCurve aProjection(BRep_Tool::Pnt(aVertex),
+                                                C3D,
+                                                aCurveFirst,
+                                                aCurveLast);
+        if (aProjection.NbPoints() < 1)
+        {
+          isOnCurve = false;
+          break;
+        }
+        aParams[anEnd] = aProjection.LowerDistanceParameter();
+        // the vertex stands on the long curve within the distance it is found at
+        if (aProjection.LowerDistance() > BRep_Tool::Tolerance(aVertex))
+        {
+          BRep_Builder().UpdateVertex(aVertex, aProjection.LowerDistance());
+        }
+      }
+      if (isOnCurve && std::abs(aParams[1] - aParams[0]) > Precision::PConfusion())
+      {
+        anEnd = 0;
+        for (NCollection_List<TopoDS_Shape>::Iterator anEndIt(anEnds); anEndIt.More();
+             anEndIt.Next(), ++anEnd)
+        {
+          // a vertex cutting the curve ends the piece before it and begins the one after it
+          for (const TopAbs_Orientation anOrientation : {TopAbs_REVERSED, TopAbs_FORWARD})
+          {
+            TopoDS_Shape aVertex = anEndIt.Value();
+            myBuildTool.Orientation(aVertex, anOrientation);
+            PVS.Append(new TopOpeBRepBuild_Pave(aVertex, aParams[anEnd], false));
+          }
+        }
+        aStretchLow  = std::min(aParams[0], aParams[1]);
+        aStretchHigh = std::max(aParams[0], aParams[1]);
+        isStretchCut = true;
+        // on a closed long curve the short one may stand across its origin: its ends then bound the
+        // arc it leaves, told by where the middle of an edge of the short curve projects
+        if (C3D->IsClosed())
+        {
+          double                         aShortFirst = 0.0;
+          double                         aShortLast  = 0.0;
+          const occ::handle<Geom_Curve>& aShortCurve =
+            BRep_Tool::Curve(TopoDS::Edge(NewEdges(aStretch->Short).First()),
+                             aShortFirst,
+                             aShortLast);
+          if (!aShortCurve.IsNull())
+          {
+            GeomAPI_ProjectPointOnCurve aMiddleOn(
+              aShortCurve->Value(0.5 * (aShortFirst + aShortLast)),
+              C3D,
+              aCurveFirst,
+              aCurveLast);
+            if (aMiddleOn.NbPoints() > 0)
+            {
+              const double anAt = aMiddleOn.LowerDistanceParameter();
+              isStretchRound    = anAt < aStretchLow || anAt > aStretchHigh;
+            }
+          }
+        }
+      }
+    }
+  }
   TopOpeBRepBuild_PaveClassifier VCL(anEdge);
   bool                           equalpar = PVS.HasEqualParameters();
   if (equalpar)
@@ -243,6 +389,38 @@ void TopOpeBRepBuild_Builder::BuildEdges(const int                              
       TopoDS_Edge& newEdge = TopoDS::Edge(It.ChangeValue());
       myBuildTool.UpdateEdge(anEdge, newEdge);
     }
+  }
+  // the pieces of the long curve between the ends of the short one are its edges: one edge each,
+  // shared by the faces of both curves
+  if (isStretchCut && inewC == -1)
+  {
+    myCutStretches.Add(iC);
+    NCollection_List<TopoDS_Shape> aKept;
+    bool                           isShortLaid = false;
+    for (It.Initialize(EL); It.More(); It.Next())
+    {
+      double aFirst = 0.0;
+      double aLast  = 0.0;
+      BRep_Tool::Range(TopoDS::Edge(It.Value()), aFirst, aLast);
+      const double aMiddle  = 0.5 * (aFirst + aLast);
+      const bool   isWithin = aMiddle > aStretchLow && aMiddle < aStretchHigh;
+      if (isWithin == isStretchRound)
+      {
+        aKept.Append(It.Value());
+        continue;
+      }
+      if (!isShortLaid)
+      {
+        for (NCollection_List<TopoDS_Shape>::Iterator aShortIt(NewEdges(aStretch->Short));
+             aShortIt.More();
+             aShortIt.Next())
+        {
+          aKept.Append(aShortIt.Value());
+        }
+        isShortLaid = true;
+      }
+    }
+    EL = aKept;
   }
 }
 
@@ -522,4 +700,128 @@ void TopOpeBRepBuild_Builder::BuildEdges(const occ::handle<TopOpeBRepDS_HDataStr
       BDS.RemovePoint(ip);
     }
   }
+}
+
+//=================================================================================================
+
+bool TopOpeBRepBuild_Builder::IsStretchEdge(const int           iC,
+                                            const TopoDS_Shape& E,
+                                            bool&               theIsReversed) const
+{
+  for (const TopOpeBRepDS_CurveStretch& aStretch : myDataStructure->DS().CurveStretches())
+  {
+    if (aStretch.Long != iC || !myCutStretches.Contains(iC))
+    {
+      continue;
+    }
+    for (NCollection_List<TopoDS_Shape>::Iterator aShortIt(NewEdges(aStretch.Short));
+         aShortIt.More();
+         aShortIt.Next())
+    {
+      if (aShortIt.Value().IsSame(E))
+      {
+        theIsReversed = aStretch.IsReversed;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+//=================================================================================================
+
+bool TopOpeBRepBuild_Builder::DropsStretchEdge(const TopoDS_Shape& theFace,
+                                               const int           iC,
+                                               const TopoDS_Shape& E) const
+{
+  for (const TopOpeBRepDS_CurveStretch& aStretch : myDataStructure->DS().CurveStretches())
+  {
+    if (!myCutStretches.Contains(aStretch.Long)
+        || !myDataStructure->Shape(aStretch.Face).IsSame(theFace))
+    {
+      continue;
+    }
+    bool isReversed = false;
+    if (aStretch.Short == iC || (aStretch.Long == iC && IsStretchEdge(iC, E, isReversed)))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+//=================================================================================================
+
+occ::handle<Geom2d_Curve> TopOpeBRepBuild_Builder::StretchPCurve(
+  const TopoDS_Shape&              theFace,
+  const TopoDS_Shape&              E,
+  const occ::handle<Geom2d_Curve>& theLongPCurve) const
+{
+  double                    aFirst = 0.0;
+  double                    aLast  = 0.0;
+  double                    aTol   = 0.0;
+  occ::handle<Geom2d_Curve> aProjected =
+    FC2D_CurveOnSurface(TopoDS::Edge(E), TopoDS::Face(theFace), aFirst, aLast, aTol);
+  if (aProjected.IsNull())
+  {
+    // no curve projected: the caller lays the one the build tool gives
+    return aProjected;
+  }
+  // on a periodic surface the projection may take another period than the long curve: moved onto it
+  const occ::handle<Geom_Surface> aSurface = BRep_Tool::Surface(TopoDS::Face(theFace));
+  if (theLongPCurve.IsNull() || aSurface.IsNull()
+      || (!aSurface->IsUPeriodic() && !aSurface->IsVPeriodic())
+      || Precision::IsInfinite(theLongPCurve->FirstParameter())
+      || Precision::IsInfinite(theLongPCurve->LastParameter()))
+  {
+    return aProjected;
+  }
+  const gp_Pnt2d aMiddle   = aProjected->Value(0.5 * (aFirst + aLast));
+  const double   anUPeriod = aSurface->IsUPeriodic() ? aSurface->UPeriod() : 0.0;
+  const double   aVPeriod  = aSurface->IsVPeriodic() ? aSurface->VPeriod() : 0.0;
+  gp_Vec2d       aBest(0.0, 0.0);
+  double         aBestDist = RealLast();
+  for (int aU = -1; aU <= 1; ++aU)
+  {
+    for (int aV = -1; aV <= 1; ++aV)
+    {
+      const gp_Vec2d                aShift(aU * anUPeriod, aV * aVPeriod);
+      Geom2dAPI_ProjectPointOnCurve aNear(aMiddle.Translated(aShift),
+                                          theLongPCurve,
+                                          theLongPCurve->FirstParameter(),
+                                          theLongPCurve->LastParameter());
+      if (aNear.NbPoints() > 0 && aNear.LowerDistance() < aBestDist)
+      {
+        aBestDist = aNear.LowerDistance();
+        aBest     = aShift;
+      }
+    }
+  }
+  if (aBest.Magnitude() > 0.0)
+  {
+    aProjected = occ::down_cast<Geom2d_Curve>(aProjected->Translated(aBest));
+  }
+  return aProjected;
+}
+
+//=================================================================================================
+
+void TopOpeBRepBuild_Builder::LayCurveEdge(TopoDS_Shape&                    theFace,
+                                           TopoDS_Shape&                    E,
+                                           const int                        iC,
+                                           const TopAbs_Orientation         theOrientation,
+                                           const occ::handle<Geom2d_Curve>& thePCurve) const
+{
+  bool       isReversed = false;
+  const bool isStretch  = IsStretchEdge(iC, E, isReversed);
+  myBuildTool.Orientation(E,
+                          isStretch && isReversed ? TopAbs::Reverse(theOrientation)
+                                                  : theOrientation);
+  if (!isStretch)
+  {
+    myBuildTool.PCurve(theFace, E, myDataStructure->Curve(iC), thePCurve);
+    return;
+  }
+  const occ::handle<Geom2d_Curve> aStretched = StretchPCurve(theFace, E, thePCurve);
+  myBuildTool.PCurve(theFace, E, aStretched.IsNull() ? thePCurve : aStretched);
 }

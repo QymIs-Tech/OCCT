@@ -14,8 +14,12 @@
 #include <BRep_Tool.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
+#include <gp.hxx>
+#include <gp_Ax2.hxx>
 #include <gp_Pnt.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
 #include <TopoDS_Compound.hxx>
 #include <BRep_Builder.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -321,4 +325,62 @@ TEST(BRepOffsetAPI_MakeThickSolidTest, ACapAtTheBottomOfAPocketIsOpenedFromItsOw
   EXPECT_EQ(aBesideWall.State(), TopAbs_IN) << "no wall grown along the side of the pocket";
   BRepClass3d_SolidClassifier aOverBottom(aMaker.Shape(), gp_Pnt(10.0, 10.0, 15.5), 1.e-7);
   EXPECT_EQ(aOverBottom.State(), TopAbs_OUT) << "the bottom of the pocket closed by the wall";
+}
+
+// A face held at its place beside a wall of the whole offset inward: the bosses R8 standing on a
+// plate 60 x 40 x 10, their feet rounded R1, opened at the top of the plate and walled 2 inward.
+// The edges between a face of its own offset (the opened top, 0) and one of the whole (-2) are
+// offset by the larger size, 2, read unsigned; read signed it is max(0, -2) = 0, and the prism of
+// no length the analysis builds of them throws. The wall comes out sound, hollowing the body.
+TEST(BRepOffsetAPI_MakeThickSolidTest,
+     AWallInwardBesideAFaceHeldOpenOffsetsTheEdgesBetweenThemByItsSize)
+{
+  TopoDS_Shape aBody = BRepPrimAPI_MakeBox(60.0, 40.0, 10.0).Shape();
+  for (const gp_Pnt& aCorner :
+       {gp_Pnt(0.0, 0.0, 0.0), gp_Pnt(60.0, 0.0, 0.0), gp_Pnt(30.0, 40.0, 0.0)})
+  {
+    const TopoDS_Shape aBoss =
+      BRepPrimAPI_MakeCylinder(gp_Ax2(aCorner, gp::DZ()), 8.0, 20.0).Shape();
+    BRepAlgoAPI_Fuse aFuse(aBody, aBoss);
+    ASSERT_TRUE(aFuse.IsDone());
+    aBody = aFuse.Shape();
+  }
+  // the feet: the arcs on the top of the plate
+  BRepFilletAPI_MakeFillet aFeet(aBody);
+  for (TopExp_Explorer anExp(aBody, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    BRepAdaptor_Curve aCurve(TopoDS::Edge(anExp.Current()));
+    const gp_Pnt      aMid = aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()));
+    if (aCurve.GetType() == GeomAbs_Circle && std::abs(aMid.Z() - 10.0) < 1.e-7)
+    {
+      aFeet.Add(1.0, TopoDS::Edge(anExp.Current()));
+    }
+  }
+  ASSERT_EQ(aFeet.NbContours(), 3);
+  aFeet.Build();
+  ASSERT_TRUE(aFeet.IsDone());
+  NCollection_List<TopoDS_Shape> anOpen;
+  for (TopExp_Explorer anExp(aFeet.Shape(), TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    BRepAdaptor_Surface aSurface(TopoDS::Face(anExp.Current()));
+    GProp_GProps        aProps;
+    BRepGProp::SurfaceProperties(anExp.Current(), aProps);
+    if (aSurface.GetType() == GeomAbs_Plane && std::abs(aProps.CentreOfMass().Z() - 10.0) < 1.e-7)
+    {
+      anOpen.Append(anExp.Current());
+    }
+  }
+  ASSERT_EQ(anOpen.Extent(), 1);
+  BRepOffsetAPI_MakeThickSolid aMaker;
+  ASSERT_NO_THROW({
+    aMaker.MakeThickSolidByJoin(aFeet.Shape(), anOpen, -2.0, 1.e-3);
+    aMaker.Build();
+  });
+  ASSERT_TRUE(aMaker.IsDone()) << "error " << aMaker.MakeOffset().Error();
+  EXPECT_TRUE(BRepCheck_Analyzer(aMaker.Shape()).IsValid());
+  GProp_GProps aBefore, anAfter;
+  BRepGProp::VolumeProperties(aFeet.Shape(), aBefore);
+  BRepGProp::VolumeProperties(aMaker.Shape(), anAfter);
+  EXPECT_GT(anAfter.Mass(), 0.0);
+  EXPECT_LT(anAfter.Mass(), aBefore.Mass()) << "the wall hollowed nothing";
 }

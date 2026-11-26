@@ -88,7 +88,12 @@ static TopoDS_Shape SubstituteCoincidentEdges(
     return theShape;
   }
 
+  // the copy is filled FORWARD and turned as the shape at the end: filled REVERSED, every wire
+  // added to it is turned over by the builder, and a face at the origin of a box came out of area
+  // -100 (9 of the 12 edges of a cube of 10 rounded R10 alone refused, a rounding landing on the
+  // edge opposite)
   TopoDS_Shape aCopy      = theShape.EmptyCopied();
+  aCopy.Orientation(TopAbs_FORWARD);
   bool         isModified = false;
   for (TopoDS_Iterator anIt(theShape, false, false); anIt.More(); anIt.Next())
   {
@@ -116,6 +121,7 @@ static TopoDS_Shape SubstituteCoincidentEdges(
       theBuildTool.AddWireEdge(aCopy, aSubShape);
     }
   }
+  aCopy.Orientation(theShape.Orientation());
   return isModified ? aCopy : theShape;
 }
 
@@ -354,14 +360,12 @@ void TopOpeBRepBuild_Builder::AddIntersectionEdges(TopoDS_Shape&             aFa
         newori = TopAbs::Reverse(newori);
       }
 
-      if (newori == TopAbs_EXTERNAL)
+      if (newori == TopAbs_EXTERNAL || DropsStretchEdge(aFace, iC, anEdge))
       {
         continue;
       }
 
-      myBuildTool.Orientation(anEdge, newori);
-      const occ::handle<Geom2d_Curve>& PC = FCurves.PCurve();
-      myBuildTool.PCurve(aFace, anEdge, myDataStructure->Curve(iC), PC);
+      LayCurveEdge(aFace, anEdge, iC, newori, FCurves.PCurve());
       WES.AddStartElement(anEdge);
     }
   }

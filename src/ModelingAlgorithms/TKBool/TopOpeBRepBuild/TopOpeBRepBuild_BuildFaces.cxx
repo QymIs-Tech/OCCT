@@ -128,9 +128,7 @@ void TopOpeBRepBuild_Builder::BuildFaces(const int                              
       {
         ori = TopAbs::Reverse(ori);
       }
-      myBuildTool.Orientation(anEdge, ori);
-      const occ::handle<Geom2d_Curve>& PC = SCurves.PCurve();
-      myBuildTool.PCurve(aFace, anEdge, CDS, PC);
+      LayCurveEdge(aFace, anEdge, iC, ori, SCurves.PCurve());
       WES.AddStartElement(anEdge);
     }
   }

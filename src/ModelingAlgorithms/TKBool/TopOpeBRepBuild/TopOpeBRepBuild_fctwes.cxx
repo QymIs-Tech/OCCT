@@ -241,13 +241,15 @@ void TopOpeBRepBuild_Builder::GFillCurveTopologyWES(const TopOpeBRepDS_CurveIter
     }
 
     // modified by NIZHNY-MZV  Fri Mar 17 12:51:03 2000
-    if (BRep_Tool::Degenerated(E))
+    if (BRep_Tool::Degenerated(E) || DropsStretchEdge(myFaceReference, iG, E))
     {
       continue;
     }
 
+    bool       isStretchReversed = false;
+    const bool isStretch         = IsStretchEdge(iG, E, isStretchReversed);
     //    TopAbs_Orientation neworiE = FCit.Orientation(TB);
-    E.Orientation(neworiE);
+    E.Orientation(isStretch && isStretchReversed ? TopAbs::Reverse(neworiE) : neworiE);
 
     const occ::handle<Geom2d_Curve>& PC = FCit.PCurve();
 
@@ -257,7 +259,17 @@ void TopOpeBRepBuild_Builder::GFillCurveTopologyWES(const TopOpeBRepDS_CurveIter
     // modified by NIZHNY-MZV  Mon Mar 27 15:24:39 2000
     if (!EhasPConFTF)
     {
-      myBuildTool.PCurve(FTF, E, myDataStructure->Curve(iG), PC);
+      if (isStretch)
+      {
+        // an edge of the short curve of a stretch: its curve on the face is projected, its
+        // parameters being those of the short curve
+        const occ::handle<Geom2d_Curve> aStretched = StretchPCurve(FTF, E, PC);
+        myBuildTool.PCurve(FTF, E, aStretched.IsNull() ? PC : aStretched);
+      }
+      else
+      {
+        myBuildTool.PCurve(FTF, E, myDataStructure->Curve(iG), PC);
+      }
     }
 
     bool EhasPConWESF = FC2D_HasCurveOnSurface(E, WESF);
