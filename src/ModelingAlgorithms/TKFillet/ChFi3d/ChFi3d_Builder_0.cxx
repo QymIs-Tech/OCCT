@@ -3931,8 +3931,8 @@ void ChFi3d_StripeEdgeInter(const occ::handle<ChFiDS_Stripe>& theStripe1,
           {
             continue;
           }
-          // an end no corner indexed (0: a closed spine, the free edge of a sheet), or an index of a
-          // point on one stripe and of a vertex on the other, is passed over whole, as such pairs are
+          // an end no corner indexed (0: a closed spine, the free edge of a sheet) passes the pair
+          // of stripes over whole
           const ChFiDS_CommonPoint& anEnd1 = ChFi3d_EndPoint(theStripe1, isFirst1, iSur1);
           const ChFiDS_CommonPoint& anEnd2 = ChFi3d_EndPoint(theStripe2, isFirst2, iSur2);
           if (anIndex == 0)
@@ -3941,7 +3941,7 @@ void ChFi3d_StripeEdgeInter(const occ::handle<ChFiDS_Stripe>& theStripe1,
           }
           // a vertex and a point of one number are no corner shared: the shapes and the points are
           // counted apart; this pair of ends is passed over, the others still looked at (a slot 4 x
-          // 3, its bottom edges R3 and R1, is refused on it and builds 1901.460184 past it)
+          // 3, its bottom edges R3 and R1, builds 1901.460184)
           if (anEnd1.IsVertex() != anEnd2.IsVertex())
           {
             continue;

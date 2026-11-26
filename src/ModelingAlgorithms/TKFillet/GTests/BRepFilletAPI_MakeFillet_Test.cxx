@@ -3391,6 +3391,18 @@ TopoDS_Shape SlottedBlock(const double theWidth, const double theDepth)
                                gp_Vec(0.0, 10.0, 0.0))
     .Shape();
 }
+
+//! The same block slotted by a cut of a box out of it: its faces carry the frames and the
+//! tolerances the boolean gives them.
+TopoDS_Shape CutSlottedBlock(const double theWidth, const double theDepth)
+{
+  const double aLeft = 10.0 - theWidth / 2.0, aRight = 10.0 + theWidth / 2.0;
+  return BRepAlgoAPI_Cut(
+           BRepPrimAPI_MakeBox(20.0, 10.0, 10.0).Shape(),
+           BRepPrimAPI_MakeBox(gp_Pnt(aLeft, -1.0, 10.0 - theDepth), gp_Pnt(aRight, 11.0, 11.0))
+             .Shape())
+    .Shape();
+}
 } // namespace
 
 // A rounding kept on its concave edge wider than its face rolls on the far edge from the air: a
@@ -3459,54 +3471,61 @@ TEST(BRepFilletAPI_MakeFilletTest,
     const double       aLeft   = 10.0 - aRow.width / 2.0;
     const double       aRight  = 10.0 + aRow.width / 2.0;
     const double       aBottom = 10.0 - aRow.depth;
-    const TopoDS_Shape aSlotted = SlottedBlock(aRow.width, aRow.depth);
-    // the two edges asked, by where their middles stand before a copy
-    const double aZ          = aRow.edge == Edge::Bottom ? aBottom : 10.0;
-    const gp_Pnt aMiddles[2] = {gp_Pnt(aLeft, 5.0, aZ), gp_Pnt(aRight, 5.0, aZ)};
-    for (int aCopy = 0; aCopy < 4; ++aCopy)
+    // the slot drawn as one section, and cut out of the block: a rounding rolling over the top of a
+    // wall of the cut slot leaves its vertex a tolerance of 0.5 to 1.1 and its volume off by 2.4e-3
+    // to 7.3e-3 turned, past the depth - the same result is asked of both
+    for (const bool isCut : {false, true})
     {
-      const TopoDS_Shape aBody = BRepBuilderAPI_Transform(aSlotted, aCopies[aCopy], true).Shape();
-      for (const gp_Pnt& aMiddle : aMiddles)
+      const TopoDS_Shape aSlotted =
+        isCut ? CutSlottedBlock(aRow.width, aRow.depth) : SlottedBlock(aRow.width, aRow.depth);
+      // the two edges asked, by where their middles stand before a copy
+      const double aZ          = aRow.edge == Edge::Bottom ? aBottom : 10.0;
+      const gp_Pnt aMiddles[2] = {gp_Pnt(aLeft, 5.0, aZ), gp_Pnt(aRight, 5.0, aZ)};
+      for (int aCopy = 0; aCopy < 4; ++aCopy)
       {
-        const gp_Pnt      aThere = aMiddle.Transformed(aCopies[aCopy]);
-        const std::string aCase =
-          std::string(aRow.name) + aCopyNames[aCopy] + " at x " + std::to_string(aMiddle.X());
-        TopoDS_Edge anEdge;
-        for (TopExp_Explorer anExp(aBody, TopAbs_EDGE); anExp.More() && anEdge.IsNull();
-             anExp.Next())
+        const TopoDS_Shape aBody = BRepBuilderAPI_Transform(aSlotted, aCopies[aCopy], true).Shape();
+        for (const gp_Pnt& aMiddle : aMiddles)
         {
-          BRepAdaptor_Curve aCurve(TopoDS::Edge(anExp.Current()));
-          if (aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()))
-                .Distance(aThere)
-              < 1.e-7)
+          const gp_Pnt      aThere = aMiddle.Transformed(aCopies[aCopy]);
+          const std::string aCase  = std::string(aRow.name) + (isCut ? ", cut" : "")
+                                     + aCopyNames[aCopy] + " at x " + std::to_string(aMiddle.X());
+          TopoDS_Edge       anEdge;
+          for (TopExp_Explorer anExp(aBody, TopAbs_EDGE); anExp.More() && anEdge.IsNull();
+               anExp.Next())
           {
-            anEdge = TopoDS::Edge(anExp.Current());
+            BRepAdaptor_Curve aCurve(TopoDS::Edge(anExp.Current()));
+            if (aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()))
+                  .Distance(aThere)
+                < 1.e-7)
+            {
+              anEdge = TopoDS::Edge(anExp.Current());
+            }
           }
-        }
-        ASSERT_FALSE(anEdge.IsNull()) << aCase;
-        BRepFilletAPI_MakeFillet aFillet(aBody);
-        aFillet.SetOverflow(ChFi3d_KeepEdge);
-        aFillet.Add(aRow.radius, anEdge);
-        aFillet.Build();
-        ASSERT_TRUE(aFillet.IsDone()) << aCase;
-        const TopoDS_Shape& aMade = aFillet.Shape();
-        EXPECT_TRUE(BRepCheck_Analyzer(aMade).IsValid()) << aCase;
-        GProp_GProps aProps;
-        BRepGProp::VolumeProperties(aMade, aProps);
-        EXPECT_NEAR(aProps.Mass(), aRow.kept, 1.e-6) << aCase;
-        int aFaces = 0, aCylinders = 0;
-        for (TopExp_Explorer aFace(aMade, TopAbs_FACE); aFace.More(); aFace.Next())
-        {
-          ++aFaces;
-          BRepAdaptor_Surface aSurface(TopoDS::Face(aFace.Current()));
-          if (aSurface.GetType() == GeomAbs_Cylinder
-              && std::abs(aSurface.Cylinder().Radius() - aRow.radius) < 1.e-9)
+          ASSERT_FALSE(anEdge.IsNull()) << aCase;
+          BRepFilletAPI_MakeFillet aFillet(aBody);
+          aFillet.SetOverflow(ChFi3d_KeepEdge);
+          aFillet.Add(aRow.radius, anEdge);
+          aFillet.Build();
+          ASSERT_TRUE(aFillet.IsDone()) << aCase;
+          const TopoDS_Shape& aMade = aFillet.Shape();
+          EXPECT_TRUE(BRepCheck_Analyzer(aMade).IsValid()) << aCase;
+          GProp_GProps aProps;
+          BRepGProp::VolumeProperties(aMade, aProps);
+          EXPECT_NEAR(aProps.Mass(), aRow.kept, 1.e-6) << aCase;
+          int aFaces = 0, aCylinders = 0;
+          for (TopExp_Explorer aFace(aMade, TopAbs_FACE); aFace.More(); aFace.Next())
           {
-            ++aCylinders;
+            ++aFaces;
+            BRepAdaptor_Surface aSurface(TopoDS::Face(aFace.Current()));
+            if (aSurface.GetType() == GeomAbs_Cylinder
+                && std::abs(aSurface.Cylinder().Radius() - aRow.radius) < 1.e-9)
+            {
+              ++aCylinders;
+            }
           }
+          EXPECT_EQ(aFaces, aRow.faces) << aCase;
+          EXPECT_EQ(aCylinders, 1) << aCase;
         }
-        EXPECT_EQ(aFaces, aRow.faces) << aCase;
-        EXPECT_EQ(aCylinders, 1) << aCase;
       }
     }
   }
@@ -3638,17 +3657,25 @@ TEST(BRepFilletAPI_MakeFilletTest, RoundingsOfBothEdgesOfAFaceNarrowerThanTheirT
       GProp_GProps aProps;
       BRepGProp::VolumeProperties(aMade, aProps);
       EXPECT_NEAR(aProps.Mass(), aRow.kept, 1.e-6) << aCase;
-      int aFaces = 0, aCylinders = 0;
+      int                 aFaces = 0;
+      std::vector<double> aCylinders;
       for (TopExp_Explorer aFace(aMade, TopAbs_FACE); aFace.More(); aFace.Next())
       {
         ++aFaces;
-        if (BRepAdaptor_Surface(TopoDS::Face(aFace.Current())).GetType() == GeomAbs_Cylinder)
+        BRepAdaptor_Surface aSurface(TopoDS::Face(aFace.Current()));
+        if (aSurface.GetType() == GeomAbs_Cylinder)
         {
-          ++aCylinders;
+          aCylinders.push_back(aSurface.Cylinder().Radius());
         }
       }
       EXPECT_EQ(aFaces, aRow.faces) << aCase;
-      EXPECT_EQ(aCylinders, 2) << aCase;
+      // one cylinder of each radius asked
+      std::sort(aCylinders.begin(), aCylinders.end());
+      const double aLeast = std::min(aRow.first, aRow.second),
+                   aMost  = std::max(aRow.first, aRow.second);
+      EXPECT_TRUE(aCylinders.size() == 2 && std::abs(aCylinders[0] - aLeast) < 1.e-9
+                  && std::abs(aCylinders[1] - aMost) < 1.e-9)
+        << aCase;
       double aLoosest = 0.0;
       for (TopExp_Explorer aVertex(aMade, TopAbs_VERTEX); aVertex.More(); aVertex.Next())
       {

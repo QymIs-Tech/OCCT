@@ -33,6 +33,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace
 {
@@ -192,8 +193,29 @@ void ChFi3d_LayRidges(const NCollection_List<occ::handle<ChFiDS_Stripe>>& theStr
         {
           continue;
         }
+        // the two stand across from one another: their spans along the axis overlap, else stripes
+        // of edges staggered along one face (an L, a step) would be laid on a ridge they never meet
+        // in
+        const gp_Dir anA   = anA1.Direction();
+        const auto   aSpan = [&anA, &anA1](const ChFi3d_RidgeSide& theSide) {
+          const ChFiDS_FaceInterference& aFI   = theSide.SD->Interference(theSide.OnB);
+          occ::handle<Geom2d_Line>       aLine = occ::down_cast<Geom2d_Line>(aFI.PCurveOnSurf());
+          const double                   aV1   = aLine->Value(aFI.FirstParameter()).Y();
+          const double                   aV2   = aLine->Value(aFI.LastParameter()).Y();
+          const double                   anAt1 =
+            gp_Vec(anA1.Location(), theSide.Cyl->Value(theSide.UB, aV1)).Dot(gp_Vec(anA));
+          const double anAt2 =
+            gp_Vec(anA1.Location(), theSide.Cyl->Value(theSide.UB, aV2)).Dot(gp_Vec(anA));
+          return std::make_pair(std::min(anAt1, anAt2), std::max(anAt1, anAt2));
+        };
+        const auto aSpan1 = aSpan(aS1);
+        const auto aSpan2 = aSpan(aS2);
+        if (std::min(aSpan1.second, aSpan2.second) - std::max(aSpan1.first, aSpan2.first)
+            <= theTol3d)
+        {
+          continue;
+        }
         // the section through the location of the first: the circles meet in two points
-        const gp_Dir anA = anA1.Direction();
         const gp_Pnt aC1 = anA1.Location();
         gp_Vec       aD(aC1, anA2.Location());
         aD -= gp_Vec(anA) * aD.Dot(gp_Vec(anA));

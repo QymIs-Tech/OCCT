@@ -1037,9 +1037,19 @@ void ChFi3d_Builder::PerformOneCorner(const int Index, const bool thePrepareOnSa
           Fv = TopoDS::Face(aF.Value());
         }
       }
+      // the point off the arcs stands on that face, or this is no end of a ridge: the general path
+      const ChFiDS_CommonPoint& anOff = CV1.IsOnArc() ? CV2 : CV1;
+      if (!Fv.IsNull())
+      {
+        GeomAPI_ProjectPointOnSurf anOnFv(anOff.Point(), BRep_Tool::Surface(Fv));
+        if (anOnFv.NbPoints() == 0 || anOnFv.LowerDistance() > std::max(anOff.Tolerance(), tolesp))
+        {
+          Fv.Nullify();
+        }
+      }
       inters    = !Fv.IsNull();
-      isOffArc1 = !CV1.IsOnArc();
-      isOffArc2 = !CV2.IsOnArc();
+      isOffArc1 = inters && !CV1.IsOnArc();
+      isOffArc2 = inters && !CV2.IsOnArc();
     }
     if (!inters)
     {
@@ -1373,9 +1383,12 @@ void ChFi3d_Builder::PerformOneCorner(const int Index, const bool thePrepareOnSa
       bool isCrossing = ChFi3d_HasTransversalIntersection(anIntersector);
       if (isCrossing)
       {
-        const auto anAtEnd = [this](const Geom2dAdaptor_Curve& theC, const gp_Pnt2d& theP) {
-          return theP.Distance(theC.Value(theC.FirstParameter())) <= 10.0 * tol2d
-                 || theP.Distance(theC.Value(theC.LastParameter())) <= 10.0 * tol2d;
+        // ten 2d tolerances: the corks of two stripes laid on one ridge end at the one point of the
+        // ridge's end, each to within its own approximation
+        const double anEndsMeet = 10.0 * tol2d;
+        const auto   anAtEnd = [anEndsMeet](const Geom2dAdaptor_Curve& theC, const gp_Pnt2d& theP) {
+          return theP.Distance(theC.Value(theC.FirstParameter())) <= anEndsMeet
+                 || theP.Distance(theC.Value(theC.LastParameter())) <= anEndsMeet;
         };
         isCrossing = false;
         for (int k = 1; k <= anIntersector.NbPoints(); ++k)
