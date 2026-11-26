@@ -3067,11 +3067,13 @@ TEST(BRepFilletAPI_MakeFilletTest,
     return aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()));
   };
   for (const ChFi3d_Overflow aMode : {ChFi3d_KeepEdge, ChFi3d_KeepSurface})
+  {
     for (const Row& aRow : aRows)
     {
-      const std::string aCase = std::string("feet R") + std::to_string(aRow.myFeet) + ", edge R"
-                                + std::to_string(aRow.myEdge)
-                                + (aMode == ChFi3d_KeepEdge ? ", on the edge" : ", on the surface");
+      std::ostringstream aLabel;
+      aLabel << "feet R" << aRow.myFeet << ", edge R" << aRow.myEdge
+             << (aMode == ChFi3d_KeepEdge ? ", on the edge" : ", on the surface");
+      const std::string        aCase = aLabel.str();
       BRepFilletAPI_MakeFillet aFeet(aBody);
       for (TopExp_Explorer anExp(aBody, TopAbs_EDGE); anExp.More(); anExp.Next())
       {
@@ -3083,7 +3085,7 @@ TEST(BRepFilletAPI_MakeFilletTest,
         }
       }
       aFeet.Build();
-      ASSERT_TRUE(aFeet.IsDone()) << "feet R" << aRow.myFeet;
+      ASSERT_TRUE(aFeet.IsDone()) << aCase;
       BRepFilletAPI_MakeFillet anEdgeFillet(aFeet.Shape());
       anEdgeFillet.SetOverflow(aMode);
       for (TopExp_Explorer anExp(aFeet.Shape(), TopAbs_EDGE); anExp.More(); anExp.Next())
@@ -3105,6 +3107,7 @@ TEST(BRepFilletAPI_MakeFilletTest,
       EXPECT_NEAR(aProps.Mass(), aRow.myVolume, 1.e-3) << aCase;
       EXPECT_NEAR(aProps.Mass(), aRow.mySwept, 0.035) << aCase;
     }
+  }
 }
 
 // The mode of overflow set for the contour of one edge: a plate 20 x 20 x 9 with a lip 1 high along

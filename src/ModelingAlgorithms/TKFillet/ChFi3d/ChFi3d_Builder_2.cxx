@@ -1299,10 +1299,10 @@ bool ChFi3d_Builder::StartSol(
         // side goes on over a tangent edge to a face other than the wall: in either mode the side
         // walks on its face extended and is cut by the wall afterwards (ChFi3d_LayOnBeyond), the
         // surface data walked so far too. Where the other side reaches the wall itself the end is
-        // laid on the wall at the corner (PerformOneCorner). An edge of a plate rounded between the
-        // rounded feet of two bosses, the side on the plate passing the wall of a boss before the
-        // side on top reaches the torus of the foot: ended on the top surface data, no line of the
-        // stripe met the torus.
+        // laid on the wall at the corner (PerformOneCorner). Reported behaviour: an edge of a plate
+        // rounded R2 between the feet of two bosses rounded R0.5, the side on the plate passing the
+        // wall of a boss before the side on top reaches the torus of the foot, is ended on the top
+        // surface data, and no line of the stripe meets the torus.
         {
           const TopoDS_Edge anArcE   = aCommonPoint.Arc();
           const double      anOnArcW = aCommonPoint.ParameterOnArc();
@@ -5253,8 +5253,9 @@ static ChFi3d_OnEdge ChFi3d_EdgeHolding(const TopoDS_Face& theFace, const gp_Pnt
 }
 
 //! How far the far end of the piece of a cut surface data off its face may stand from the cut and
-//! still be the point the side ran off at, in 3D tolerances of the stripe: the walk lays that end
-//! on the cut within a tolerance or two; ten keeps a point of another edge out.
+//! still be the point the side ran off at, in 3D tolerances of the stripe: taken at ten, which
+//! holds the one end the plate rounded R2 between feet R0.5 brings to it and keeps out a point of
+//! an edge of the face, every one of which stands a whole side off.
 static constexpr double THE_CUT_REACH = 10.0;
 
 //! THE SURFACE DATA AT theIndex OF theSeq CUT WHERE THE CONTACT OF ITS SIDE COMES BACK ONTO THE
@@ -6264,9 +6265,10 @@ static void ChFi3d_LayOnBeyond(const occ::handle<ChFiDS_Stripe>&                
         ChFi3d_KeptTransition(aBeyondFace, aLine, anOnBeyond, aMid, aRemoved);
       // the material taken off stands outside a wall the side ran off past over a concave edge
       // (buried in the body there): the wall is laid bare where the material was, not cut away.
-      // Told by the edge, not by the normal of the wall against the material taken off: on one end
-      // of a plate rounded between bosses their product came out +0.0495 and -0.2857 on two pieces
-      // of it
+      // Told by the edge, not by the normal of the wall against the material taken off: that
+      // product is +0.058 on an end of the plate rounded R2 between feet R0.5, and +0.0495 and
+      // -0.2857 on two pieces of one end of the plate rounded R3 between feet R1 - one sign for one
+      // wall it is not
       if (anOver->RunOff.IsOnArc()
           && ChFi3d::DefineConnectType(anOver->Edge, anOver->Face, anOver->Beyond, 1.e-6, false)
                == ChFiDS_Concave)
