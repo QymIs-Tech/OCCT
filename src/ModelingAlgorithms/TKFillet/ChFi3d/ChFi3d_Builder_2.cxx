@@ -649,7 +649,9 @@ static void ChangeTransition(const ChFiDS_CommonPoint&                       Pre
   PCurve1                  = getCurveOnSurface(Arc, F);
   TopoDS_Shape aLocalShape = Arc.Reversed();
   PCurve2                  = getCurveOnSurface(TopoDS::Edge(aLocalShape), F);
-  if (PCurve1 != PCurve2)
+  // a cutting edge asks a small geometric test of the vector the walk crossed it with; a point laid
+  // on an arc by a particular case (the step of a lip) has none, and keeps the transition reversed
+  if (PCurve1 != PCurve2 && Precedant.HasVector())
   {
     // This is a cutting edge, it is necessary to make a small Geometric test
     gp_Vec            tgarc;
@@ -5950,9 +5952,16 @@ static bool ChFi3d_LayLipOnEdge(TopOpeBRepDS_DataStructure&                     
   aLune->LastSpineParam(aSK);
 
   // the cylinder rolling on E, its length the parameter of the spine's edge
+  // the line of E run the way the spine runs: the pieces of a stripe go with its spine, first to
+  // last
   BRepAdaptor_Curve anEdgeCurve(aLip.Along);
-  const gp_Dir      anAxisDir = anEdgeCurve.Line().Direction();
+  const gp_Vec      aSpineWay(theSpine->Value(theSpine->FirstParameter(theIedge)),
+                              theSpine->Value(theSpine->LastParameter(theIedge)));
+  const gp_Dir      anAxisDir = gp_Vec(anEdgeCurve.Line().Direction()).Dot(aSpineWay) < 0.0
+                                  ? anEdgeCurve.Line().Direction().Reversed()
+                                  : anEdgeCurve.Line().Direction();
   const gp_Pnt      anEOrigin = anEdgeCurve.Line().Location();
+  const gp_Lin      anELine(anEOrigin, anAxisDir);
   const gp_Pnt      aCOnLine  = aG(aXk, aR, -aS);
   const gp_Vec      aShift(anEOrigin, aCOnLine);
   const gp_Pnt aCOrigin = aCOnLine.Translated(gp_Vec(anAxisDir) * -aShift.Dot(gp_Vec(anAxisDir)));
@@ -5966,9 +5975,9 @@ static bool ChFi3d_LayLipOnEdge(TopOpeBRepDS_DataStructure&                     
   occ::handle<Geom_CylindricalSurface> aRoll = new Geom_CylindricalSurface(aCylAx, aR);
   double                               aRU = 0.0, aRV = 0.0;
   ElSLib::CylinderParameters(aCylAx, aR, aG(aXk, 0.0, -aS), aRU, aRV);
-  const double                 aV0     = ElCLib::Parameter(anEdgeCurve.Line(), anEPt);
+  const double                 aV0     = ElCLib::Parameter(anELine, anEPt);
   const gp_Pnt                 anEndPt = BRep_Tool::Pnt(anEEnd);
-  const double                 aV1     = ElCLib::Parameter(anEdgeCurve.Line(), anEndPt);
+  const double                 aV1     = ElCLib::Parameter(anELine, anEndPt);
   occ::handle<ChFiDS_SurfData> aRolled = new ChFiDS_SurfData();
   aRolled->ChangeSurf(ChFiKPart_IndexSurfaceInDS(aRoll, theDS));
   aRolled->ChangeOrientation() =
@@ -5983,7 +5992,7 @@ static bool ChFi3d_LayLipOnEdge(TopOpeBRepDS_DataStructure&                     
   {
     const double            aFirst = std::min(aV0, aV1);
     const double            aLast  = std::max(aV0, aV1);
-    occ::handle<Geom_Curve> aOnE   = new Geom_Line(anEdgeCurve.Line());
+    occ::handle<Geom_Curve> aOnE   = new Geom_Line(anELine);
     ChFi3d_LayLipSide(theDS,
                       aRolled,
                       aT,
@@ -6010,7 +6019,38 @@ static bool ChFi3d_LayLipOnEdge(TopOpeBRepDS_DataStructure&                     
   }
   const bool aNearFirst = aV0 < aV1;
   aRolled->ChangeVertex(aNearFirst, aT).SetPoint(anEPt);
-  aRolled->ChangeVertex(!aNearFirst, aT).SetPoint(anEndPt);
+  // the far end of the side along E stands at the end of E, on the edge of the lip's back with the
+  // face the spine ends on: the corner there reads its curve on that face, which E has none on
+  TopoDS_Edge anEndArc;
+  for (TopExp_Explorer anExp(aLip.Lip, TopAbs_EDGE); anExp.More() && anEndArc.IsNull();
+       anExp.Next())
+  {
+    const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+    if (!anEdge.IsSame(aLip.Along)
+        && (TopExp::FirstVertex(anEdge).IsSame(anEEnd)
+            || TopExp::LastVertex(anEdge).IsSame(anEEnd)))
+    {
+      anEndArc = anEdge;
+    }
+  }
+  {
+    ChFiDS_CommonPoint& anEnd = aRolled->ChangeVertex(!aNearFirst, aT);
+    const double        aTol  = std::max(anEnd.Tolerance(), theTol3d);
+    const double        aPar  = anEnd.Parameter();
+    anEnd.Reset();
+    anEnd.SetPoint(anEndPt);
+    anEnd.SetParameter(aPar);
+    anEnd.SetTolerance(aTol);
+    anEnd.SetVertex(anEEnd);
+    if (!anEndArc.IsNull() && anOldF.IsOnArc())
+    {
+      // the lip's back faces the other way from the front: the crossing of its end edge reversed
+      anEnd.SetArc(aTol,
+                   anEndArc,
+                   BRep_Tool::Parameter(anEEnd, anEndArc),
+                   TopAbs::Reverse(anOldF.TransitionOnArc()));
+    }
+  }
   aRolled->ChangeVertex(aNearFirst, aF).SetPoint(aG(aXk, 0.0, -aS));
   aRolled->ChangeVertex(!aNearFirst, aF) = anOldF;
   aRolled->FirstSpineParam(std::min(aSK, aSEnd));
