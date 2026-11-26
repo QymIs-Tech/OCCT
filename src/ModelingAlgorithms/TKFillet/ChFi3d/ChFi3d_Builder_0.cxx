@@ -3117,7 +3117,6 @@ void ChFi3d_FilDS(const int                         SolidIndex,
             const ChFiDS_SideStep& aStep = Fd->Step(true);
             if (aStep.Face != 0)
             {
-              const ChFiDS_CommonPoint& aP = SeqFil(j - 1)->Vertex(false, aStep.OnS);
               const ChFiDS_CommonPoint& aR = Fd->Vertex(true, aStep.OnS);
               // P on this surface: the end of the step's own curve on it
               (aStep.OnS == 1 ? UV1 : UV2) = aStep.OnSurf->Value(aStep.Last);
@@ -3724,6 +3723,54 @@ static bool ChFi3d_HasCompleteCoincidence(const Geom2dInt_GInter&    theIntersec
 }
 
 //=======================================================================
+// A STRETCH OF ONE CURVE THE OTHER COVERS WHOLE: one segment of coincidence, both its ends found,
+// covering one curve from end to end and ending inside the other by more than the tolerance at one
+// end at least. Two roundings eating the rim of a frame across its width from both sides meet so:
+// the line where the inner one leaves the rim (2 to 48) lies inside the line of the outer one (0 to
+// 50), against it. The stretch names the long curve, where the short one stands on it and whether
+// it runs against it; the parameters of the pcurves stand for those of the lines, which ChFi3d lays
+// with the same parametrisation.
+
+static bool ChFi3d_HasStretchCoincidence(const Geom2dInt_GInter&    theIntersector,
+                                         const Geom2dAdaptor_Curve& theFirstCurve,
+                                         const Geom2dAdaptor_Curve& theSecondCurve,
+                                         const double               theTolerance,
+                                         TopOpeBRepDS_CurveStretch& theStretch)
+{
+  if (theIntersector.NbSegments() != 1)
+  {
+    return false;
+  }
+  const IntRes2d_IntersectionSegment& aSegment = theIntersector.Segment(1);
+  if (!aSegment.HasFirstPoint() || !aSegment.HasLastPoint())
+  {
+    return false;
+  }
+  const double aFirstOnFirst  = aSegment.FirstPoint().ParamOnFirst();
+  const double aLastOnFirst   = aSegment.LastPoint().ParamOnFirst();
+  const double aFirstOnSecond = aSegment.FirstPoint().ParamOnSecond();
+  const double aLastOnSecond  = aSegment.LastPoint().ParamOnSecond();
+  const auto   aCovers =
+    [theTolerance](const Geom2dAdaptor_Curve& theCurve, double theA, double theB) {
+      return std::abs(std::min(theA, theB) - theCurve.FirstParameter()) <= theTolerance
+             && std::abs(std::max(theA, theB) - theCurve.LastParameter()) <= theTolerance;
+    };
+  const bool aFirstWhole  = aCovers(theFirstCurve, aFirstOnFirst, aLastOnFirst);
+  const bool aSecondWhole = aCovers(theSecondCurve, aFirstOnSecond, aLastOnSecond);
+  if (aFirstWhole == aSecondWhole)
+  {
+    // both whole is the complete coincidence; neither is no stretch
+    return false;
+  }
+  const bool aFirstIsLong = aSecondWhole;
+  theStretch.IsReversed   = (aLastOnFirst - aFirstOnFirst) * (aLastOnSecond - aFirstOnSecond) < 0.0;
+  // the long and the short are named by the caller, which knows the lines of the curves
+  theStretch.Long  = aFirstIsLong ? 1 : 2;
+  theStretch.Short = aFirstIsLong ? 2 : 1;
+  return true;
+}
+
+//=======================================================================
 
 bool ChFi3d_HasCommonEndpoint(const Geom2dInt_GInter&    theIntersector,
                               const Geom2dAdaptor_Curve& theFirstCurve,
@@ -3955,6 +4002,14 @@ void ChFi3d_StripeEdgeInter(const occ::handle<ChFiDS_Stripe>& theStripe1,
         // No common faces
         continue;
       }
+      // a side of no face (index 0: the degenerate side of a corner) is shared by none: two corners
+      // mirrored across a plane, each with such a side, had their curves merged as one and the
+      // degenerate edge of one landed in the other (two sets of a disc rounded together, a wire of
+      // no length)
+      if (aShared <= 0)
+      {
+        continue;
+      }
 
       if (IsEqual(aFI1.FirstParameter(), aFI1.LastParameter())
           || IsEqual(aFI2.FirstParameter(), aFI2.LastParameter()) || aFI1.PCurveOnFace().IsNull()
@@ -4021,9 +4076,31 @@ void ChFi3d_StripeEdgeInter(const occ::handle<ChFiDS_Stripe>& theStripe1,
                                    aFI2.LastParameter());
       anIntersector.Perform(aPCurve1, aPCurve2, tol2d, Precision::PConfusion());
       bool isReversed = false;
+      TopOpeBRepDS_CurveStretch aStretch;
       if (ChFi3d_HasCompleteCoincidence(anIntersector, aPCurve1, aPCurve2, tol2d, &isReversed))
       {
         DStr.MergeEquivalentCurves(aFI1.LineIndex(), aFI2.LineIndex(), isReversed);
+      }
+      else if (ChFi3d_HasStretchCoincidence(anIntersector, aPCurve1, aPCurve2, tol2d, aStretch))
+      {
+        aStretch.Long  = aStretch.Long == 1 ? aFI1.LineIndex() : aFI2.LineIndex();
+        aStretch.Short = aStretch.Short == 1 ? aFI1.LineIndex() : aFI2.LineIndex();
+        aStretch.Face  = aShared;
+        // one stretch on a long curve, and none on a curve merged whole with another: the edges of
+        // such a curve are those of its reference, which the stretch does not cut
+        bool isTaken = DStr.Curve(aStretch.Long).EquivalentCurve() > 0
+                       || DStr.Curve(aStretch.Short).EquivalentCurve() > 0;
+        for (const TopOpeBRepDS_CurveStretch& aRecorded : DStr.CurveStretches())
+        {
+          // a curve has one role: long in one stretch and short in another would nest the cut of
+          // the one in the build of the other
+          isTaken = isTaken || aRecorded.Long == aStretch.Long || aRecorded.Short == aStretch.Short
+                    || aRecorded.Long == aStretch.Short || aRecorded.Short == aStretch.Long;
+        }
+        if (!isTaken)
+        {
+          DStr.MergeCurveStretch(aStretch);
+        }
       }
       if (ChFi3d_HasTransversalIntersection(anIntersector))
       {

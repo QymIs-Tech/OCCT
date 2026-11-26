@@ -100,9 +100,25 @@ void BRepFilletAPI_MakeFillet::SetOverflow(const ChFi3d_Overflow theOverflow)
 
 //=================================================================================================
 
+void BRepFilletAPI_MakeFillet::SetOverflow(const TopoDS_Edge&    theEdge,
+                                           const ChFi3d_Overflow theOverflow)
+{
+  myBuilder.SetOverflow(theEdge, theOverflow);
+}
+
+//=================================================================================================
+
 void BRepFilletAPI_MakeFillet::SetSection(const BlendFunc_SectionFamily& theFamily, const int IC)
 {
   myBuilder.SetSection(theFamily, IC);
+}
+
+//=================================================================================================
+
+void BRepFilletAPI_MakeFillet::SetRadiusTransition(const ChFiDS_RadiusTransition theTransition,
+                                                   const int                     IC)
+{
+  myBuilder.SetRadiusTransition(theTransition, IC);
 }
 
 //=================================================================================================
@@ -418,9 +434,9 @@ occ::handle<TopOpeBRepBuild_HBuilder> BRepFilletAPI_MakeFillet::Builder() const
 
 //=================================================================================================
 
-void BRepFilletAPI_MakeFillet::Build(const Message_ProgressRange& /*theRange*/)
+void BRepFilletAPI_MakeFillet::Build(const Message_ProgressRange& theRange)
 {
-  myBuilder.Compute();
+  myBuilder.Compute(theRange);
   if (myBuilder.IsDone())
   {
     Done();

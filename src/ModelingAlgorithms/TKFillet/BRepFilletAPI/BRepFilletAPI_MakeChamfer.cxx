@@ -54,6 +54,14 @@ void BRepFilletAPI_MakeChamfer::SetOverflow(const ChFi3d_Overflow theOverflow)
 
 //=================================================================================================
 
+void BRepFilletAPI_MakeChamfer::SetOverflow(const TopoDS_Edge&    theEdge,
+                                            const ChFi3d_Overflow theOverflow)
+{
+  myBuilder.SetOverflow(theEdge, theOverflow);
+}
+
+//=================================================================================================
+
 int BRepFilletAPI_MakeChamfer::NbFaultyContours() const
 {
   return myBuilder.NbFaultyContours();
@@ -342,9 +350,9 @@ occ::handle<TopOpeBRepBuild_HBuilder> BRepFilletAPI_MakeChamfer::Builder() const
 
 //=================================================================================================
 
-void BRepFilletAPI_MakeChamfer::Build(const Message_ProgressRange& /*theRange*/)
+void BRepFilletAPI_MakeChamfer::Build(const Message_ProgressRange& theRange)
 {
-  myBuilder.Compute();
+  myBuilder.Compute(theRange);
   if (myBuilder.IsDone())
   {
     Done();

@@ -16,8 +16,12 @@
 #include <cstring>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include <BinTools.hxx>
+#include <Message_ProgressIndicator.hxx>
+#include <Message_ProgressScope.hxx>
+#include <climits>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepAdaptor_Curve.hxx>
@@ -2888,5 +2892,465 @@ TEST(BRepFilletAPI_MakeFilletTest, FilletOverflowingIntoAStepApartFromItsEdgeIsC
       }
     }
   }
+  }
+}
+
+// A rounding kept on its edge past the step of a lip: the plate of
+// FilletOverflowingIntoAStepApartFromItsEdgeIsCutByTheStepAndCutsIt, its front top edge rounded R3
+// kept on its edge. Past the step the ball does not run off the narrow top of the lip over its
+// back: it turns about the point where it touched the step (a horn torus R3, R3), touches the lip's
+// edge (a lune of the ball as its path turns) and rolls on along that edge touching the front (a
+// cylinder R3 on the edge). It takes less off than kept on its surface; the volumes integrated over
+// the union of the balls along that path: w 1 -> 1833.0579, 1.5 -> 1833.9373, 2 -> 1835.2188, 2.5
+// -> 1837.4686. Every mirror and both orders of the halves; sound, two cylinders, a torus and a
+// sphere.
+TEST(BRepFilletAPI_MakeFilletTest, FilletKeptOnItsEdgePastTheStepOfALipRollsOnAlongTheLipsEdge)
+{
+  struct Want
+  {
+    double myWidth;
+    double myVolume;
+  };
+
+  const Want aWants[] = {{1.0, 1833.0579}, {1.5, 1833.9373}, {2.0, 1835.2188}, {2.5, 1837.4686}};
+  enum class Mirror
+  {
+    None,
+    AcrossZ,
+    AcrossY
+  };
+  for (const Mirror aMirror : {Mirror::None, Mirror::AcrossZ, Mirror::AcrossY})
+  {
+    const auto aMap = [aMirror](const gp_Pnt& p) {
+      switch (aMirror)
+      {
+        case Mirror::AcrossZ:
+          return gp_Pnt(p.X(), p.Y(), 10.0 - p.Z());
+        case Mirror::AcrossY:
+          return gp_Pnt(p.X(), -p.Y(), p.Z());
+        case Mirror::None:
+          break;
+      }
+      return p;
+    };
+    const auto aBoxOf = [&aMap](const gp_Pnt& aLo, const gp_Pnt& aHi) {
+      const gp_Pnt a = aMap(aLo);
+      const gp_Pnt b = aMap(aHi);
+      return BRepPrimAPI_MakeBox(
+               gp_Pnt(std::min(a.X(), b.X()), std::min(a.Y(), b.Y()), std::min(a.Z(), b.Z())),
+               gp_Pnt(std::max(a.X(), b.X()), std::max(a.Y(), b.Y()), std::max(a.Z(), b.Z())))
+        .Shape();
+    };
+    const gp_Pnt aFrontAt = aMap(gp_Pnt(0.0, 0.0, 10.0));
+    for (const Want& aWant : aWants)
+    {
+      const double w = aWant.myWidth;
+      for (const bool isDeepFirst : {true, false})
+      {
+        const double     aDeepX    = isDeepFirst ? 0.0 : 10.0;
+        const double     aShallowX = isDeepFirst ? 10.0 : 0.0;
+        BRepAlgoAPI_Fuse aPlate(aBoxOf(gp_Pnt(0.0, 0.0, 0.0), gp_Pnt(20.0, 10.0, 9.0)),
+                                aBoxOf(gp_Pnt(aDeepX, 0.0, 9.0), gp_Pnt(aDeepX + 10.0, 5.0, 10.0)));
+        ASSERT_TRUE(aPlate.IsDone());
+        BRepAlgoAPI_Fuse aStep(
+          aPlate.Shape(),
+          aBoxOf(gp_Pnt(aShallowX, 0.0, 9.0), gp_Pnt(aShallowX + 10.0, w, 10.0)));
+        ASSERT_TRUE(aStep.IsDone());
+        ShapeUpgrade_UnifySameDomain anUnify(aStep.Shape(), true, true, false);
+        anUnify.Build();
+        const TopoDS_Shape aBody = anUnify.Shape();
+        TopoDS_Edge        aFront;
+        for (TopExp_Explorer anExp(aBody, TopAbs_EDGE); anExp.More() && aFront.IsNull();
+             anExp.Next())
+        {
+          const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+          BRepAdaptor_Curve  aCurve(anEdge);
+          const gp_Pnt       aMid =
+            aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()));
+          if (aCurve.GetType() == GeomAbs_Line && std::abs(aMid.Y() - aFrontAt.Y()) < 1.e-9
+              && std::abs(aMid.Z() - aFrontAt.Z()) < 1.e-9)
+          {
+            aFront = anEdge;
+          }
+        }
+        ASSERT_FALSE(aFront.IsNull()) << "w " << w;
+        BRepFilletAPI_MakeFillet aFillet(aBody);
+        aFillet.SetOverflow(ChFi3d_KeepEdge);
+        aFillet.Add(3.0, aFront);
+        aFillet.Build();
+        ASSERT_TRUE(aFillet.IsDone())
+          << "w " << w << (isDeepFirst ? ", deep first" : ", shallow first");
+        const TopoDS_Shape& aResult = aFillet.Shape();
+        EXPECT_TRUE(BRepCheck_Analyzer(aResult).IsValid()) << "w " << w;
+        GProp_GProps aProps;
+        BRepGProp::VolumeProperties(aResult, aProps);
+        EXPECT_NEAR(aProps.Mass(), aWant.myVolume, 1.e-3)
+          << "w " << w << (isDeepFirst ? ", deep first" : "");
+        int aCylinders = 0, aTori = 0, aSpheres = 0;
+        for (TopExp_Explorer anExp(aResult, TopAbs_FACE); anExp.More(); anExp.Next())
+        {
+          switch (BRepAdaptor_Surface(TopoDS::Face(anExp.Current())).GetType())
+          {
+            case GeomAbs_Cylinder:
+              ++aCylinders;
+              break;
+            case GeomAbs_Torus:
+              ++aTori;
+              break;
+            case GeomAbs_Sphere:
+              ++aSpheres;
+              break;
+            default:
+              break;
+          }
+        }
+        EXPECT_EQ(aCylinders, 2) << "w " << w;
+        EXPECT_EQ(aTori, 1) << "w " << w;
+        EXPECT_EQ(aSpheres, 1) << "w " << w;
+      }
+    }
+  }
+}
+
+// An edge between the roundings of the feet of two bosses, rounded after them: a triangle of side
+// 60, 5 thick, a boss R6 12 high on each corner, the three feet rounded together first, then the
+// plate's front edge at z = 5 - running on tangentially into the foot roundings - rounded on its
+// own. Each end of its stripe lies on two edges of the boss wall, beyond the edge an end on the
+// same side extends; laid as such, the closing piece ran back through that edge and the wires of
+// the plate's side and of the boss wall doubled back. Built sound without healing, at the volumes
+// measured.
+TEST(BRepFilletAPI_MakeFilletTest,
+     AnEdgeBetweenTheRoundedFeetOfTwoBossesRoundedAfterThemIsBuiltSound)
+{
+  struct Row
+  {
+    double myFeet;
+    double myEdge;
+    double myVolume;
+  };
+
+  const Row         aRows[]     = {{0.5, 0.5, 11581.429},
+                                   {0.5, 1.0, 11573.659},
+                                   {1.0, 0.5, 11584.571},
+                                   {1.0, 1.0, 11576.727},
+                                   {1.0, 2.0, 11545.319},
+                                   {1.5, 1.0, 11582.028},
+                                   {1.5, 2.0, 11550.189},
+                                   {2.0, 1.0, 11589.684},
+                                   {2.0, 2.0, 11557.353},
+                                   {3.0, 2.0, 11579.158}};
+  const double      aThick      = 5.0;
+  const gp_Pnt      aCorners[3] = {gp_Pnt(0.0, 0.0, 0.0),
+                                   gp_Pnt(60.0, 0.0, 0.0),
+                                   gp_Pnt(30.0, 30.0 * std::sqrt(3.0), 0.0)};
+  const TopoDS_Face aBase       = BRepBuilderAPI_MakeFace(
+    BRepBuilderAPI_MakePolygon(aCorners[0], aCorners[1], aCorners[2], true).Wire());
+  TopoDS_Shape aBody = BRepPrimAPI_MakePrism(aBase, gp_Vec(0.0, 0.0, aThick)).Shape();
+  for (const gp_Pnt& aCorner : aCorners)
+  {
+    // the seam of each boss faces away from the middle of the plate
+    const gp_Dir anAway(aCorner.X() - 30.0, aCorner.Y() - 17.32, 0.0);
+    aBody = BRepAlgoAPI_Fuse(
+              aBody,
+              BRepPrimAPI_MakeCylinder(gp_Ax2(aCorner, gp::DZ(), anAway), 6.0, 12.0).Shape())
+              .Shape();
+  }
+  const auto aMiddle = [](const TopoDS_Edge& theEdge) {
+    BRepAdaptor_Curve aCurve(theEdge);
+    return aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()));
+  };
+  for (const Row& aRow : aRows)
+  {
+    BRepFilletAPI_MakeFillet aFeet(aBody);
+    for (TopExp_Explorer anExp(aBody, TopAbs_EDGE); anExp.More(); anExp.Next())
+    {
+      const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+      if (BRepAdaptor_Curve(anEdge).GetType() == GeomAbs_Circle
+          && std::abs(aMiddle(anEdge).Z() - aThick) < 1.e-6)
+      {
+        aFeet.Add(aRow.myFeet, anEdge);
+      }
+    }
+    aFeet.Build();
+    ASSERT_TRUE(aFeet.IsDone()) << "feet R" << aRow.myFeet;
+    BRepFilletAPI_MakeFillet anEdgeFillet(aFeet.Shape());
+    for (TopExp_Explorer anExp(aFeet.Shape(), TopAbs_EDGE); anExp.More(); anExp.Next())
+    {
+      const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+      const gp_Pnt       aMid   = aMiddle(anEdge);
+      if (BRepAdaptor_Curve(anEdge).GetType() == GeomAbs_Line && std::abs(aMid.Z() - aThick) < 1.e-6
+          && std::abs(aMid.Y()) < 1.e-6)
+      {
+        anEdgeFillet.Add(aRow.myEdge, anEdge);
+      }
+    }
+    ASSERT_EQ(anEdgeFillet.NbContours(), 1);
+    EXPECT_NO_THROW(anEdgeFillet.Build()) << "feet R" << aRow.myFeet << ", edge R" << aRow.myEdge;
+    ASSERT_TRUE(anEdgeFillet.IsDone()) << "feet R" << aRow.myFeet << ", edge R" << aRow.myEdge;
+    EXPECT_TRUE(BRepCheck_Analyzer(anEdgeFillet.Shape()).IsValid())
+      << "feet R" << aRow.myFeet << ", edge R" << aRow.myEdge;
+    GProp_GProps aProps;
+    BRepGProp::VolumeProperties(anEdgeFillet.Shape(), aProps);
+    EXPECT_NEAR(aProps.Mass(), aRow.myVolume, 1.e-3)
+      << "feet R" << aRow.myFeet << ", edge R" << aRow.myEdge;
+  }
+}
+
+// The mode of overflow set for the contour of one edge: a plate 20 x 20 x 9 with a lip 1 high along
+// its front (y 0..5) bitten R4 about (10, 6) and one along its back (y 15..20) bitten R5 about (10,
+// 14), the front and back top edges rounded R3 in one fillet. Rolled along their edges both
+// take 69.943135 mm^3 off, kept on their surfaces both 75.246702; the front kept on its surface and
+// the back rolled - the mode set for the front edge over the default - 71.011525: each lip as
+// rounded alone in its mode (front kept 38.485725, back rolled 32.525796).
+TEST(BRepFilletAPI_MakeFilletTest, AnOverflowSetForTheEdgeOfOneContourActsOnThatContourAlone)
+{
+  const auto aCylinder = [](const double theX, const double theY, const double theR) {
+    return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(theX, theY, 9.0), gp::DZ()), theR, 1.5).Shape();
+  };
+  TopoDS_Shape aBody =
+    BRepAlgoAPI_Fuse(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(20, 20, 9)).Shape(),
+                     BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 9), gp_Pnt(20, 5, 10)).Shape())
+      .Shape();
+  aBody = BRepAlgoAPI_Fuse(aBody, BRepPrimAPI_MakeBox(gp_Pnt(0, 15, 9), gp_Pnt(20, 20, 10)).Shape())
+            .Shape();
+  aBody = BRepAlgoAPI_Cut(aBody, aCylinder(10.0, 6.0, 4.0)).Shape();
+  aBody = BRepAlgoAPI_Cut(aBody, aCylinder(10.0, 14.0, 5.0)).Shape();
+  ShapeUpgrade_UnifySameDomain anUnify(aBody, true, true, false);
+  anUnify.Build();
+  aBody = anUnify.Shape();
+  GProp_GProps aBefore;
+  BRepGProp::VolumeProperties(aBody, aBefore);
+  const auto anEdgesAt = [&aBody](const double theY) {
+    std::vector<TopoDS_Edge> anEdges;
+    for (TopExp_Explorer anExp(aBody, TopAbs_EDGE); anExp.More(); anExp.Next())
+    {
+      BRepAdaptor_Curve aCurve(TopoDS::Edge(anExp.Current()));
+      const gp_Pnt aMid  = aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()));
+      const bool   isNew = std::none_of(anEdges.begin(), anEdges.end(), [&](const TopoDS_Edge& e) {
+        return e.IsSame(anExp.Current());
+      });
+      if (aCurve.GetType() == GeomAbs_Line && std::abs(aMid.Y() - theY) < 1.e-7
+          && std::abs(aMid.Z() - 10.0) < 1.e-7 && isNew)
+      {
+        anEdges.push_back(TopoDS::Edge(anExp.Current()));
+      }
+    }
+    return anEdges;
+  };
+  const std::vector<TopoDS_Edge> aFront = anEdgesAt(0.0);
+  const std::vector<TopoDS_Edge> aBack  = anEdgesAt(20.0);
+  ASSERT_FALSE(aFront.empty());
+  ASSERT_FALSE(aBack.empty());
+  BRepFilletAPI_MakeFillet aFillet(aBody);
+  aFillet.SetOverflow(ChFi3d_KeepEdge);
+  aFillet.SetOverflow(aFront.front(), ChFi3d_KeepSurface);
+  for (const TopoDS_Edge& anEdge : aFront)
+  {
+    aFillet.Add(3.0, anEdge);
+  }
+  for (const TopoDS_Edge& anEdge : aBack)
+  {
+    aFillet.Add(3.0, anEdge);
+  }
+  aFillet.Build();
+  ASSERT_TRUE(aFillet.IsDone());
+  EXPECT_TRUE(BRepCheck_Analyzer(aFillet.Shape()).IsValid());
+  GProp_GProps anAfter;
+  BRepGProp::VolumeProperties(aFillet.Shape(), anAfter);
+  EXPECT_NEAR(aBefore.Mass() - anAfter.Mass(), 71.011525, 1.e-3);
+}
+
+namespace
+{
+//! A progress that counts how often a stop is asked of it and answers asked from the theFrom-th ask
+//! on.
+class CountingStop : public Message_ProgressIndicator
+{
+public:
+  explicit CountingStop(const int theFrom)
+      : myFrom(theFrom)
+  {
+  }
+
+  bool UserBreak() override { return ++myAsks >= myFrom; }
+
+  void Show(const Message_ProgressScope&, const bool) override {}
+
+  int Asks() const { return myAsks; }
+
+private:
+  int myFrom;
+  int myAsks = 0;
+};
+} // namespace
+
+// A rounding asks the stop of its range between its stripes, its corners and its pairs: every edge
+// of a block of 10 rounded R1 asks it, and stopped at any of those asks it is not done and says it
+// was stopped; asked nothing to stop, it is done.
+TEST(BRepFilletAPI_MakeFilletTest, ARoundingStoppedAtAnyAskOfItsRangeIsNotDoneAndSaysSo)
+{
+  const TopoDS_Shape aBox   = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
+  const auto         aRound = [&aBox](BRepFilletAPI_MakeFillet& theFillet) {
+    for (TopExp_Explorer anExp(aBox, TopAbs_EDGE); anExp.More(); anExp.Next())
+    {
+      theFillet.Add(1.0, TopoDS::Edge(anExp.Current()));
+    }
+  };
+  int aAll = 0;
+  {
+    occ::handle<CountingStop> aNever = new CountingStop(INT_MAX);
+    BRepFilletAPI_MakeFillet  aFillet(aBox);
+    aRound(aFillet);
+    aFillet.Build(aNever->Start());
+    ASSERT_TRUE(aFillet.IsDone());
+    EXPECT_FALSE(aFillet.IsStopped());
+    aAll = aNever->Asks();
+  }
+  ASSERT_GT(aAll, 0) << "the rounding never asked the stop";
+  for (int aFrom = 1; aFrom <= aAll; ++aFrom)
+  {
+    occ::handle<CountingStop> aStop = new CountingStop(aFrom);
+    BRepFilletAPI_MakeFillet  aFillet(aBox);
+    aRound(aFillet);
+    aFillet.Build(aStop->Start());
+    EXPECT_FALSE(aFillet.IsDone()) << "stopped at ask " << aFrom;
+    EXPECT_TRUE(aFillet.IsStopped()) << "stopped at ask " << aFrom;
+  }
+}
+
+// A straight law of the radius: the top front edge of a box 40 x 30 x 10 rounded R2 at its ends and
+// R4 at its middle, a line between each two radii. The fillet takes exactly the sections integrated
+// along the law, (1 - pi/4) 2 x 20 (4 + 8 + 16) / 3 = 80.118019 mm^3 (the volume read by its spans,
+// the face C0 at the middle); a smooth law through the same three points takes more.
+TEST(BRepFilletAPI_MakeFilletTest, AStraightLawOfTheRadiusTakesExactlyTheSectionsIntegratedAlongIt)
+{
+  const TopoDS_Shape aBox = BRepPrimAPI_MakeBox(40.0, 30.0, 10.0).Shape();
+  TopoDS_Edge        aFront;
+  for (TopExp_Explorer anExp(aBox, TopAbs_EDGE); anExp.More() && aFront.IsNull(); anExp.Next())
+  {
+    BRepAdaptor_Curve aCurve(TopoDS::Edge(anExp.Current()));
+    const gp_Pnt      aMid = aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()));
+    if (std::abs(aMid.Y()) < 1.e-9 && std::abs(aMid.Z() - 10.0) < 1.e-9)
+    {
+      aFront = TopoDS::Edge(anExp.Current());
+    }
+  }
+  ASSERT_FALSE(aFront.IsNull());
+  NCollection_Array1<gp_Pnt2d> aLaw(1, 3);
+  aLaw(1) = gp_Pnt2d(0.0, 2.0);
+  aLaw(2) = gp_Pnt2d(0.5, 4.0);
+  aLaw(3) = gp_Pnt2d(1.0, 2.0);
+  GProp_GProps aBefore;
+  BRepGProp::VolumeProperties(aBox, aBefore, 1.e-9);
+  BRepFilletAPI_MakeFillet aFillet(aBox);
+  aFillet.Add(aFront);
+  aFillet.SetRadius(aLaw, 1, 1);
+  aFillet.SetRadiusTransition(ChFiDS_RadiusTransition::Straight, 1);
+  aFillet.Build();
+  ASSERT_TRUE(aFillet.IsDone());
+  EXPECT_TRUE(BRepCheck_Analyzer(aFillet.Shape()).IsValid());
+  GProp_GProps anAfter;
+  BRepGProp::VolumeProperties(aFillet.Shape(), anAfter, 1.e-9);
+  const double aWant = (1.0 - M_PI / 4.0) * 2.0 * 20.0 * (4.0 + 8.0 + 16.0) / 3.0;
+  EXPECT_NEAR(aBefore.Mass() - anAfter.Mass(), aWant, 1.e-4);
+}
+
+// A rounding kept on its edge wider than its face rolls on the far edge: the ball touches the
+// other face and rolls along the far edge of the narrow one, the narrow face eaten whole; past both
+// far edges the arc runs through both. Each of the four parallel edges of a box is rounded alone,
+// on the box and on a copy turned 0.7 rad, and comes out sound with the volume kept that the
+// closed form gives, A = (R + w) s / 2 - R^2 acos((R - w) / R) / 2 (s^2 = R^2 - (R - w)^2) per
+// unit of length, one cylinder of R and the faces counted.
+TEST(BRepFilletAPI_MakeFilletTest, FilletKeptOnItsEdgeWiderThanItsFaceRollsOnTheFarEdge)
+{
+  struct Row
+  {
+    const char* name;
+    double      dx, dy, dz;
+    gp_Dir      along;
+    double      radius;
+    double      kept;
+    int         faces;
+  };
+
+  const Row aRows[] = {
+    {"wall, X edges, R1.5", 20.0, 2.0, 10.0, gp::DX(), 1.5, 390.342917, 7},
+    {"wall, X edges, R2", 20.0, 2.0, 10.0, gp::DX(), 2.0, 382.831853, 6},
+    {"wall, X edges, R2.0001", 20.0, 2.0, 10.0, gp::DX(), 2.0001, 382.830136, 6},
+    {"wall, X edges, R2.02", 20.0, 2.0, 10.0, gp::DX(), 2.02, 382.490747, 6},
+    {"wall, X edges, R5", 20.0, 2.0, 10.0, gp::DX(), 5.0, 351.823805, 6},
+    {"wall, X edges, R20", 20.0, 2.0, 10.0, gp::DX(), 20.0, 286.191712, 6},
+    {"wall, X edges, R25.9", 20.0, 2.0, 10.0, gp::DX(), 25.9, 269.059111, 6},
+    {"wall, X edges, R30, both far edges", 20.0, 2.0, 10.0, gp::DX(), 30.0, 259.440715, 5},
+    {"wall, Z edges, R2.02", 20.0, 2.0, 10.0, gp::DZ(), 2.02, 391.245374, 6},
+    {"block 10 x 10 x 20, X edges, R12", 10.0, 10.0, 20.0, gp::DX(), 12.0, 1708.873186, 6},
+    {"cube 10, R12, both far edges", 10.0, 10.0, 10.0, gp::DX(), 12.0, 721.832174, 5},
+    {"cube 10, R2", 10.0, 10.0, 10.0, gp::DX(), 2.0, 991.415927, 7},
+  };
+  gp_Trsf aTurn;
+  aTurn.SetRotation(gp_Ax1(gp::Origin(), gp_Dir(1.0, 1.0, 1.0)), 0.7);
+  for (const Row& aRow : aRows)
+  {
+    for (const bool isTurned : {false, true})
+    {
+      TopoDS_Shape aBox    = BRepPrimAPI_MakeBox(aRow.dx, aRow.dy, aRow.dz).Shape();
+      gp_Dir       anAlong = aRow.along;
+      if (isTurned)
+      {
+        aBox    = BRepBuilderAPI_Transform(aBox, aTurn, true).Shape();
+        anAlong = anAlong.Transformed(aTurn);
+      }
+      int anEdges = 0;
+      for (TopExp_Explorer anExp(aBox, TopAbs_EDGE); anExp.More(); anExp.Next())
+      {
+        BRepAdaptor_Curve aCurve(TopoDS::Edge(anExp.Current()));
+        if (!aCurve.Line().Direction().IsParallel(anAlong, 1.e-9))
+        {
+          continue;
+        }
+        ++anEdges;
+        const std::string aCase = std::string(aRow.name) + (isTurned ? ", turned" : "") + ", edge "
+                                  + std::to_string(anEdges);
+        BRepFilletAPI_MakeFillet aFillet(aBox);
+        aFillet.SetOverflow(ChFi3d_KeepEdge);
+        aFillet.Add(aRow.radius, TopoDS::Edge(anExp.Current()));
+        aFillet.Build();
+        ASSERT_TRUE(aFillet.IsDone()) << aCase;
+        const TopoDS_Shape& aMade = aFillet.Shape();
+        EXPECT_TRUE(BRepCheck_Analyzer(aMade).IsValid()) << aCase;
+        GProp_GProps aProps;
+        BRepGProp::VolumeProperties(aMade, aProps);
+        EXPECT_NEAR(aProps.Mass(), aRow.kept, 1.e-6) << aCase;
+        int aFaces = 0, aCylinders = 0;
+        for (TopExp_Explorer aFace(aMade, TopAbs_FACE); aFace.More(); aFace.Next())
+        {
+          ++aFaces;
+          BRepAdaptor_Surface aSurface(TopoDS::Face(aFace.Current()));
+          if (aSurface.GetType() == GeomAbs_Cylinder
+              && std::abs(aSurface.Cylinder().Radius() - aRow.radius) < 1.e-9)
+          {
+            ++aCylinders;
+          }
+        }
+        EXPECT_EQ(aFaces, aRow.faces) << aCase;
+        EXPECT_EQ(aCylinders, 1) << aCase;
+      }
+      EXPECT_EQ(anEdges, 4) << aRow.name;
+    }
+  }
+  // kept on its surface the wall's edge R2.02 has no face to run on past its top: refused
+  const TopoDS_Shape aWall = BRepPrimAPI_MakeBox(20.0, 2.0, 10.0).Shape();
+  for (TopExp_Explorer anExp(aWall, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    BRepAdaptor_Curve aCurve(TopoDS::Edge(anExp.Current()));
+    const gp_Pnt      aMid = aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()));
+    if (std::abs(aMid.Y()) < 1.e-9 && std::abs(aMid.Z() - 10.0) < 1.e-9)
+    {
+      BRepFilletAPI_MakeFillet aFillet(aWall);
+      aFillet.SetOverflow(ChFi3d_KeepSurface);
+      aFillet.Add(2.02, TopoDS::Edge(anExp.Current()));
+      aFillet.Build();
+      EXPECT_FALSE(aFillet.IsDone()) << "kept on its surface, the wall's edge R2.02";
+    }
   }
 }

@@ -74,6 +74,13 @@ public:
   //! (ChFi3d_KeepSurface). Set before Build.
   Standard_EXPORT void SetOverflow(const ChFi3d_Overflow theOverflow);
 
+  //! Sets what the blend of the contour holding theEdge does where its contact runs off its face,
+  //! over the mode set for every contour.
+  Standard_EXPORT void SetOverflow(const TopoDS_Edge& theEdge, const ChFi3d_Overflow theOverflow);
+
+  //! Whether the last Build was stopped through its range.
+  bool IsStopped() const { return myBuilder.IsStopped(); }
+
   //! Returns the number of contours where the computation of the chamfer failed.
   Standard_EXPORT int NbFaultyContours() const;
 

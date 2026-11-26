@@ -382,11 +382,23 @@ public:
   //! (ChFi3d_KeepSurface). Set before Build.
   Standard_EXPORT void SetOverflow(const ChFi3d_Overflow theOverflow);
 
+  //! Sets what the blend of the contour holding theEdge does where its contact runs off its face,
+  //! over the mode set for every contour.
+  Standard_EXPORT void SetOverflow(const TopoDS_Edge& theEdge, const ChFi3d_Overflow theOverflow);
+
+  //! Whether the last Build was stopped through its range.
+  bool IsStopped() const { return myBuilder.IsStopped(); }
+
   //! Sets the curve of the sections of the fillet along the contour of index IC: the arc of its
   //! radius by default; a conic of shoulder Rho (`BlendFunc_ConicSection`) or a curve of curvature
   //! zero at both its contact points (`BlendFunc_CurvatureContinuousSection`) between the same
   //! contact points, tangent to the faces there. Laid on every stripe, onto an edge too.
   Standard_EXPORT void SetSection(const BlendFunc_SectionFamily& theFamily, const int IC);
+
+  //! Sets how the radius of the contour IC runs between the radii given at points along it: a
+  //! smooth curve through them (the default), or a straight line between each two.
+  Standard_EXPORT void SetRadiusTransition(const ChFiDS_RadiusTransition theTransition,
+                                           const int                     IC);
 
   //! returns the words of the failure at the IV'th faulty vertex (the message of the exception that stopped the
   //! corner there); empty when the computation said nothing

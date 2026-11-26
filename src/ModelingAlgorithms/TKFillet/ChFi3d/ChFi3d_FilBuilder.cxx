@@ -2671,3 +2671,18 @@ void ChFi3d_FilBuilder::SetRegul()
     }
   }
 }
+
+//=================================================================================================
+
+void ChFi3d_FilBuilder::SetRadiusTransition(const ChFiDS_RadiusTransition theTransition,
+                                            const int                     IC)
+{
+  if (IC >= 1 && IC <= NbElements())
+  {
+    occ::handle<ChFiDS_FilSpine> fsp = occ::down_cast<ChFiDS_FilSpine>(Value(IC));
+    if (!fsp.IsNull())
+    {
+      fsp->SetTransition(theTransition);
+    }
+  }
+}

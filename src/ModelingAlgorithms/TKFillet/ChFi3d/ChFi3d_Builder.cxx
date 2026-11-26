@@ -14,6 +14,7 @@
 // Alternatively, this file may be used under the terms of Open CASCADE
 // commercial license or contractual agreement.
 
+#include <Message_ProgressScope.hxx>
 #include <Adaptor2d_Curve2d.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -305,6 +306,28 @@ static void ChFi3d_NameEveryContour(const NCollection_List<occ::handle<ChFiDS_St
 
 void ChFi3d_Builder::Compute()
 {
+  Compute(Message_ProgressRange());
+}
+
+//=================================================================================================
+
+bool ChFi3d_Builder::IsStopped() const
+{
+  return myStopped;
+}
+
+//=================================================================================================
+
+void ChFi3d_Builder::Compute(const Message_ProgressRange& theRange)
+{
+  // four shares of the work: the stripes, the corners, the pairs of stripes, the result built
+  Message_ProgressScope aWork(theRange, "Fillet", 4);
+  myStopped        = false;
+  const auto aStop = [this]() {
+    myStopped = true;
+    done      = false;
+    hasresult = false;
+  };
 
 #ifdef OCCT_DEBUG // perf
   t_total              = 0;
@@ -392,8 +415,14 @@ void ChFi3d_Builder::Compute()
 #endif
 
   // Construction of the stripe of fillet on each stripe.
-  for (itel.Initialize(myListStripe); itel.More(); itel.Next())
+  Message_ProgressScope aStripes(aWork.Next(), "Stripes", std::max(1, myListStripe.Extent()));
+  for (itel.Initialize(myListStripe); itel.More(); itel.Next(), aStripes.Next())
   {
+    if (!aStripes.More())
+    {
+      aStop();
+      return;
+    }
     itel.Value()->Spine()->SetErrorStatus(ChFiDS_Ok);
     try
     {
@@ -447,11 +476,17 @@ void ChFi3d_Builder::Compute()
 #endif
 
   // construct fillets on each vertex + feed the Ds
+  Message_ProgressScope aCorners(aWork.Next(), "Corners", std::max(1, myVDataMap.Extent()));
   if (done)
   {
     int j;
-    for (j = 1; j <= myVDataMap.Extent(); j++)
+    for (j = 1; j <= myVDataMap.Extent(); j++, aCorners.Next())
     {
+      if (!aCorners.More())
+      {
+        aStop();
+        return;
+      }
       try
       {
         OCC_CATCH_SIGNALS
@@ -503,8 +538,14 @@ void ChFi3d_Builder::Compute()
   if (done)
   {
     int i1;
-    for (itel.Initialize(myListStripe), i1 = 0; itel.More(); itel.Next(), i1++)
+    Message_ProgressScope aPairs(aWork.Next(), "Pairs", std::max(1, myListStripe.Extent()));
+    for (itel.Initialize(myListStripe), i1 = 0; itel.More(); itel.Next(), i1++, aPairs.Next())
     {
+      if (!aPairs.More())
+      {
+        aStop();
+        return;
+      }
       const occ::handle<ChFiDS_Stripe>& st = itel.Value();
       // 05/02/02 akm vvv : (OCC119) First we'll check ain't there
       //                    intersections between fillets
@@ -656,6 +697,11 @@ void ChFi3d_Builder::Compute()
         {
           c.Tolerance(tolc);
         }
+      }
+      if (!aWork.More())
+      {
+        aStop();
+        return;
       }
       myCoup->Perform(myDS);
       NCollection_Map<int>::Iterator It(MapIndSo);

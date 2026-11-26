@@ -17,6 +17,7 @@
 #ifndef _ChFiDS_FilSpine_HeaderFile
 #define _ChFiDS_FilSpine_HeaderFile
 
+#include <ChFiDS_RadiusTransition.hxx>
 #include <BlendFunc_SectionFamily.hxx>
 #include <ChFiDS_Spine.hxx>
 #include <ChFiDS_ElSpine.hxx>
@@ -105,6 +106,12 @@ public:
   //! The curve of the sections of the fillet along this spine.
   Standard_EXPORT const BlendFunc_SectionFamily& Section() const;
 
+  //! Sets how the radius runs between the radii given at points along this spine.
+  Standard_EXPORT void SetTransition(const ChFiDS_RadiusTransition theTransition);
+
+  //! How the radius runs between the radii given at points along this spine.
+  Standard_EXPORT ChFiDS_RadiusTransition Transition() const;
+
   DEFINE_STANDARD_RTTIEXT(ChFiDS_FilSpine, ChFiDS_Spine)
 
 private:
@@ -115,6 +122,7 @@ private:
   NCollection_Sequence<gp_XY>                 parandrad;
   NCollection_List<occ::handle<Law_Function>> laws;
   BlendFunc_SectionFamily                     section;
+  ChFiDS_RadiusTransition                     transition = ChFiDS_RadiusTransition::Smooth;
 };
 
 #endif // _ChFiDS_FilSpine_HeaderFile

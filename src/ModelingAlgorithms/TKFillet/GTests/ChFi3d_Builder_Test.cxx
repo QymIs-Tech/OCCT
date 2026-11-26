@@ -15,6 +15,18 @@
 // section family other than the circle on stripes of faces and of edges, the corner of a bevel
 // beside an edge with no blend of its own.
 
+#include <BRepPrimAPI_MakeCylinder.hxx>
+#include <gp_Pln.hxx>
+#include <GeomAPI_ProjectPointOnCurve.hxx>
+#include <Law_Composite.hxx>
+#include <ChFiDS_ElSpine.hxx>
+#include <ChFiDS_FilSpine.hxx>
+#include <ChFi3d_FilBuilder.hxx>
+#include <BRepPrimAPI_MakeHalfSpace.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <Geom_TrimmedCurve.hxx>
+#include <GC_MakeArcOfCircle.hxx>
 #include <BlendFunc_SectionFamily.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
@@ -377,11 +389,13 @@ TEST(ChFi3d_BuilderTest, ChamferCornerBesideAnEdgeWithNoBevel)
   EXPECT_TRUE(BRepCheck_Analyzer(aChamfer.Shape()).IsValid());
 }
 
-// A fillet the faces cannot hold fails with the words of its failure kept beside its contour.
+// A fillet the faces cannot hold fails with the words of its failure kept beside its contour:
+// kept on its surface, R20 on a cube of 10 has no face to run on past the faces it eats.
 TEST(ChFi3d_BuilderTest, FailedContourKeepsItsWords)
 {
   const TopoDS_Shape       aBox = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
   BRepFilletAPI_MakeFillet aFillet(aBox);
+  aFillet.SetOverflow(ChFi3d_KeepSurface);
   aFillet.Add(20.0, EdgeThrough(aBox, gp_Pnt(5.0, 0.0, 10.0)));
   aFillet.Build();
   ASSERT_FALSE(aFillet.IsDone());
@@ -631,7 +645,7 @@ TEST(ChFi3d_BuilderTest, EatenFaceIsBuiltExactOrRefused)
   for (int anEdge = 1; anEdge <= 12; ++anEdge)
   {
     aCases.push_back(
-      {"cube one edge R10", 10.0, 10.0, 10.0, 10.0, anEdge, M_PI * 100.0 / 4.0 * 10.0, true});
+      {"cube one edge R10", 10.0, 10.0, 10.0, 10.0, anEdge, M_PI * 100.0 / 4.0 * 10.0, false});
   }
   for (const EatenCase& aCase : aCases)
   {
@@ -769,14 +783,62 @@ struct EatenCell
 };
 } // namespace
 
+// A rounding that lands on the edge opposite builds exact: an L-step (0,0) (30,0) (30,6) (4,6)
+// (4,10) (0,10) drawn 20 along Z, the edge of its narrow riser at (0, 10) rounded R4 - landing on
+// the edge at (4, 10) across the top 4 wide - leaves 3920 - 320 (1 - pi/4) = 3851.327412, bevelled
+// 4 leaves 3760. The faces copied over the edge they share keep the orientation of their wire: a
+// wire turned over gives an area of -100 on a cube of 10 rounded R10 at an edge of a reversed face,
+// and the rounding is refused.
+TEST(ChFi3d_BuilderTest, ARoundingThatLandsOnTheEdgeOppositeBuildsExact)
+{
+  BRepBuilderAPI_MakePolygon anOutline;
+  for (const gp_Pnt& aCorner : {gp_Pnt(0, 0, 0),
+                                gp_Pnt(30, 0, 0),
+                                gp_Pnt(30, 6, 0),
+                                gp_Pnt(4, 6, 0),
+                                gp_Pnt(4, 10, 0),
+                                gp_Pnt(0, 10, 0)})
+  {
+    anOutline.Add(aCorner);
+  }
+  anOutline.Close();
+  const TopoDS_Shape aStep =
+    BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(anOutline.Wire()).Face(), gp_Vec(0.0, 0.0, 20.0))
+      .Shape();
+  TopoDS_Edge aRiser;
+  for (TopExp_Explorer anExp(aStep, TopAbs_EDGE); anExp.More() && aRiser.IsNull(); anExp.Next())
+  {
+    BRepAdaptor_Curve aCurve(TopoDS::Edge(anExp.Current()));
+    if (aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()))
+          .Distance(gp_Pnt(0.0, 10.0, 10.0))
+        < 1.e-7)
+    {
+      aRiser = TopoDS::Edge(anExp.Current());
+    }
+  }
+  ASSERT_FALSE(aRiser.IsNull());
+  BRepFilletAPI_MakeFillet aRound(aStep);
+  aRound.Add(4.0, aRiser);
+  aRound.Build();
+  ASSERT_TRUE(aRound.IsDone());
+  EXPECT_TRUE(BRepCheck_Analyzer(aRound.Shape()).IsValid());
+  EXPECT_NEAR(Volume(aRound.Shape()), 3920.0 - 320.0 * (1.0 - M_PI / 4.0), 1.e-4);
+  BRepFilletAPI_MakeChamfer aBevel(aStep);
+  aBevel.Add(4.0, aRiser);
+  aBevel.Build();
+  ASSERT_TRUE(aBevel.IsDone());
+  EXPECT_TRUE(BRepCheck_Analyzer(aBevel.Shape()).IsValid());
+  EXPECT_NEAR(Volume(aBevel.Shape()), 3760.0, 1.e-4);
+}
+
 // The cells of a face eaten whole by blends, each built exact or refused, never unsound: a slot 4
 // wide, its two bottom edges rounded R1, R1.99 and R2 (the bottom eaten) take 2 R^2 (1 - pi/4) 20
-// more; R2.01 (past the bottom) and one edge R4 (the width) may be refused; a rib 2 thick, its two
-// top edges rounded R0.5, R0.99, R1 (the top eaten) take as much off, R1.01 and the top bevelled 1
-// from both sides may be refused; one top edge R2 (the thickness) and its foot R7 (the height)
-// build; a step 3 high, its top R2.99 and R3 (the riser eaten), its foot R3, its top bevelled 3,
-// and its top and foot R1.5 each (an S, the riser eaten from both sides) build; a cube of 10, two
-// parallel edges of its top R5, builds 1000 - 2 x 25 (1 - pi/4) 10.
+// more, one edge R4 (the width) as much; R2.01 (past the bottom) may be refused; a rib 2 thick, its
+// two top edges rounded R0.5, R0.99, R1 (the top eaten) take as much off, R1.01 and the top
+// bevelled 1 from both sides may be refused; one top edge R2 (the thickness) and its foot R7 (the
+// height) build; a step 3 high, its top R2.99 and R3 (the riser eaten), its foot R3, its top
+// bevelled 3, and its top and foot R1.5 each (an S, the riser eaten from both sides) build; a cube
+// of 10, two parallel edges of its top R5, builds 1000 - 2 x 25 (1 - pi/4) 10.
 TEST(ChFi3d_BuilderTest, EatenFaceCellsOfTheMatrixBuildExactOrRefuse)
 {
   const double           s = THE_ROUND_SHARE;
@@ -798,7 +860,7 @@ TEST(ChFi3d_BuilderTest, EatenFaceCellsOfTheMatrixBuildExactOrRefuse)
                     false,
                     2 * 2.01 * 2.01 * s * 20,
                     true});
-  aCells.push_back({"slot bottom one R4", Slot(4.0), {{8.0, 5.0}}, 4.0, false, 16 * s * 20, true});
+  aCells.push_back({"slot bottom one R4", Slot(4.0), {{8.0, 5.0}}, 4.0, false, 16 * s * 20, false});
   for (const double aRadius : {0.5, 0.99, 1.0})
   {
     aCells.push_back({"rib top both",
@@ -1185,6 +1247,118 @@ TEST(ChFi3d_BuilderTest, APartOfAnEdgeCutByVerticesInsideWholeFacesRoundsBetween
   EXPECT_NEAR(Volume(anInner.Shape()), 2500.0 + 10.0 * anArea, 1.e-6);
 }
 
+// A stop where the plane cut across the spine meets a cylinder is capped flat: a quarter disc of
+// R10 in YZ extruded 20 along X, the edge where its flat side y = 0 meets its round side (y 0, z
+// 10) cut at x = 5 and 15 - by vertices, and by three pieces fused - and its middle blended alone.
+// Each cap lies in the plane x = 5 or x = 15, bounded by the section of the round face by that
+// plane: a rounding R1 takes A = 50 atan(1/h) - h/2 - acos(-1/9)/2 (h = sqrt 80) = 0.253846091
+// across, a bevel 1 A = 0.507714201, 10 long; 1570.796326795 - 10 A left. Run out in a patch,
+// each end takes 0.239773 (rounding) and 0.396867 (bevel) too much.
+TEST(ChFi3d_BuilderTest, AStopWhereTheCutAcrossTheSpineMeetsACylinderIsCappedFlat)
+{
+  const auto aQuarter = [](const double theFrom, const double theLength) {
+    const TopoDS_Edge aBottom =
+      BRepBuilderAPI_MakeEdge(gp_Pnt(theFrom, 0.0, 0.0), gp_Pnt(theFrom, 10.0, 0.0)).Edge();
+    const occ::handle<Geom_TrimmedCurve> anArc =
+      GC_MakeArcOfCircle(gp_Pnt(theFrom, 10.0, 0.0),
+                         gp_Pnt(theFrom, 10.0 / std::sqrt(2.0), 10.0 / std::sqrt(2.0)),
+                         gp_Pnt(theFrom, 0.0, 10.0))
+        .Value();
+    const TopoDS_Edge aRound = BRepBuilderAPI_MakeEdge(anArc).Edge();
+    const TopoDS_Edge aSide =
+      BRepBuilderAPI_MakeEdge(gp_Pnt(theFrom, 0.0, 10.0), gp_Pnt(theFrom, 0.0, 0.0)).Edge();
+    const TopoDS_Face aFace =
+      BRepBuilderAPI_MakeFace(BRepBuilderAPI_MakeWire(aBottom, aRound, aSide).Wire()).Face();
+    return BRepPrimAPI_MakePrism(aFace, gp_Vec(theLength, 0.0, 0.0)).Shape();
+  };
+  const double h          = std::sqrt(80.0);
+  const double aRoundArea = 50.0 * std::atan(1.0 / h) - h / 2.0 - std::acos(-1.0 / 9.0) / 2.0;
+  const double aBevelArea = 0.507714201;
+  const double aWhole     = M_PI * 100.0 / 4.0 * 20.0;
+  // the body cut by vertices, and the body of three pieces fused at x = 5 and 15
+  const SplitEdge aByVertices = SplitByVertices(aQuarter(0.0, 20.0),
+                                                gp_Pnt(5.0, 0.0, 10.0),
+                                                gp_Pnt(15.0, 0.0, 10.0),
+                                                gp_Pnt(10.0, 0.0, 10.0));
+  TopoDS_Shape    aFused      = BRepAlgoAPI_Fuse(aQuarter(0.0, 5.0), aQuarter(5.0, 10.0)).Shape();
+  aFused                      = BRepAlgoAPI_Fuse(aFused, aQuarter(15.0, 5.0)).Shape();
+  TopoDS_Edge aFusedMiddle;
+  for (TopExp_Explorer anExp(aFused, TopAbs_EDGE); anExp.More() && aFusedMiddle.IsNull();
+       anExp.Next())
+  {
+    BRepAdaptor_Curve aCurve(TopoDS::Edge(anExp.Current()));
+    if (aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()))
+          .Distance(gp_Pnt(10.0, 0.0, 10.0))
+        < 1.e-7)
+    {
+      aFusedMiddle = TopoDS::Edge(anExp.Current());
+    }
+  }
+  ASSERT_FALSE(aByVertices.Middle.IsNull());
+  ASSERT_FALSE(aFusedMiddle.IsNull());
+
+  struct Body
+  {
+    const char*  myName;
+    TopoDS_Shape myShape;
+    TopoDS_Edge  myMiddle;
+  };
+
+  const Body aBodies[] = {{"cut by vertices", aByVertices.Body, aByVertices.Middle},
+                          {"three pieces fused", aFused, aFusedMiddle}};
+  for (const Body& aBody : aBodies)
+  {
+    for (const bool isBevel : {false, true})
+    {
+      TopoDS_Shape aMade;
+      if (isBevel)
+      {
+        BRepFilletAPI_MakeChamfer aBevel(aBody.myShape);
+        aBevel.SetTangentPropagation(false);
+        aBevel.Add(1.0, aBody.myMiddle);
+        aBevel.Build();
+        ASSERT_TRUE(aBevel.IsDone()) << aBody.myName << ", bevel";
+        aMade = aBevel.Shape();
+      }
+      else
+      {
+        BRepFilletAPI_MakeFillet aRound(aBody.myShape);
+        aRound.SetTangentPropagation(false);
+        aRound.Add(1.0, aBody.myMiddle);
+        aRound.Build();
+        ASSERT_TRUE(aRound.IsDone()) << aBody.myName << ", rounding";
+        aMade = aRound.Shape();
+      }
+      const double anArea = isBevel ? aBevelArea : aRoundArea;
+      EXPECT_TRUE(BRepCheck_Analyzer(aMade).IsValid()) << aBody.myName;
+      EXPECT_NEAR(Volume(aMade), aWhole - 10.0 * anArea, 1.e-6)
+        << aBody.myName << (isBevel ? ", bevel" : "");
+      int aCaps = 0;
+      for (TopExp_Explorer anExp(aMade, TopAbs_FACE); anExp.More(); anExp.Next())
+      {
+        BRepAdaptor_Surface aSurface(TopoDS::Face(anExp.Current()));
+        if (aSurface.GetType() != GeomAbs_Plane
+            || std::abs(aSurface.Plane().Axis().Direction().X()) < 1.0 - 1.e-9)
+        {
+          continue;
+        }
+        const double anX = aSurface.Plane().Location().X();
+        if (std::abs(anX - 5.0) > 1.e-7 && std::abs(anX - 15.0) > 1.e-7)
+        {
+          continue;
+        }
+        GProp_GProps aProps;
+        BRepGProp::SurfaceProperties(anExp.Current(), aProps);
+        if (std::abs(aProps.Mass() - anArea) < 1.e-6)
+        {
+          ++aCaps;
+        }
+      }
+      EXPECT_EQ(aCaps, 2) << aBody.myName << (isBevel ? ", bevel" : "");
+    }
+  }
+}
+
 // A part of an edge cut by vertices inside whole faces rounds between flat caps with a radius of
 // its own at each end: the top front edge of a box 20 x 10 x 10 cut at x = 5 and 15, its middle
 // rounded from R1.5 to R2.5 (the kernel's law 1.5 + 3 t^2 - 2 t^3 between two radii), takes off the
@@ -1328,4 +1502,140 @@ TEST(ChFi3d_BuilderTest, ConcaveEdgesEndingOnAFaceTheirTraceMissesBuildSoundOrNa
     anAll.Add(5.0, anEdge);
   }
   heldOrNamed(anAll, "all ten");
+}
+
+// A rounding run out to a point at a stopped end ends there: the upper edge where an upright
+// cylinder R5 and a lying one R5 meet, tangent propagation off, rounded R2 by a law of 33 points
+// that runs out to nothing over the last 0.1, 0.25 or 0.5 of the edge (a smooth step), built sound
+// with no free edge and adding 2.0658704, 1.3266560 and 0.6064441 mm^3: the walk ends the stripe
+// at the point the radius runs out to.
+TEST(ChFi3d_BuilderTest, AFilletRunOutToAPointAtAStoppedEndEndsThere)
+{
+  const TopoDS_Shape anUpright = BRepPrimAPI_MakeCylinder(5.0, 20.0).Shape();
+  const TopoDS_Shape aLying =
+    BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0.0, -10.0, 10.0), gp_Dir(0.0, 1.0, 0.0)), 5.0, 20.0)
+      .Shape();
+  const TopoDS_Shape aTee = BRepAlgoAPI_Fuse(anUpright, aLying).Shape();
+  TopoDS_Edge        anUpper;
+  for (TopExp_Explorer anExp(aTee, TopAbs_EDGE); anExp.More() && anUpper.IsNull(); anExp.Next())
+  {
+    BRepAdaptor_Curve aCurve(TopoDS::Edge(anExp.Current()));
+    if (aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()))
+          .Distance(gp_Pnt(3.536, 3.536, 13.536))
+        < 1.e-2)
+    {
+      anUpper = TopoDS::Edge(anExp.Current());
+    }
+  }
+  ASSERT_FALSE(anUpper.IsNull());
+  const double aBefore = Volume(aTee);
+
+  const struct
+  {
+    double myOver;
+    double myAdded;
+  } aRows[] = {{0.1, 2.0658704}, {0.25, 1.3266560}, {0.5, 0.6064441}};
+
+  for (const auto& aRow : aRows)
+  {
+    BRepFilletAPI_MakeFillet aRound(aTee);
+    aRound.SetTangentPropagation(false);
+    aRound.Add(2.0, anUpper);
+    NCollection_Array1<gp_Pnt2d> aLaw(1, 33);
+    for (int i = 0; i < 33; ++i)
+    {
+      const double x = i / 32.0;
+      const double t = std::min(1.0, std::max(0.0, (1.0 - x) / aRow.myOver));
+      aLaw.SetValue(i + 1, gp_Pnt2d(x, 2.0 * t * t * (3.0 - 2.0 * t)));
+    }
+    aRound.SetRadius(aLaw, 1, 1);
+    EXPECT_NO_THROW(aRound.Build()) << "over " << aRow.myOver;
+    ASSERT_TRUE(aRound.IsDone()) << "over " << aRow.myOver;
+    EXPECT_TRUE(BRepCheck_Analyzer(aRound.Shape()).IsValid()) << "over " << aRow.myOver;
+    EXPECT_NEAR(Volume(aRound.Shape()) - aBefore, aRow.myAdded, 1.e-4) << "over " << aRow.myOver;
+  }
+}
+
+// The law of a fillet is read at the point of its elspine: a contour of five edges round two
+// cylinders R10 and a box between them cut at 30 deg, its radius 2.5 + 0.4 cos(2 pi (W - W0) / L)
+// laid at 33 nodes an edge; at each node the law read at the foot of the spine's point on the
+// elspine is the radius laid there within 1e-6 (8.9e-16 measured). Read at the parameter of the
+// spine instead, it is off by 2.47e-2: the elspine stands up to 1.4358 off the spine.
+TEST(ChFi3d_BuilderTest, ALawOfAFilletIsReadAtThePointOfItsElspine)
+{
+  const TopoDS_Shape aLeft =
+    BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(-15.0, 0.0, 0.0), gp::DZ()), 10.0, 60.0).Shape();
+  const TopoDS_Shape aRight =
+    BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(15.0, 0.0, 0.0), gp::DZ()), 10.0, 60.0).Shape();
+  const TopoDS_Shape aMiddle =
+    BRepPrimAPI_MakeBox(gp_Pnt(-15.0, -10.0, 0.0), 30.0, 20.0, 60.0).Shape();
+  const TopoDS_Shape aBody =
+    BRepAlgoAPI_Fuse(BRepAlgoAPI_Fuse(aLeft, aMiddle).Shape(), aRight).Shape();
+  const double      aTilt = M_PI / 6.0;
+  const gp_Dir      aNormal(-std::sin(aTilt), 0.0, std::cos(aTilt));
+  const TopoDS_Face aPlane =
+    BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0.0, 0.0, 30.0), aNormal), -100.0, 100.0, -100.0, 100.0)
+      .Face();
+  const TopoDS_Shape aCut =
+    BRepAlgoAPI_Common(aBody, BRepPrimAPI_MakeHalfSpace(aPlane, gp_Pnt(0.0, 0.0, 0.0)).Solid())
+      .Shape();
+  TopoDS_Edge aLine;
+  for (TopExp_Explorer anExp(aCut, TopAbs_EDGE); anExp.More() && aLine.IsNull(); anExp.Next())
+  {
+    BRepAdaptor_Curve aCurve(TopoDS::Edge(anExp.Current()));
+    const gp_Pnt      aMid = aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()));
+    if (aCurve.GetType() == GeomAbs_Line
+        && std::abs(gp_Vec(gp_Pnt(0.0, 0.0, 30.0), aMid).Dot(gp_Vec(aNormal))) < 1.e-6)
+    {
+      aLine = TopoDS::Edge(anExp.Current());
+    }
+  }
+  ASSERT_FALSE(aLine.IsNull());
+  ChFi3d_FilBuilder aBuilder(aCut);
+  aBuilder.Add(2.5, aLine);
+  const occ::handle<ChFiDS_FilSpine> aSpine = occ::down_cast<ChFiDS_FilSpine>(aBuilder.Value(1));
+  ASSERT_FALSE(aSpine.IsNull());
+  const int    aNb = aSpine->NbEdges();
+  const double aW0 = aSpine->FirstParameter(1);
+  const double aL  = aSpine->LastParameter(aNb) - aW0;
+  const auto   aR  = [&](const double theW) {
+    return 2.5 + 0.4 * std::cos(2.0 * M_PI * (theW - aW0) / aL);
+  };
+  for (int j = 1; j <= aNb; ++j)
+  {
+    const double aFirst = aSpine->FirstParameter(j);
+    const double aLast  = aSpine->LastParameter(j);
+    for (int i = 0; i < 33; ++i)
+    {
+      const double aU = i / 32.0;
+      aBuilder.SetRadius(gp_XY(aU, aR(aFirst + aU * (aLast - aFirst))), 1, j);
+    }
+  }
+  aBuilder.Compute();
+  ASSERT_TRUE(aBuilder.IsDone());
+  double aWorst = 0.0;
+  for (const occ::handle<ChFiDS_ElSpine>& anElSpine : aSpine->ChangeElSpines())
+  {
+    const occ::handle<Law_Composite> aLaw = aSpine->Law(anElSpine);
+    if (aLaw.IsNull())
+    {
+      continue;
+    }
+    for (int j = 1; j <= aNb; ++j)
+    {
+      const double aFirst = aSpine->FirstParameter(j);
+      const double aLast  = aSpine->LastParameter(j);
+      for (int i = 0; i < 33; ++i)
+      {
+        const double                aW = aFirst + i / 32.0 * (aLast - aFirst);
+        GeomAPI_ProjectPointOnCurve aFoot(aSpine->Value(aW), anElSpine->BSpline());
+        if (aFoot.NbPoints() < 1)
+        {
+          continue;
+        }
+        aWorst = std::max(aWorst, std::abs(aLaw->Value(aFoot.LowerDistanceParameter()) - aR(aW)));
+      }
+    }
+  }
+  EXPECT_LE(aWorst, 1.e-6);
 }

@@ -27,6 +27,7 @@
 #include <Law_Function.hxx>
 #include <Law_Interpol.hxx>
 #include <Law_S.hxx>
+#include <Law_Linear.hxx>
 #include <Precision.hxx>
 #include <Standard_DomainError.hxx>
 #include <Standard_Type.hxx>
@@ -57,7 +58,8 @@ void ChFiDS_FilSpine::Reset(const bool AllData)
   if (AllData)
   {
     parandrad.Clear();
-    section = BlendFunc_SectionFamily();
+    section    = BlendFunc_SectionFamily();
+    transition = ChFiDS_RadiusTransition::Smooth;
   }
   else // Complete parandrad
   {
@@ -471,8 +473,13 @@ static void mklaw(NCollection_List<occ::handle<Law_Function>>& res,
                   const bool                                   recadre,
                   const double                                 deb,
                   const double                                 fin,
-                  const double                                 tol3d)
+                  const double                                 tol3d,
+                  const ChFiDS_RadiusTransition                transition)
 {
+  // straight between each two radii: a line of the radius between every two points, its slope
+  // breaking at each point (an edge of 40, radii 2, 4, 2 at 0, 20, 40: 3.975 at 20.25, the volume
+  // taken 80.118019 exactly, where the smooth curve through 41 points gave 3.99032 and 80.145780)
+  const bool                  isStraight = transition == ChFiDS_RadiusTransition::Straight;
   NCollection_Sequence<gp_XY> npr;
   double                      rad = Rdeb, raf = Rfin;
   bool                        yaunpointsurledeb = false;
@@ -535,9 +542,18 @@ static void mklaw(NCollection_List<occ::handle<Law_Function>>& res,
     }
     else
     {
-      occ::handle<Law_S> loi = new Law_S();
-      loi->Set(curdeb, Rdeb, curfin, Rfin);
-      res.Append(loi);
+      if (isStraight)
+      {
+        occ::handle<Law_Linear> loi = new Law_Linear();
+        loi->Set(curdeb, Rdeb, curfin, Rfin);
+        res.Append(loi);
+      }
+      else
+      {
+        occ::handle<Law_S> loi = new Law_S();
+        loi->Set(curdeb, Rdeb, curfin, Rfin);
+        res.Append(loi);
+      }
     }
   }
   else
@@ -588,7 +604,16 @@ static void mklaw(NCollection_List<occ::handle<Law_Function>>& res,
       loi->Set(npr.First().Y(), curdeb, npr.First().X());
       res.Append(loi);
     }
-    if (nbp > 1)
+    if (nbp > 1 && isStraight)
+    {
+      for (int l = 1; l < nbp; l++)
+      {
+        occ::handle<Law_Linear> piece = new Law_Linear();
+        piece->Set(npr.Value(l).X(), npr.Value(l).Y(), npr.Value(l + 1).X(), npr.Value(l + 1).Y());
+        res.Append(piece);
+      }
+    }
+    else if (nbp > 1)
     {
       NCollection_Array1<gp_Pnt2d> tpr(1, nbp);
       for (int l = 1; l <= nbp; l++)
@@ -717,6 +742,16 @@ occ::handle<Law_Composite> ChFiDS_FilSpine::ComputeLaw(const occ::handle<ChFiDS_
         pr(l).SetCoord(ElSpineParameter(*this, *Els, parandrad(l).X()), parandrad(l).Y());
       }
       pr(nbp).SetCoord(fin, pr(1).Y());
+      if (transition == ChFiDS_RadiusTransition::Straight)
+      {
+        for (int l = 1; l < nbp; l++)
+        {
+          occ::handle<Law_Linear> piece = new Law_Linear();
+          piece->Set(pr(l).X(), pr(l).Y(), pr(l + 1).X(), pr(l + 1).Y());
+          list.Append(piece);
+        }
+        return loi;
+      }
       occ::handle<Law_Interpol> curloi = new Law_Interpol();
       curloi->Set(pr, true);
       list.Append(curloi);
@@ -854,7 +889,19 @@ occ::handle<Law_Composite> ChFiDS_FilSpine::ComputeLaw(const occ::handle<ChFiDS_
       if (lawencours)
       {
         NCollection_List<occ::handle<Law_Function>> temp;
-        mklaw(temp, *this, *Els, parandrad, curdeb, curfin, Rdeb, Rcur, IsPeriodic(), spinedeb, spinefin, tol3d);
+        mklaw(temp,
+              *this,
+              *Els,
+              parandrad,
+              curdeb,
+              curfin,
+              Rdeb,
+              Rcur,
+              IsPeriodic(),
+              spinedeb,
+              spinefin,
+              tol3d,
+              transition);
         list.Append(temp);
         lawencours = false;
         curdeb     = curfin;
@@ -930,7 +977,19 @@ occ::handle<Law_Composite> ChFiDS_FilSpine::ComputeLaw(const occ::handle<ChFiDS_
           curfin = fin;
         }
         NCollection_List<occ::handle<Law_Function>> temp;
-        mklaw(temp, *this, *Els, parandrad, curdeb, curfin, Rdeb, Rfin, IsPeriodic(), spinedeb, spinefin, tol3d);
+        mklaw(temp,
+              *this,
+              *Els,
+              parandrad,
+              curdeb,
+              curfin,
+              Rdeb,
+              Rfin,
+              IsPeriodic(),
+              spinedeb,
+              spinefin,
+              tol3d,
+              transition);
         list.Append(temp);
       }
     }
@@ -1039,4 +1098,18 @@ void ChFiDS_FilSpine::SetSection(const BlendFunc_SectionFamily& Family)
 const BlendFunc_SectionFamily& ChFiDS_FilSpine::Section() const
 {
   return section;
+}
+
+//=================================================================================================
+
+void ChFiDS_FilSpine::SetTransition(const ChFiDS_RadiusTransition theTransition)
+{
+  transition = theTransition;
+}
+
+//=================================================================================================
+
+ChFiDS_RadiusTransition ChFiDS_FilSpine::Transition() const
+{
+  return transition;
 }

@@ -11,6 +11,9 @@
 // Alternatively, this file may be used under the terms of Open CASCADE
 // commercial license or contractual agreement.
 
+#include <vector>
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepLProp_SLProps.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepCheck_Analyzer.hxx>
@@ -341,4 +344,134 @@ TEST(BRepFilletAPI_MakeChamferTest, EveryCornerOfBevelsOfTwoLegsIsAFlatTriangleA
   anOffset.Initialize(aBevelled, -0.5, 1.0e-3, BRepOffset_Skin, false, false, GeomAbs_Intersection);
   anOffset.MakeOffsetShape();
   EXPECT_TRUE(anOffset.IsDone()) << "the body bevelled is not offset by -0.5";
+}
+
+namespace
+{
+//! The largest angle, deg, between the normals of theFace and of a face it meets that is no plane
+//! along a body's axis
+//! - a bevel - across their common edges, read at 50 stations on each.
+double LargestTurnToTheBevels(const TopoDS_Shape& theBody, const TopoDS_Face& theFace)
+{
+  NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>
+    aFacesOf;
+  TopExp::MapShapesAndAncestors(theBody, TopAbs_EDGE, TopAbs_FACE, aFacesOf);
+  const auto aNormal =
+    [](const TopoDS_Edge& theEdge, const TopoDS_Face& theOn, const double theT, gp_Dir& theN) {
+      double                          aF = 0.0, aL = 0.0;
+      const occ::handle<Geom2d_Curve> aPC = BRep_Tool::CurveOnSurface(theEdge, theOn, aF, aL);
+      if (aPC.IsNull())
+      {
+        return false;
+      }
+      const gp_Pnt2d      aUV = aPC->Value(theT);
+      BRepAdaptor_Surface aSurface(theOn);
+      BRepLProp_SLProps   aProps(aSurface, aUV.X(), aUV.Y(), 1, 1.e-7);
+      if (!aProps.IsNormalDefined())
+      {
+        return false;
+      }
+      theN = aProps.Normal();
+      if (theOn.Orientation() == TopAbs_REVERSED)
+      {
+        theN.Reverse();
+      }
+      return true;
+    };
+  double aLargest = 0.0;
+  for (TopExp_Explorer anExp(theFace, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+    TopoDS_Face        anOther;
+    for (const TopoDS_Shape& aFace : aFacesOf.FindFromKey(anEdge))
+    {
+      if (!aFace.IsSame(theFace))
+      {
+        anOther = TopoDS::Face(aFace);
+      }
+    }
+    if (anOther.IsNull())
+    {
+      continue;
+    }
+    BRepAdaptor_Surface anOtherSurface(anOther);
+    if (anOtherSurface.GetType() == GeomAbs_Plane)
+    {
+      const gp_Dir aN = anOtherSurface.Plane().Axis().Direction();
+      if (std::abs(aN.X()) > 0.9999 || std::abs(aN.Y()) > 0.9999 || std::abs(aN.Z()) > 0.9999)
+      {
+        continue;
+      }
+    }
+    double aFirst = 0.0, aLast = 0.0;
+    BRep_Tool::Range(anEdge, aFirst, aLast);
+    for (int k = 0; k < 50; ++k)
+    {
+      const double aT = aFirst + (aLast - aFirst) * (k + 0.5) / 50.0;
+      gp_Dir       aN1, aN2;
+      if (aNormal(anEdge, theFace, aT, aN1) && aNormal(anEdge, anOther, aT, aN2))
+      {
+        aLargest = std::max(aLargest, aN1.Angle(aN2) * 180.0 / M_PI);
+      }
+    }
+  }
+  return aLargest;
+}
+} // namespace
+
+// The patch of a corner of three bevels set back meets each bevel tangentially: approximated in 200
+// pieces of degree 14 held by the G1 criterion over the bevels' borders. A block's corner,
+// legs 1.5, set back 2.5: within 0.1 deg (0.12 in 30 pieces of degree 8 under the G0 criterion);
+// the corner of an L, legs 2, set back 2.5 to 6: within 0.5 deg (up to 4.79 so). Every body sound.
+TEST(BRepFilletAPI_MakeChamferTest, ThePatchOfACornerOfBevelsSetBackMeetsEachBevelTangentially)
+{
+  struct Corner
+  {
+    TopoDS_Shape myBody;
+    double       myLeg;
+    double       mySetback;
+    double       myWithin;
+  };
+
+  const TopoDS_Shape aBlock = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
+  const TopoDS_Shape anL =
+    BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(20.0, 20.0, 10.0).Shape(),
+                    BRepPrimAPI_MakeBox(gp_Pnt(10, 10, -1), gp_Pnt(21, 21, 11)).Shape())
+      .Shape();
+  std::vector<Corner> aCorners = {{aBlock, 1.5, 2.5, 0.1}};
+  for (const double aSetback : {2.5, 3.0, 3.5, 4.0, 4.5, 5.0, 5.5, 6.0})
+  {
+    aCorners.push_back({anL, 2.0, aSetback, 0.5});
+  }
+  const gp_Pnt aVertex(10.0, 10.0, 10.0);
+  for (const Corner& aCorner : aCorners)
+  {
+    BRepFilletAPI_MakeChamfer aChamfer(aCorner.myBody);
+    for (TopExp_Explorer anExp(aCorner.myBody, TopAbs_EDGE); anExp.More(); anExp.Next())
+    {
+      const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+      if (BRep_Tool::Pnt(TopExp::FirstVertex(anEdge)).Distance(aVertex) < 1.e-7
+          || BRep_Tool::Pnt(TopExp::LastVertex(anEdge)).Distance(aVertex) < 1.e-7)
+      {
+        aChamfer.Add(aCorner.myLeg, anEdge);
+      }
+    }
+    aChamfer.SetCornerSetback(aCorner.mySetback);
+    aChamfer.Build();
+    ASSERT_TRUE(aChamfer.IsDone()) << "set back " << aCorner.mySetback;
+    EXPECT_TRUE(BRepCheck_Analyzer(aChamfer.Shape()).IsValid()) << "set back " << aCorner.mySetback;
+    int aPatches = 0;
+    for (TopExp_Explorer anExp(aChamfer.Shape(), TopAbs_FACE); anExp.More(); anExp.Next())
+    {
+      const TopoDS_Face& aFace = TopoDS::Face(anExp.Current());
+      if (BRepAdaptor_Surface(aFace).GetType() == GeomAbs_Plane)
+      {
+        continue;
+      }
+      ++aPatches;
+      EXPECT_LE(LargestTurnToTheBevels(aChamfer.Shape(), aFace), aCorner.myWithin)
+        << "set back " << aCorner.mySetback << ", legs " << aCorner.myLeg;
+    }
+    EXPECT_EQ(aPatches, 1) << "set back " << aCorner.mySetback;
+  }
 }

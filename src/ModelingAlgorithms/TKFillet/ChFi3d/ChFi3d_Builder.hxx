@@ -17,6 +17,7 @@
 #ifndef _ChFi3d_Builder_HeaderFile
 #define _ChFi3d_Builder_HeaderFile
 
+#include <Message_ProgressRange.hxx>
 #include <ChFi3d_Overflow.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
@@ -145,6 +146,14 @@ public:
   //! topologic reconstruction.
   Standard_EXPORT void Compute();
 
+  //! Compute, the stop asked through theRange heard between the stripes, the corners, the pairs of
+  //! stripes checked against each other and before the result is built: stopped, nothing is done
+  //! and IsStopped answers true.
+  Standard_EXPORT void Compute(const Message_ProgressRange& theRange);
+
+  //! Whether the last Compute was stopped through its range.
+  Standard_EXPORT bool IsStopped() const;
+
   //! returns True if the computation is success
   Standard_EXPORT bool IsDone() const;
 
@@ -201,6 +210,15 @@ public:
 
   //! Returns what a blend does where its contact runs off its face.
   Standard_EXPORT ChFi3d_Overflow Overflow() const;
+
+  //! Sets what the blend of the contour holding theEdge does where its contact runs off its face,
+  //! over the mode set for every contour (SetOverflow): an edge asked kept on its surface while the
+  //! others roll along their edges. Set before Compute.
+  Standard_EXPORT void SetOverflow(const TopoDS_Edge& theEdge, const ChFi3d_Overflow theOverflow);
+
+  //! What the blend along theSpine does where its contact runs off its face: the mode set for an
+  //! edge of it, else the one set for every contour.
+  Standard_EXPORT ChFi3d_Overflow OverflowOf(const occ::handle<ChFiDS_Spine>& theSpine) const;
 
   //! Whether an edge asked takes along the edges tangent to it.
   Standard_EXPORT bool TangentPropagation() const;
@@ -811,6 +829,8 @@ protected:
   bool                                                                              myTangentPropagation = true;
   double                                                                            myCornerSetback = 0.0;
   ChFi3d_Overflow                                                                   myOverflow = ChFi3d_KeepEdge;
+  bool                                                                        myStopped = false;
+  NCollection_DataMap<TopoDS_Shape, ChFi3d_Overflow, TopTools_ShapeMapHasher> myEdgeOverflow;
   //! The surfaces of the caps laid across stopped ends (ChFi3d_PerformStoppedEnd): the edges they meet
   //! the faces and the blends along are coded continuous only where those meet tangentially.
   NCollection_Map<int>                                                              myCapSurfaces;

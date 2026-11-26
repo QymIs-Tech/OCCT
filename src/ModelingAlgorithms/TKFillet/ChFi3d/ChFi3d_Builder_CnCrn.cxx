@@ -79,6 +79,7 @@
 #include <GeomPlate_CurveConstraint.hxx>
 #include <GeomPlate_MakeApprox.hxx>
 #include <GeomPlate_PlateG0Criterion.hxx>
+#include <GeomPlate_PlateG1Criterion.hxx>
 #include <GeomPlate_Surface.hxx>
 #include <gp_Dir2d.hxx>
 #include <gp_Pnt.hxx>
@@ -2760,9 +2761,11 @@ void ChFi3d_Builder::PerformMoreThreeCorner(const int Jndex, const int nconges)
   // next one practically this process does not converge, using "bad" initial surface leads to much
   // more "bad" solution. constr is order of constraint: 0 - G0, 1 - G1 ... Using constraint order >
   // 0 very often causes unpredictable undulations of solution
-  // a patch between fillets standing back meets them in G1 to 0.14 deg with 30 points a curve and 30 pieces, to
-  // 0.88 deg with 10 and 9 (a block's corner R3, a setback 10); the corners met as before keep their numbers
-  int                         degree = 3, nbcurvpnt = myCornerSetback > 0.0 ? 30 : 10, nbiter = 1;
+  // a patch between fillets standing back meets them in G1 to 0.14 deg with 30 points a curve and
+  // 30 pieces, to 0.88 deg with 10 and 9 (a block's corner R3, a setback 10); a corner of bevels on
+  // an L set back 2.5 needs 60 points a curve for the plate to meet them within 0.084 deg (0.69
+  // with 30); the other corners keep 10
+  int                         degree = 3, nbcurvpnt = myCornerSetback > 0.0 ? 60 : 10, nbiter = 1;
   int                         constr = 1; // G1
   GeomPlate_BuildPlateSurface PSurf(degree, nbcurvpnt, nbiter, tol2d, tolapp3d, angular);
   // calculation of curves on surface for each stripe
@@ -3574,8 +3577,14 @@ void ChFi3d_Builder::PerformMoreThreeCorner(const int Jndex, const int nconges)
 #endif
   if (PSurf.IsDone())
   {
-    int                            nbcarreau = myCornerSetback > 0.0 ? 30 : 9;
-    int                            degmax    = 8;
+    // a corner set back is approximated finer and held in G1 to the blends it meets: with 30 pieces
+    // of degree 8 and the G0 criterion the plate's tangency to the bevels of a corner on an L (set
+    // back 2.5) is lost in the approximation, 3.787 deg across a seam; with 200 pieces of degree
+    // 14 held by the G1 criterion over the blends' borders it is 0.223 deg (0.120 -> 0.035 on a
+    // block's corner), at some 20 times the work of the corner
+    const bool                     isSetBack = myCornerSetback > 0.0;
+    int                            nbcarreau = isSetBack ? 200 : 9;
+    int                            degmax    = isSetBack ? 14 : 8;
     double                         seuil;
     occ::handle<GeomPlate_Surface> gpPlate = PSurf.Surface();
 
@@ -3587,10 +3596,51 @@ void ChFi3d_Builder::PerformMoreThreeCorner(const int Jndex, const int nconges)
     PSurf.Disc3dContour(4, 0, S3d);
     seuil = std::max(tolapp, 10 * PSurf.G0Error());
     GeomPlate_PlateG0Criterion critere(S2d, S3d, seuil);
-    GeomPlate_MakeApprox       Mapp(gpPlate, critere, tolapp, nbcarreau, degmax);
+    // the G1 criterion over the borders of the blends alone (the constraints of order 1): the faces
+    // the patch meets at an angle (order 0) take no part in it; the normal of each border sampled
+    // at 11 stations
+    NCollection_Sequence<gp_XY>  G2d;
+    NCollection_Sequence<gp_XYZ> G3d;
+    if (isSetBack)
+    {
+      for (int aC = 1; aC <= PSurf.Curves2d()->Length(); ++aC)
+      {
+        const occ::handle<GeomPlate_CurveConstraint> aConstraint = PSurf.CurveConstraint(aC);
+        const occ::handle<Geom2d_Curve>              anOnPlate   = aConstraint->Curve2dOnSurf();
+        if (aConstraint->Order() < 1 || anOnPlate.IsNull())
+        {
+          continue;
+        }
+        for (int k = 0; k <= 10; ++k)
+        {
+          const double aT =
+            aConstraint->FirstParameter()
+            + (aConstraint->LastParameter() - aConstraint->FirstParameter()) * k / 10.0;
+          gp_Pnt aP;
+          gp_Vec aD1, aD2;
+          aConstraint->D1(aT, aP, aD1, aD2);
+          const gp_Vec aNormal = aD1.Crossed(aD2);
+          if (aNormal.Magnitude() > gp::Resolution())
+          {
+            G2d.Append(anOnPlate->Value(aT).XY());
+            G3d.Append(aNormal.Normalized().XYZ());
+          }
+        }
+      }
+    }
+    GeomPlate_PlateG1Criterion aCriterionG1(G2d, G3d, 0.1 * M_PI / 180.0);
+    const bool                 isG1 = isSetBack && !G2d.IsEmpty();
+    GeomPlate_MakeApprox       Mapp(gpPlate,
+                                    isG1 ? static_cast<const AdvApp2Var_Criterion&>(aCriterionG1)
+                                         : static_cast<const AdvApp2Var_Criterion&>(critere),
+                                    tolapp,
+                                    nbcarreau,
+                                    degmax);
     occ::handle<Geom_Surface>  Surf(Mapp.Surface());
     double                     coef = 1.1, apperror;
-    apperror                        = Mapp.CriterionError() * coef;
+    // the error the tolerances of the corner take is a distance: under the G1 criterion its error
+    // is an angle, and the distance of the approximation from the plate is read instead
+    apperror = (isG1 ? Mapp.ApproxError() : Mapp.CriterionError()) * coef;
 
 #ifdef OCCT_DEBUG
     ChFi3d_ResultChron(ch, t_approxplate); // result performances for approxplate

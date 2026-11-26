@@ -764,6 +764,26 @@ void ChFi3d_Builder::PerformOneCorner(const int Index, const bool thePrepareOnSa
     stat = spine->LastStatus();
   }
   bool        onsame = (stat == ChFiDS_OnSame);
+  // An end on the same side whose two points already lie on edges of one face other than the
+  // stripe's own, only one of those edges at the vertex, is an end on that face: the walk ended on
+  // its edges beyond the edge the OnSame path extends. Taken OnSame, the closing piece laid along
+  // the extended edge runs back through it and into the next edge, and the wires of both faces
+  // beside it double back (an edge of a plate R2 between two bosses whose feet are rounded R1
+  // before: the plate's side and the boss walls self-intersecting at 11545.319 mm^3). Ended on the
+  // face, the edge is cut at the point and the body is sound at the same volume.
+  if (onsame && CV1.IsOnArc() && CV2.IsOnArc())
+  {
+    const auto atVertex = [&Vtx](const TopoDS_Edge& theArc) {
+      return TopExp::FirstVertex(theArc).IsSame(Vtx) || TopExp::LastVertex(theArc).IsSame(Vtx);
+    };
+    TopoDS_Face anEndFace;
+    if (atVertex(CV1.Arc()) != atVertex(CV2.Arc()) && FindFace(Vtx, CV1, CV2, anEndFace)
+        && !anEndFace.IsSame(DStr.Shape(Fd->IndexOfS1()))
+        && !anEndFace.IsSame(DStr.Shape(Fd->IndexOfS2())))
+    {
+      onsame = false;
+    }
+  }
   TopoDS_Face Fv, Fad, Fop;
   TopoDS_Edge Arcpiv, Arcprol, Arcspine;
   if (isfirst)

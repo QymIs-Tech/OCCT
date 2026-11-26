@@ -18,6 +18,7 @@ set(OCCT_ChFiDS_FILES
   ChFiDS_FaceInterference.lxx
   ChFiDS_FilSpine.cxx
   ChFiDS_FilSpine.hxx
+  ChFiDS_RadiusTransition.hxx
 
   ChFiDS_Map.cxx
   ChFiDS_Map.hxx

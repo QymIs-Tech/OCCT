@@ -17,6 +17,7 @@
 #ifndef _ChFi3d_FilBuilder_HeaderFile
 #define _ChFi3d_FilBuilder_HeaderFile
 
+#include <ChFiDS_RadiusTransition.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BlendFunc_SectionShape.hxx>
 #include <BlendFunc_SectionFamily.hxx>
@@ -80,6 +81,10 @@ public:
   //! A section other than the arc is laid on every stripe, between two faces and running onto an
   //! edge alike; its corners are filled rather than rolled as a torus or a ball.
   Standard_EXPORT void SetSection(const BlendFunc_SectionFamily& Family, const int IC);
+
+  //! Sets how the radius of the contour IC runs between the radii given at points along it.
+  Standard_EXPORT void SetRadiusTransition(const ChFiDS_RadiusTransition theTransition,
+                                           const int                     IC);
 
   //! Returns the vector if the contour is flagged as edge
   //! constant.

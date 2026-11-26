@@ -565,6 +565,30 @@ ChFi3d_Overflow ChFi3d_Builder::Overflow() const
 
 //=================================================================================================
 
+void ChFi3d_Builder::SetOverflow(const TopoDS_Edge& theEdge, const ChFi3d_Overflow theOverflow)
+{
+  myEdgeOverflow.Bind(theEdge, theOverflow);
+}
+
+//=================================================================================================
+
+ChFi3d_Overflow ChFi3d_Builder::OverflowOf(const occ::handle<ChFiDS_Spine>& theSpine) const
+{
+  if (!theSpine.IsNull())
+  {
+    for (int i = 1; i <= theSpine->NbEdges(); ++i)
+    {
+      if (const ChFi3d_Overflow* aSet = myEdgeOverflow.Seek(theSpine->Edges(i)))
+      {
+        return *aSet;
+      }
+    }
+  }
+  return myOverflow;
+}
+
+//=================================================================================================
+
 bool ChFi3d_Builder::TangentPropagation() const
 {
   return myTangentPropagation;
