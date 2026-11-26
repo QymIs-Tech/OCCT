@@ -1268,11 +1268,20 @@ void TopOpeBRepDS_BuildTool::PCurve(TopoDS_Shape&                    F,
 
     if (!C.IsNull())
     {
-      if (rangedef && (CDS.IsExistingEdgeReversed() || CDS.IsEquivalentCurveReversed()))
+      // an existing edge laid for the curve takes the pcurve in its own parameters, run against
+      // the curve or not: the curve [CDSmin, CDSmax] onto the edge [Cf, Cl]. An edge of a cut slot
+      // starts at 0.5 where its fillet's curve starts at 0: the pcurve kept on [0, 10] under the
+      // edge's [0.5, 10.5] stands 0.5 off the edge, which ShapeFix takes into the vertex tolerance
+      // (0.525) and the volume of a turned body off by up to 2.4e-2
+      const bool isReversed = CDS.IsExistingEdgeReversed() || CDS.IsEquivalentCurveReversed();
+      if (rangedef && (isReversed || !CDS.ExistingEdge().IsNull()))
       {
         occ::handle<Geom2d_TrimmedCurve> aReversedPCurve =
           new Geom2d_TrimmedCurve(PCT, CDSmin, CDSmax);
-        aReversedPCurve->Reverse();
+        if (isReversed)
+        {
+          aReversedPCurve->Reverse();
+        }
         GeomLib::SameRange(Precision::PConfusion(),
                            aReversedPCurve,
                            aReversedPCurve->FirstParameter(),

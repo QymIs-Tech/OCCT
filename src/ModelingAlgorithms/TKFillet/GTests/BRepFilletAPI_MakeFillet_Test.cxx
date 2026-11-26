@@ -3471,9 +3471,8 @@ TEST(BRepFilletAPI_MakeFilletTest,
     const double       aLeft   = 10.0 - aRow.width / 2.0;
     const double       aRight  = 10.0 + aRow.width / 2.0;
     const double       aBottom = 10.0 - aRow.depth;
-    // the slot drawn as one section, and cut out of the block: a rounding rolling over the top of a
-    // wall of the cut slot leaves its vertex a tolerance of 0.5 to 1.1 and its volume off by 2.4e-3
-    // to 7.3e-3 turned, past the depth - the same result is asked of both
+    // the slot drawn as one section, and cut out of the block, whose edges start at 0.5 and 1: the
+    // same result, vertices within 1e-6, is asked of both
     for (const bool isCut : {false, true})
     {
       const TopoDS_Shape aSlotted =
@@ -3483,9 +3482,12 @@ TEST(BRepFilletAPI_MakeFilletTest,
       const gp_Pnt aMiddles[2] = {gp_Pnt(aLeft, 5.0, aZ), gp_Pnt(aRight, 5.0, aZ)};
       for (int aCopy = 0; aCopy < 4; ++aCopy)
       {
-        const TopoDS_Shape aBody = BRepBuilderAPI_Transform(aSlotted, aCopies[aCopy], true).Shape();
         for (const gp_Pnt& aMiddle : aMiddles)
         {
+          // a body of its own for each rounding: a rounding raises the tolerances of the vertices
+          // of its input that its result shares
+          const TopoDS_Shape aBody =
+            BRepBuilderAPI_Transform(aSlotted, aCopies[aCopy], true).Shape();
           const gp_Pnt      aThere = aMiddle.Transformed(aCopies[aCopy]);
           const std::string aCase  = std::string(aRow.name) + (isCut ? ", cut" : "")
                                      + aCopyNames[aCopy] + " at x " + std::to_string(aMiddle.X());
@@ -3525,6 +3527,12 @@ TEST(BRepFilletAPI_MakeFilletTest,
           }
           EXPECT_EQ(aFaces, aRow.faces) << aCase;
           EXPECT_EQ(aCylinders, 1) << aCase;
+          double aLoosest = 0.0;
+          for (TopExp_Explorer aVertex(aMade, TopAbs_VERTEX); aVertex.More(); aVertex.Next())
+          {
+            aLoosest = std::max(aLoosest, BRep_Tool::Tolerance(TopoDS::Vertex(aVertex.Current())));
+          }
+          EXPECT_LE(aLoosest, 1.e-6) << aCase;
         }
       }
     }
