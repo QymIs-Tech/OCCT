@@ -257,9 +257,14 @@ static void RegisterConsumedFaceEdges(
 
 TopoDS_Shape TopOpeBRepBuild_Builder::Substituted(const TopoDS_Shape& theShape)
 {
+  // a face laid again once is laid so every time it is asked: the copy recorded is the one in the
+  // result
+  if (const TopoDS_Shape* aRecorded = myRebuiltFaces.Seek(theShape))
+  {
+    return *aRecorded;
+  }
   const TopoDS_Shape aShape = SubstituteCoincidentEdges(theShape, myCoincidentEdges, myBuildTool);
-  if (aShape.ShapeType() == TopAbs_FACE && !aShape.IsSame(theShape)
-      && !myRebuiltFaces.IsBound(theShape))
+  if (aShape.ShapeType() == TopAbs_FACE && !aShape.IsSame(theShape))
   {
     myRebuiltFaces.Bind(theShape, aShape);
   }
@@ -2164,7 +2169,7 @@ void TopOpeBRepBuild_Builder::FillShape(const TopoDS_Shape&                   S1
       if (keep)
       {
         newori    = Orient(myBuildTool.Orientation(aSubShape), RevOri);
-        aSubShape = Substituted(aSubShape);
+        aSubShape = SubstituteCoincidentEdges(aSubShape, myCoincidentEdges, myBuildTool);
         myBuildTool.Orientation(aSubShape, newori);
         aSet.AddShape(aSubShape);
       }

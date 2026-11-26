@@ -3207,6 +3207,7 @@ static bool ChFi3d_CutOnFaceBeyond(TopOpeBRepDS_DataStructure&         theDS,
                                    const TopoDS_Face&                  theF1,
                                    const TopoDS_Face&                  theF2,
                                    const TopoDS_Edge&                  theSpineEdge,
+                                   ChFi3d_FaceTools&                   theTools,
                                    int&                                theSide,
                                    TopoDS_Face&                        theBeyond);
 
@@ -3307,12 +3308,14 @@ void ChFi3d_Builder::PerformSetOfKPart(occ::handle<ChFiDS_Stripe>& Stripe, const
                                      HS1->Face(),
                                      HS2->Face(),
                                      Spine->Edges(iedge),
+                                     myFaceTools,
                                      aSide,
                                      aBeyond))
           {
             occ::handle<BRepAdaptor_Surface>&      aHS  = aSide == 1 ? HS1 : HS2;
             occ::handle<BRepTopAdaptor_TopolTool>& anIt = aSide == 1 ? It1 : It2;
-            aHS                                         = new BRepAdaptor_Surface(aBeyond);
+            aHS                                         = new BRepAdaptor_Surface();
+            myFaceTools.InitBounded(*aHS, aBeyond);
             const occ::handle<Adaptor3d_Surface>& aHSon = aHS;
             anIt->Initialize(aHSon);
           }
@@ -6479,6 +6482,34 @@ enum class ChFi3d_ContactStands
   Partly
 };
 
+//! How many of the start, the middle and the end of theSpine the contact line theContact, carried
+//! along theAxis to them, lies off the plane face theFace at: classified in the parameters of the
+//! plane by the face's classifier, made once a face (six classifications of a stripe against
+//! every edge of its face were a third of rounding every top edge of a plate of 8 x 8 pockets).
+static int ChFi3d_ContactOffAt(ChFi3d_FaceTools&        theTools,
+                               const TopoDS_Face&       theFace,
+                               const gp_Pnt&            theContact,
+                               const BRepAdaptor_Curve& theSpine,
+                               const gp_Dir&            theAxis)
+{
+  const gp_Pln aPlane = BRepAdaptor_Surface(theFace, false).Plane();
+  int          anOff  = 0;
+  for (const double aShare : {0.0, 0.5, 1.0})
+  {
+    const gp_Pnt aSpineAt = theSpine.Value(
+      theSpine.FirstParameter() + aShare * (theSpine.LastParameter() - theSpine.FirstParameter()));
+    const gp_Pnt aThere =
+      theContact.Translated(gp_Vec(theAxis) * gp_Vec(theContact, aSpineAt).Dot(gp_Vec(theAxis)));
+    double aU = 0.0, aV = 0.0;
+    ElSLib::Parameters(aPlane, aThere, aU, aV);
+    if (theTools.StateOn(theFace, gp_Pnt2d(aU, aV)) == TopAbs_OUT)
+    {
+      ++anOff;
+    }
+  }
+  return anOff;
+}
+
 static bool ChFi3d_RollOnFarEdge(TopOpeBRepDS_DataStructure&         theDS,
                                  const ChFiDS_Map&                   theEFMap,
                                  const occ::handle<ChFiDS_SurfData>& theSD,
@@ -6532,23 +6563,8 @@ static bool ChFi3d_RollOnFarEdge(TopOpeBRepDS_DataStructure&         theDS,
   }
   // the contact line of a side carried to the start, the middle and the end of the spine
   const auto aStands = [&](const int theS) {
-    int anOff = 0;
-    for (const double aShare : {0.0, 0.5, 1.0})
-    {
-      const gp_Pnt aSpineAt = aSpine.Value(
-        aSpine.FirstParameter() + aShare * (aSpine.LastParameter() - aSpine.FirstParameter()));
-      const gp_Pnt aThere = anAsk.Contacts[theS].Translated(
-        gp_Vec(anA) * gp_Vec(anAsk.Contacts[theS], aSpineAt).Dot(gp_Vec(anA)));
-      // classified in the parameters of the plane by the face's classifier, made once a face: six
-      // classifications of a stripe against every edge of its face were a third of rounding every
-      // top edge of a plate of 8 x 8 pockets
-      double aU = 0.0, aV = 0.0;
-      ElSLib::Parameters(BRepAdaptor_Surface(anAsk.Faces[theS], false).Plane(), aThere, aU, aV);
-      if (theTools.StateOn(anAsk.Faces[theS], gp_Pnt2d(aU, aV)) == TopAbs_OUT)
-      {
-        ++anOff;
-      }
-    }
+    const int anOff =
+      ChFi3d_ContactOffAt(theTools, anAsk.Faces[theS], anAsk.Contacts[theS], aSpine, anA);
     return anOff == 0 ? ChFi3d_ContactStands::On
                       : (anOff == 3 ? ChFi3d_ContactStands::Off : ChFi3d_ContactStands::Partly);
   };
@@ -6582,6 +6598,7 @@ static bool ChFi3d_CutOnFaceBeyond(TopOpeBRepDS_DataStructure&         theDS,
                                    const TopoDS_Face&                  theF1,
                                    const TopoDS_Face&                  theF2,
                                    const TopoDS_Edge&                  theSpineEdge,
+                                   ChFi3d_FaceTools&                   theTools,
                                    int&                                theSide,
                                    TopoDS_Face&                        theBeyond)
 {
@@ -6619,20 +6636,7 @@ static bool ChFi3d_CutOnFaceBeyond(TopOpeBRepDS_DataStructure&         theDS,
   }
   // the side whose contact line lies off its face at the start, the middle and the end of the spine
   const auto anOffs = [&](const int theS) {
-    int anOff = 0;
-    for (const double aShare : {0.0, 0.5, 1.0})
-    {
-      const gp_Pnt aSpineAt = aSpine.Value(
-        aSpine.FirstParameter() + aShare * (aSpine.LastParameter() - aSpine.FirstParameter()));
-      const gp_Pnt aThere = aContacts[theS].Translated(
-        gp_Vec(anA) * gp_Vec(aContacts[theS], aSpineAt).Dot(gp_Vec(anA)));
-      if (BRepClass_FaceClassifier(aFaces[theS], aThere, Precision::Confusion()).State()
-          == TopAbs_OUT)
-      {
-        ++anOff;
-      }
-    }
-    return anOff;
+    return ChFi3d_ContactOffAt(theTools, aFaces[theS], aContacts[theS], aSpine, anA);
   };
   const int anOff1 = anOffs(1), anOff2 = anOffs(2);
   int       aT = 0;
@@ -6716,7 +6720,9 @@ static bool ChFi3d_CutOnFaceBeyond(TopOpeBRepDS_DataStructure&         theDS,
       const gp_Pnt anAt = ElSLib::CylinderValue(aCross, 0.0, aFrame, aR);
       const gp_Pnt anAtMid =
         anAt.Translated(gp_Vec(anA) * gp_Vec(anAt, aSpineMid).Dot(gp_Vec(anA)));
-      if (BRepClass_FaceClassifier(aNext, anAtMid, Precision::Confusion()).State() != TopAbs_OUT)
+      double aU = 0.0, aV = 0.0;
+      ElSLib::Parameters(aPlane, anAtMid, aU, aV);
+      if (theTools.StateOn(aNext, gp_Pnt2d(aU, aV)) != TopAbs_OUT)
       {
         aB       = aNext;
         aBOut    = aNextOut;

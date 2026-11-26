@@ -192,12 +192,12 @@ public:
                                     const TopAbs_Orientation         theOrientation,
                                     const occ::handle<Geom2d_Curve>& thePCurve) const;
 
-  //! Returns True if the shape <S> has been split.
   //! The face theFace was laid again as, with a coincident edge of another curve in place of its
   //! own; null where it was not: a face beyond a face a blend eats whole keeps its place and its
   //! surface, and is the image of the face it was.
   Standard_EXPORT const TopoDS_Shape* RebuiltFace(const TopoDS_Shape& theFace) const;
 
+  //! Returns True if the shape <S> has been split.
   Standard_EXPORT bool IsSplit(const TopoDS_Shape& S, const TopAbs_State TB) const;
 
   //! Returns the split parts <TB> of shape <S>.
@@ -909,8 +909,8 @@ protected:
   //! face that changed ([`myRebuiltFaces`]).
   TopoDS_Shape Substituted(const TopoDS_Shape& theShape);
 
-  //! The faces laid again with a coincident edge substituted for their own, each to its copy: no
-  //! split of theirs records them ([`RebuiltFace`]).
+  //! The faces laid again with a coincident edge substituted for their own: a face, or a split of
+  //! a face, to its copy ([`RebuiltFace`]).
   NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher> myRebuiltFaces;
   //! The long curves of stretches cut at the ends of their short curves: a stretch not cut leaves
   //! both curves whole.

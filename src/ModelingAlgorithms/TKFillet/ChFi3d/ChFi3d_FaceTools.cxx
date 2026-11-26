@@ -23,6 +23,7 @@
 void ChFi3d_FaceTools::Clear()
 {
   myEntries.Clear();
+  myMade = 0;
 }
 
 ChFi3d_FaceTools::Entry& ChFi3d_FaceTools::Of(const TopoDS_Face& theFace)

@@ -837,10 +837,11 @@ protected:
   ChFi3d_Overflow                                                                   myOverflow = ChFi3d_KeepEdge;
   bool                                                                        myStopped = false;
   //! The tools of the faces of the build: their UV bounds and classifiers, made once a face; a
-  //! memory of the build, filled by its const questions too.
+  //! memory of the build, filled by its const questions too, so two threads asking one builder at
+  //! once race on it (builders of their own share nothing).
   mutable ChFi3d_FaceTools                                                    myFaceTools;
-  //! The pairs and curves of the work done ([`WorkDone`]); its faces read are the tools'.
-  mutable ChFi3d_WorkDone                                                     myWork;
+  //! The work done ([`WorkDone`]); the faces read by the tools held now are added to it.
+  ChFi3d_WorkDone                                                             myWork;
   NCollection_DataMap<TopoDS_Shape, ChFi3d_Overflow, TopTools_ShapeMapHasher> myEdgeOverflow;
   //! The surfaces of the caps laid across stopped ends (ChFi3d_PerformStoppedEnd): the edges they meet
   //! the faces and the blends along are coded continuous only where those meet tangentially.

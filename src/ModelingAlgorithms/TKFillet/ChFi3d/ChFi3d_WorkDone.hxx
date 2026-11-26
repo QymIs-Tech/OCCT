@@ -11,7 +11,8 @@
 #ifndef ChFi3d_WorkDone_HeaderFile
 #define ChFi3d_WorkDone_HeaderFile
 
-//! THE WORK A BLEND DID, counted from its first edge added to its build: what grows with the pairs
+//! THE WORK A BLEND DID, counted since its builder was made or reset, over its edges added
+//! and its builds: what grows with the pairs
 //! of its edges where it ought to grow as its edges (a plate of n x n pockets rounded every top
 //! edge: pairs and curves 14-15 times from 4 x 4 to 8 x 8 where the edges grow 3.8 times).
 struct ChFi3d_WorkDone
@@ -20,7 +21,8 @@ struct ChFi3d_WorkDone
   int StripePairs = 0;
   //! The curves of faces hatched against the lines of contact of particular cases.
   int CurvesWalked = 0;
-  //! The faces whose bounds or classifier were made.
+  //! The bounds and classifiers of faces made: a face read in an Add and read again by a build
+  //! counts twice.
   int FacesRead = 0;
 };
 

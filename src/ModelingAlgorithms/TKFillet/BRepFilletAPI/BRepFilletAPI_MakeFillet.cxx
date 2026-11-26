@@ -509,33 +509,23 @@ const NCollection_List<TopoDS_Shape>& BRepFilletAPI_MakeFillet::Generated(const 
 const NCollection_List<TopoDS_Shape>& BRepFilletAPI_MakeFillet::Modified(const TopoDS_Shape& F)
 {
   myGenerated.Clear();
-
-  if (myBuilder.Builder()->IsSplit(F, TopAbs_OUT))
+  // each split is the face laid again where its edges were substituted, and a face laid again
+  // with an edge of a blend in place of its own and not split is its image: it keeps its place and
+  // its surface
+  for (const TopAbs_State aState : {TopAbs_OUT, TopAbs_IN, TopAbs_ON})
   {
-    NCollection_List<TopoDS_Shape>::Iterator It(myBuilder.Builder()->Splits(F, TopAbs_OUT));
-    for (; It.More(); It.Next())
+    if (!myBuilder.Builder()->IsSplit(F, aState))
     {
-      myGenerated.Append(It.Value());
+      continue;
+    }
+    for (NCollection_List<TopoDS_Shape>::Iterator It(myBuilder.Builder()->Splits(F, aState));
+         It.More();
+         It.Next())
+    {
+      const TopoDS_Shape* aRebuilt = myBuilder.Builder()->RebuiltFace(It.Value());
+      myGenerated.Append(aRebuilt != nullptr ? *aRebuilt : It.Value());
     }
   }
-  if (myBuilder.Builder()->IsSplit(F, TopAbs_IN))
-  {
-    NCollection_List<TopoDS_Shape>::Iterator It(myBuilder.Builder()->Splits(F, TopAbs_IN));
-    for (; It.More(); It.Next())
-    {
-      myGenerated.Append(It.Value());
-    }
-  }
-  if (myBuilder.Builder()->IsSplit(F, TopAbs_ON))
-  {
-    NCollection_List<TopoDS_Shape>::Iterator It(myBuilder.Builder()->Splits(F, TopAbs_ON));
-    for (; It.More(); It.Next())
-    {
-      myGenerated.Append(It.Value());
-    }
-  }
-  // a face laid again with an edge of a blend in place of its own is its image: it keeps its place
-  // and its surface, and no split records it
   if (myGenerated.IsEmpty())
   {
     if (const TopoDS_Shape* aRebuilt = myBuilder.Builder()->RebuiltFace(F))

@@ -472,7 +472,7 @@ void ChFi3d_Builder::Compute()
 ChFi3d_WorkDone ChFi3d_Builder::WorkDone() const
 {
   ChFi3d_WorkDone aDone = myWork;
-  aDone.FacesRead       = myFaceTools.Made();
+  aDone.FacesRead += myFaceTools.Made();
   return aDone;
 }
 
@@ -487,6 +487,7 @@ bool ChFi3d_Builder::IsStopped() const
 
 void ChFi3d_Builder::Compute(const Message_ProgressRange& theRange)
 {
+  myWork.FacesRead += myFaceTools.Made();
   myFaceTools.Clear();
   // four shares of the work: the stripes, the corners, the pairs of stripes, the result built
   Message_ProgressScope aWork(theRange, "Fillet", 4);
@@ -1391,6 +1392,7 @@ void ChFi3d_Builder::Reset()
 {
   done   = false;
   myWork = ChFi3d_WorkDone();
+  myFaceTools.Clear();
   myVDataMap.Clear();
   myOverflowed.Clear();
   myCapSurfaces.Clear();

@@ -3704,8 +3704,8 @@ TEST(BRepFilletAPI_MakeFilletTest, RoundingsOfBothEdgesOfAFaceNarrowerThanTheirT
 // The work of rounding a plate of pockets grows as its edges: a plate (8 n)^2 x 10 with n x n
 // pockets 4 wide and 3 deep on a pitch of 8, every edge of its top face rounded R0.5. From 4 x 4 to
 // 8 x 8 its edges grow 3.82 times; each count of the work done (pairs of stripes looked at, curves
-// hatched, faces read) grows no more than 6 times, where looking at every pair grew 14-15 times.
-// Both plates built sound, with their volumes and faces.
+// hatched, faces read) grows no more than 6 times, as the edges and not as their pairs (15 times).
+// Both plates build sound, with their volumes and faces.
 TEST(BRepFilletAPI_MakeFilletTest, TheWorkOfRoundingAPlateOfPocketsGrowsAsItsEdges)
 {
   struct Plate
@@ -3831,8 +3831,8 @@ TEST(BRepFilletAPI_MakeFilletTest, AFaceBeyondAFaceARoundingEatsWholeIsTheImageO
 // tangent to both planes, the face it is wider than is eaten whole, and the cylinder is cut by the
 // face beyond that face's far edge. A ledge 20 long (an L of a plate 9 thick with a lip 2 deep and
 // 1 high) rounded R3 at the top edge of the lip's front keeps 1840 - 20 (6 - (P(3) - P(1))), P(u) =
-// u sqrt(9 - u^2) / 2 + 4.5 asin(u / 3): the back of the lip cut at z = 7 + sqrt 8. A wall 20 x 2 x
-// 10 at R2.02 keeps 382.486786520. Each on the body and turned 0.7 rad.
+// u sqrt(9 - u^2) / 2 + 4.5 asin(u / 3): the back of the lip cut at y = 7 + sqrt 8. A wall 20 x 2 x
+// 10 at R2.02 keeps 382.486786520. Each on the body, turned 0.7 rad and mirrored.
 TEST(BRepFilletAPI_MakeFilletTest, AFilletKeptOnItsSurfaceWiderThanItsFaceIsCutByTheFaceBeyond)
 {
   const auto aPrimitive = [](const double theU) {
@@ -3873,16 +3873,23 @@ TEST(BRepFilletAPI_MakeFilletTest, AFilletKeptOnItsSurfaceWiderThanItsFaceIsCutB
      2.02,
      382.486786520},
   };
-  gp_Trsf aTurn;
-  aTurn.SetRotation(gp_Ax1(gp::Origin(), gp_Dir(1.0, 2.0, 3.0)), 0.7);
+
+  struct Pose
+  {
+    const char* name;
+    gp_Trsf     move;
+  };
+
+  Pose aPoses[3] = {{"", gp_Trsf()}, {", turned", gp_Trsf()}, {", mirrored", gp_Trsf()}};
+  aPoses[1].move.SetRotation(gp_Ax1(gp::Origin(), gp_Dir(1.0, 2.0, 3.0)), 0.7);
+  aPoses[2].move.SetMirror(gp_Ax2(gp_Pnt(5.0, 0.0, 0.0), gp::DX()));
   for (const Row& aRow : aRows)
   {
-    for (const bool isTurned : {false, true})
+    for (const Pose& aPose : aPoses)
     {
-      const TopoDS_Shape aBody =
-        BRepBuilderAPI_Transform(aRow.body, isTurned ? aTurn : gp_Trsf(), true).Shape();
-      const gp_Pnt      aThere = aRow.middle.Transformed(isTurned ? aTurn : gp_Trsf());
-      const std::string aCase  = std::string(aRow.name) + (isTurned ? ", turned" : "");
+      const TopoDS_Shape aBody  = BRepBuilderAPI_Transform(aRow.body, aPose.move, true).Shape();
+      const gp_Pnt       aThere = aRow.middle.Transformed(aPose.move);
+      const std::string  aCase  = std::string(aRow.name) + aPose.name;
       TopoDS_Edge       anEdge;
       for (TopExp_Explorer anExp(aBody, TopAbs_EDGE); anExp.More() && anEdge.IsNull(); anExp.Next())
       {

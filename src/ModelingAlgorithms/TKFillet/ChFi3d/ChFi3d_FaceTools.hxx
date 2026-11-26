@@ -31,7 +31,7 @@ class gp_Pnt2d;
 class ChFi3d_FaceTools
 {
 public:
-  //! Every tool forgotten.
+  //! Every tool forgotten, and their count with them.
   Standard_EXPORT void Clear();
 
   //! theSurface laid on theFace bounded by the face's restriction, its bounds read once a face.
@@ -40,8 +40,7 @@ public:
   //! The state of the point theUV of theFace, by the classifier of the face made once.
   Standard_EXPORT TopAbs_State StateOn(const TopoDS_Face& theFace, const gp_Pnt2d& theUV);
 
-  //! How many bounds and classifiers were made since the tools were made: emptying them keeps the
-  //! count.
+  //! How many bounds and classifiers were made since the tools were made or emptied.
   int Made() const { return myMade; }
 
 private:
