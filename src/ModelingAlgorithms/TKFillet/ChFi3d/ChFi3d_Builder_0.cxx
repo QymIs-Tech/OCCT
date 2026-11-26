@@ -2950,6 +2950,20 @@ void ChFi3d_FilDS(const int                         SolidIndex,
         // Queue de Billard
         if ((!V1.IsVertex()) || (!V2.IsVertex()))
         {
+          // the blend closes at a point on an edge: the edge is cut there
+          if (V1.IsOnArc())
+          {
+            Iarc1 = DStr.AddShape(V1.Arc());
+            if (!ChFi3d_Contains(DStr.ShapeInterferences(Iarc1), Iarc1, Ipoin1))
+            {
+              Interfp1 = ChFi3d_FilPointInDS(V1.TransitionOnArc(),
+                                             Iarc1,
+                                             Ipoin1,
+                                             V1.ParameterOnArc(),
+                                             isVertex1);
+              DStr.ChangeShapeInterferences(V1.Arc()).Append(Interfp1);
+            }
+          }
         }
         else
         {
@@ -3008,7 +3022,7 @@ void ChFi3d_FilDS(const int                         SolidIndex,
         }
       }
 
-      if (!isInDS1)
+      if (!isInDS1 && CorDat->FirstCurve() != 0)
       {
         ET1   = TopAbs::Compose(ET1, CorDat->FirstPCurveOrientation());
         Icurv = CorDat->FirstCurve();
@@ -3355,7 +3369,7 @@ void ChFi3d_FilDS(const int                         SolidIndex,
     ET1 = trafil1;
     if (j == SeqFil.Length())
     {
-      if (!isInDS2)
+      if (!isInDS2 && CorDat->LastCurve() != 0)
       {
         Icurv = CorDat->LastCurve();
         if (Closed && !Singulier_en_Bout && (Ipoin1 != Ipoin2))
@@ -3508,6 +3522,20 @@ void ChFi3d_FilDS(const int                         SolidIndex,
       bool Vertex = (V3.IsVertex()) && (V4.IsVertex());
       if (!Vertex)
       {
+        // the blend closes at a point on an edge: the edge is cut there
+        if (j == SeqFil.Length() && V3.IsOnArc())
+        {
+          const int anIarc  = DStr.AddShape(V3.Arc());
+          const int anIpoin = CorDat->IndexLastPointOnS1();
+          if (!ChFi3d_Contains(DStr.ShapeInterferences(anIarc), anIarc, anIpoin))
+          {
+            DStr.ChangeShapeInterferences(V3.Arc()).Append(ChFi3d_FilPointInDS(V3.TransitionOnArc(),
+                                                                               anIarc,
+                                                                               anIpoin,
+                                                                               V3.ParameterOnArc(),
+                                                                               V3.IsVertex()));
+          }
+        }
       }
       else
       {

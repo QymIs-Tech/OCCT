@@ -18,6 +18,7 @@
 #define _ChFi3d_Builder_HeaderFile
 
 #include <ChFi3d_FaceTools.hxx>
+#include <ChFiDS_CommonPoint.hxx>
 #include <ChFi3d_WorkDone.hxx>
 #include <Message_ProgressRange.hxx>
 #include <ChFi3d_Overflow.hxx>
@@ -63,7 +64,6 @@ class Blend_CurvPointFuncInv;
 class ChFiDS_Stripe;
 class BRepTopAdaptor_TopolTool;
 class gp_Pnt2d;
-class ChFiDS_CommonPoint;
 class TopoDS_Face;
 class AppBlend_Approx;
 class Geom2d_Curve;
@@ -72,13 +72,17 @@ class Geom2d_Curve;
 //! chamfers) destined to smooth edges of
 //! a gap on a Shape and the reconstruction of the Shape.
 //! A face extended so that a blend keeps touching its surface past an edge (ChFi3d_KeepSurface):
-//! the face laid on the extended surface, the face it extends, and the face beyond the edge.
+//! the face laid on the extended surface, the face it extends, the face beyond the edge, and the
+//! point the side ran off Face at on Edge - not on an arc where the side ran into Beyond as an
+//! obstacle, on an arc where it ran off past a wall while its other side went on over a tangent
+//! edge.
 struct ChFi3d_Overflowed
 {
-  TopoDS_Face Extended;
-  TopoDS_Face Face;
-  TopoDS_Face Beyond;
-  TopoDS_Edge Edge;
+  TopoDS_Face        Extended;
+  TopoDS_Face        Face;
+  TopoDS_Face        Beyond;
+  TopoDS_Edge        Edge;
+  ChFiDS_CommonPoint RunOff;
 };
 
 class ChFi3d_Builder

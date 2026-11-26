@@ -1196,6 +1196,15 @@ void ChFi3d_Builder::PerformSingularCorner(const int Index)
           Fd->InterferenceOnS2().PCurveOnSurf()->Value(Fd->InterferenceOnS2().LastParameter());
       }
 
+      if (VOnS1.Distance(VOnS2) <= tolapp2d)
+      {
+        // the two sides meet at one point of the surface too: the blend closes at a vertex, no end
+        // edge
+        stripe->SetCurve(0, isfirst);
+        stripe->SetIndexPoint(Ivtx, isfirst, 1);
+        stripe->SetIndexPoint(Ivtx, isfirst, 2);
+        continue;
+      }
       ChFi3d_ComputeArete(CV1,
                           VOnS1,
                           CV2,

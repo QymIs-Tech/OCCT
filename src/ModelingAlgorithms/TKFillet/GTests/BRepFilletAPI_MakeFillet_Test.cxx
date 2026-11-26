@@ -3018,8 +3018,12 @@ TEST(BRepFilletAPI_MakeFilletTest, FilletKeptOnItsEdgePastTheStepOfALipRollsOnAl
 // plate's front edge at z = 5 - running on tangentially into the foot roundings - rounded on its
 // own. Each end of its stripe lies on two edges of the boss wall, beyond the edge an end on the
 // same side extends; laid as such, the closing piece ran back through that edge and the wires of
-// the plate's side and of the boss wall doubled back. Built sound without healing, at the volumes
-// measured.
+// the plate's side and of the boss wall doubled back. At feet R0.5 and edge R2 the side on the
+// plate passes the boss wall before the side on top reaches the torus of the foot: the end is cut
+// by the wall over two surface data. Built sound without healing, at the volumes measured, rolling
+// on the edge and kept on the surface alike, and within 0.035 mm^3 of the volume of the sections
+// swept numerically (the largest gap 0.0296 at feet R1, edge R2: the stripe's surface extended to
+// be cut by the wall).
 TEST(BRepFilletAPI_MakeFilletTest,
      AnEdgeBetweenTheRoundedFeetOfTwoBossesRoundedAfterThemIsBuiltSound)
 {
@@ -3028,18 +3032,20 @@ TEST(BRepFilletAPI_MakeFilletTest,
     double myFeet;
     double myEdge;
     double myVolume;
+    double mySwept;
   };
 
-  const Row         aRows[]     = {{0.5, 0.5, 11581.429},
-                                   {0.5, 1.0, 11573.659},
-                                   {1.0, 0.5, 11584.571},
-                                   {1.0, 1.0, 11576.727},
-                                   {1.0, 2.0, 11545.319},
-                                   {1.5, 1.0, 11582.028},
-                                   {1.5, 2.0, 11550.189},
-                                   {2.0, 1.0, 11589.684},
-                                   {2.0, 2.0, 11557.353},
-                                   {3.0, 2.0, 11579.158}};
+  const Row         aRows[]     = {{0.5, 0.5, 11581.429, 11581.4287},
+                                   {0.5, 1.0, 11573.659, 11573.6586},
+                                   {0.5, 2.0, 11542.566, 11542.5638},
+                                   {1.0, 0.5, 11584.571, 11584.5706},
+                                   {1.0, 1.0, 11576.727, 11576.7265},
+                                   {1.0, 2.0, 11545.319, 11545.2894},
+                                   {1.5, 1.0, 11582.028, 11582.0284},
+                                   {1.5, 2.0, 11550.189, 11550.1619},
+                                   {2.0, 1.0, 11589.684, 11589.6838},
+                                   {2.0, 2.0, 11557.353, 11557.3405},
+                                   {3.0, 2.0, 11579.158, 11579.1450}};
   const double      aThick      = 5.0;
   const gp_Pnt      aCorners[3] = {gp_Pnt(0.0, 0.0, 0.0),
                                    gp_Pnt(60.0, 0.0, 0.0),
@@ -3060,41 +3066,45 @@ TEST(BRepFilletAPI_MakeFilletTest,
     BRepAdaptor_Curve aCurve(theEdge);
     return aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()));
   };
-  for (const Row& aRow : aRows)
-  {
-    BRepFilletAPI_MakeFillet aFeet(aBody);
-    for (TopExp_Explorer anExp(aBody, TopAbs_EDGE); anExp.More(); anExp.Next())
+  for (const ChFi3d_Overflow aMode : {ChFi3d_KeepEdge, ChFi3d_KeepSurface})
+    for (const Row& aRow : aRows)
     {
-      const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
-      if (BRepAdaptor_Curve(anEdge).GetType() == GeomAbs_Circle
-          && std::abs(aMiddle(anEdge).Z() - aThick) < 1.e-6)
+      const std::string aCase = std::string("feet R") + std::to_string(aRow.myFeet) + ", edge R"
+                                + std::to_string(aRow.myEdge)
+                                + (aMode == ChFi3d_KeepEdge ? ", on the edge" : ", on the surface");
+      BRepFilletAPI_MakeFillet aFeet(aBody);
+      for (TopExp_Explorer anExp(aBody, TopAbs_EDGE); anExp.More(); anExp.Next())
       {
-        aFeet.Add(aRow.myFeet, anEdge);
+        const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+        if (BRepAdaptor_Curve(anEdge).GetType() == GeomAbs_Circle
+            && std::abs(aMiddle(anEdge).Z() - aThick) < 1.e-6)
+        {
+          aFeet.Add(aRow.myFeet, anEdge);
+        }
       }
-    }
-    aFeet.Build();
-    ASSERT_TRUE(aFeet.IsDone()) << "feet R" << aRow.myFeet;
-    BRepFilletAPI_MakeFillet anEdgeFillet(aFeet.Shape());
-    for (TopExp_Explorer anExp(aFeet.Shape(), TopAbs_EDGE); anExp.More(); anExp.Next())
-    {
-      const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
-      const gp_Pnt       aMid   = aMiddle(anEdge);
-      if (BRepAdaptor_Curve(anEdge).GetType() == GeomAbs_Line && std::abs(aMid.Z() - aThick) < 1.e-6
-          && std::abs(aMid.Y()) < 1.e-6)
+      aFeet.Build();
+      ASSERT_TRUE(aFeet.IsDone()) << "feet R" << aRow.myFeet;
+      BRepFilletAPI_MakeFillet anEdgeFillet(aFeet.Shape());
+      anEdgeFillet.SetOverflow(aMode);
+      for (TopExp_Explorer anExp(aFeet.Shape(), TopAbs_EDGE); anExp.More(); anExp.Next())
       {
-        anEdgeFillet.Add(aRow.myEdge, anEdge);
+        const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+        const gp_Pnt       aMid   = aMiddle(anEdge);
+        if (BRepAdaptor_Curve(anEdge).GetType() == GeomAbs_Line
+            && std::abs(aMid.Z() - aThick) < 1.e-6 && std::abs(aMid.Y()) < 1.e-6)
+        {
+          anEdgeFillet.Add(aRow.myEdge, anEdge);
+        }
       }
+      ASSERT_EQ(anEdgeFillet.NbContours(), 1) << aCase;
+      EXPECT_NO_THROW(anEdgeFillet.Build()) << aCase;
+      ASSERT_TRUE(anEdgeFillet.IsDone()) << aCase;
+      EXPECT_TRUE(BRepCheck_Analyzer(anEdgeFillet.Shape()).IsValid()) << aCase;
+      GProp_GProps aProps;
+      BRepGProp::VolumeProperties(anEdgeFillet.Shape(), aProps);
+      EXPECT_NEAR(aProps.Mass(), aRow.myVolume, 1.e-3) << aCase;
+      EXPECT_NEAR(aProps.Mass(), aRow.mySwept, 0.035) << aCase;
     }
-    ASSERT_EQ(anEdgeFillet.NbContours(), 1);
-    EXPECT_NO_THROW(anEdgeFillet.Build()) << "feet R" << aRow.myFeet << ", edge R" << aRow.myEdge;
-    ASSERT_TRUE(anEdgeFillet.IsDone()) << "feet R" << aRow.myFeet << ", edge R" << aRow.myEdge;
-    EXPECT_TRUE(BRepCheck_Analyzer(anEdgeFillet.Shape()).IsValid())
-      << "feet R" << aRow.myFeet << ", edge R" << aRow.myEdge;
-    GProp_GProps aProps;
-    BRepGProp::VolumeProperties(anEdgeFillet.Shape(), aProps);
-    EXPECT_NEAR(aProps.Mass(), aRow.myVolume, 1.e-3)
-      << "feet R" << aRow.myFeet << ", edge R" << aRow.myEdge;
-  }
 }
 
 // The mode of overflow set for the contour of one edge: a plate 20 x 20 x 9 with a lip 1 high along
