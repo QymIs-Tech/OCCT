@@ -347,6 +347,8 @@ public:
 
 private:
   ChFi3d_ChBuilder                                       myBuilder;
+  //! The body the chamfer is built on.
+  TopoDS_Shape                                           myBody;
   NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> myMap;
 };
 

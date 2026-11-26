@@ -16,6 +16,8 @@
 
 #include <BRepFilletAPI_MakeFillet.hxx>
 
+#include <BRepFilletAPI_MadeAFace.hxx>
+
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
@@ -26,6 +28,7 @@
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <TopoDS.hxx>
 #include <ChFiDS_ErrorStatus.hxx>
+#include <ChFiDS_FilSpine.hxx>
 #include <ChFiDS_Spine.hxx>
 #include <Geom_Surface.hxx>
 #include <Law_Linear.hxx>
@@ -61,6 +64,7 @@ void BRepFilletAPI_MakeFillet::SetParams(const double Tang,
                                          const double Fleche)
 {
   myBuilder.SetParams(Tang, Tesp, T2d, TApp3d, TolApp2d, Fleche);
+  myParams = Params{Tang, Tesp, T2d, TApp3d, TolApp2d, Fleche};
 }
 
 //=================================================================================================
@@ -69,6 +73,7 @@ void BRepFilletAPI_MakeFillet::SetContinuity(const GeomAbs_Shape InternalContinu
                                              const double        AngleTol)
 {
   myBuilder.SetContinuity(InternalContinuity, AngleTol);
+  myContinuity = Continuity{InternalContinuity, AngleTol};
 }
 
 //=================================================================================================
@@ -473,31 +478,6 @@ double BRepFilletAPI_MakeFillet::OneRadiusOnEveryEdge()
 
 //=================================================================================================
 
-bool BRepFilletAPI_MakeFillet::MadeAFace()
-{
-  for (int IC = 1; IC <= NbContours(); ++IC)
-  {
-    for (int J = 1; J <= NbEdges(IC); ++J)
-    {
-      const TopoDS_Edge& anEdge = Edge(IC, J);
-      if (!myBuilder.Generated(anEdge).IsEmpty())
-      {
-        return true;
-      }
-      for (TopExp_Explorer aVertex(anEdge, TopAbs_VERTEX); aVertex.More(); aVertex.Next())
-      {
-        if (!myBuilder.Generated(aVertex.Current()).IsEmpty())
-        {
-          return true;
-        }
-      }
-    }
-  }
-  return false;
-}
-
-//=================================================================================================
-
 bool BRepFilletAPI_MakeFillet::ComposeAcrossTheCrossing()
 {
   // refused as stripes crossing: past R0 the walk names the back and the right of a bevelled
@@ -604,6 +584,19 @@ bool BRepFilletAPI_MakeFillet::ComposeAcrossTheCrossing()
     aPart->myLaysOtherwise = LaysOtherwise::No;
     aPart->SetTangentPropagation(myBuilder.TangentPropagation());
     aPart->SetOverflow(myBuilder.Overflow());
+    if (myParams.has_value())
+    {
+      aPart->SetParams(myParams->Tang,
+                       myParams->Tesp,
+                       myParams->T2d,
+                       myParams->TApp3d,
+                       myParams->TolApp2d,
+                       myParams->Fleche);
+    }
+    if (myContinuity.has_value())
+    {
+      aPart->SetContinuity(myContinuity->Internal, myContinuity->AngleTol);
+    }
     for (int IC = 1; IC <= NbContours(); ++IC)
     {
       if (IC == aLeft)
@@ -615,6 +608,14 @@ bool BRepFilletAPI_MakeFillet::ComposeAcrossTheCrossing()
       {
         aPart->Add(Radius(IC), Edge(IC, J));
         aPart->SetOverflow(Edge(IC, J), anOverflow);
+      }
+      // the section of the contour, a conic or of curvature continuous, as asked
+      const occ::handle<ChFiDS_FilSpine> aSpine =
+        occ::down_cast<ChFiDS_FilSpine>(myBuilder.Value(IC));
+      const int aPartIC = aPart->Contour(Edge(IC, 1));
+      if (!aSpine.IsNull() && aPartIC > 0)
+      {
+        aPart->SetSection(aSpine->Section(), aPartIC);
       }
     }
     aPart->Build();
@@ -720,9 +721,8 @@ void BRepFilletAPI_MakeFillet::Build(const Message_ProgressRange& theRange)
 {
   myLaid.Clear();
   myBuilder.Compute(theRange);
-  // DONE WITH NO FACE MADE IS NOT DONE. Reported behaviour: every edge of a cube of 10 asked
-  // R5.001, R5.1 or R6 comes back done from the walk with the cube as it was, 1000 mm^3, 6 faces
-  const bool isDone = myBuilder.IsDone() && MadeAFace();
+  // done with no face made is not done (BRepFilletAPI_MadeAFace)
+  const bool isDone = myBuilder.IsDone() && BRepFilletAPI_MadeAFace(*this, myBuilder, myBody);
   // EVERY EDGE OF A BOX AT HALF ITS LEAST SIDE, refused by the walk where a face is eaten to a
   // point, is the box swept by a ball, laid directly
   // laid otherwise only in a build its caller asked for, not in a part of a composition, and with
@@ -829,7 +829,10 @@ const NCollection_List<TopoDS_Shape>& BRepFilletAPI_MakeFillet::Modified(const T
   myGenerated.Clear();
   if (myLaid.IsLaid())
   {
-    return F.ShapeType() == TopAbs_FACE ? myLaid.Images(F) : myGenerated;
+    // a face standing in the result as it was is not modified
+    const NCollection_List<TopoDS_Shape>& anImages = myLaid.Images(F);
+    const bool isAsItWas = anImages.Extent() == 1 && anImages.First().IsSame(F);
+    return F.ShapeType() == TopAbs_FACE && !isAsItWas ? anImages : myGenerated;
   }
   // each split is the face laid again where its edges were substituted, and a face laid again
   // with an edge of a blend in place of its own and not split is its image: it keeps its place and
@@ -909,6 +912,10 @@ occ::handle<Geom_Surface> BRepFilletAPI_MakeFillet::ComputedSurface(const int IC
 
 int BRepFilletAPI_MakeFillet::NbFaultyVertices() const
 {
+  if (myLaid.IsLaid())
+  {
+    return 0;
+  }
   return myBuilder.NbFaultyVertices();
 }
 
@@ -941,6 +948,10 @@ TopoDS_Shape BRepFilletAPI_MakeFillet::BadShape() const
 
 ChFiDS_ErrorStatus BRepFilletAPI_MakeFillet::StripeStatus(const int IC) const
 {
+  if (myLaid.IsLaid())
+  {
+    return ChFiDS_Ok;
+  }
   return myBuilder.StripeStatus(IC);
 }
 

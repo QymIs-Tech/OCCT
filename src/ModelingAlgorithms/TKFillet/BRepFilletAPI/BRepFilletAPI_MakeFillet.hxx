@@ -35,6 +35,7 @@
 #include <Standard_Real.hxx>
 #include <GeomAbs_Shape.hxx>
 #include <gp_Pnt2d.hxx>
+#include <optional>
 #include <NCollection_Array1.hxx>
 #include <Standard_Integer.hxx>
 #include <NCollection_List.hxx>
@@ -441,9 +442,6 @@ private:
   //! the edges asked are not every edge of the body or not at one radius.
   double OneRadiusOnEveryEdge();
 
-  //! Whether the build made a face of any edge or vertex of the contours.
-  bool MadeAFace();
-
   //! The fillet of three contours laid by parts where the walk refuses them as stripes crossing
   //! (ChFiDS_StripesCross): the two apart, of one edge each and not parallel, meeting past the
   //! short one touching both, every contour at one radius, every edge a line between planes meeting
@@ -455,6 +453,30 @@ private:
   ChFi3d_FilBuilder                                              myBuilder;
   //! The body the fillet is built on.
   TopoDS_Shape myBody;
+
+  //! The tolerances of the walk as SetParams was given them.
+  struct Params
+  {
+    double Tang;
+    double Tesp;
+    double T2d;
+    double TApp3d;
+    double TolApp2d;
+    double Fleche;
+  };
+
+  //! The continuity of the surfaces as SetContinuity was given it.
+  struct Continuity
+  {
+    GeomAbs_Shape Internal;
+    double        AngleTol;
+  };
+
+  //! The tolerances given, replayed on the parts of a composition; empty where none was given.
+  std::optional<Params> myParams;
+  //! The continuity given, replayed likewise; empty where none was given.
+  std::optional<Continuity> myContinuity;
+
   //! Whether a fillet refused by the walk of the blends is laid otherwise.
   enum class LaysOtherwise
   {

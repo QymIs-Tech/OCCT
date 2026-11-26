@@ -15,6 +15,8 @@
 // commercial license or contractual agreement.
 
 #include <BRepFilletAPI_MakeChamfer.hxx>
+
+#include <BRepFilletAPI_MadeAFace.hxx>
 #include <ChFiDS_Spine.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS_Edge.hxx>
@@ -27,7 +29,8 @@
 //=================================================================================================
 
 BRepFilletAPI_MakeChamfer::BRepFilletAPI_MakeChamfer(const TopoDS_Shape& S)
-    : myBuilder(S)
+    : myBuilder(S),
+      myBody(S)
 {
 }
 
@@ -353,7 +356,8 @@ occ::handle<TopOpeBRepBuild_HBuilder> BRepFilletAPI_MakeChamfer::Builder() const
 void BRepFilletAPI_MakeChamfer::Build(const Message_ProgressRange& theRange)
 {
   myBuilder.Compute(theRange);
-  if (myBuilder.IsDone())
+  // done with no face made is not done (BRepFilletAPI_MadeAFace)
+  if (myBuilder.IsDone() && BRepFilletAPI_MadeAFace(*this, myBuilder, myBody))
   {
     Done();
     myShape = myBuilder.Shape();
