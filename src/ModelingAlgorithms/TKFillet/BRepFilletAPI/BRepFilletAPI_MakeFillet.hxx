@@ -454,9 +454,18 @@ private:
   //! The body the fillet is built on.
   TopoDS_Shape myBody;
 
-  //! The tolerances of the walk as SetParams was given them.
+  //! Whether tolerances were given before any edge was added, or after: a spine takes the tolerance
+  //! of the walk when its edge is added, and the walk goes at the least of theirs.
+  enum class ParamsGiven
+  {
+    BeforeEdges,
+    AfterEdges
+  };
+
+  //! The tolerances of the walk as SetParams was given them, and when.
   struct Params
   {
+    ParamsGiven When;
     double Tang;
     double Tesp;
     double T2d;

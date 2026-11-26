@@ -14,13 +14,14 @@
 #include <TopAbs_State.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopOpeBRepBuild_HBuilder.hxx>
-#include <TopoDS.hxx>
+#include <TopoDS_Edge.hxx>
 #include <TopoDS_Shape.hxx>
 
 //! WHETHER A BLEND BUILT MADE ANY FACE: a face of an edge or of a vertex of its contours, or a face
-//! of theBody split or laid again by the build. A build the walk calls done with none of these
-//! handed back the body as it was: every edge of a cube of 10 rounded R5.001, R5.1 or R6 came back
-//! so, 1000 mm^3 and 6 faces. theMaker is a fillet or a chamfer, theBuilder its builder.
+//! of theBody split or laid again by the build; a build done with none of these is not done.
+//! Reported behaviour: every edge of a cube of 10 rounded R5.001, R5.1 or R6, or bevelled 5.001 or
+//! 6, is called done by the walk with the cube as it was, 1000 mm^3 and 6 faces. theMaker is a
+//! fillet or a chamfer, theBuilder its builder.
 template <class Maker, class Builder>
 bool BRepFilletAPI_MadeAFace(const Maker&        theMaker,
                              Builder&            theBuilder,

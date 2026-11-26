@@ -4190,6 +4190,18 @@ TEST(BRepFilletAPI_MakeFilletTest,
       EXPECT_NEAR(aProps.Mass(), aRule(aD, aR), isAtR0 ? 1.e-5 : 1.e-6) << aLabel.str();
       EXPECT_LT(aProps.Mass(), aBefore)
         << aLabel.str() << ": the volume does not fall with the radius";
+      // the bottom of the block stands in the result as it was: neither modified nor deleted
+      for (TopExp_Explorer anExp(aBody, TopAbs_FACE); anExp.More(); anExp.Next())
+      {
+        const TopoDS_Face&  aFace = TopoDS::Face(anExp.Current());
+        BRepAdaptor_Surface aSurface(aFace);
+        if (aSurface.GetType() == GeomAbs_Plane && aSurface.Plane().Location().Z() < 1.e-9
+            && aSurface.Plane().Axis().Direction().IsParallel(gp::DZ(), 1.e-9))
+        {
+          EXPECT_FALSE(aFillet.IsDeleted(aFace)) << aLabel.str() << ": the bottom deleted";
+          EXPECT_TRUE(aFillet.Modified(aFace).IsEmpty()) << aLabel.str() << ": the bottom modified";
+        }
+      }
       if (isAtR0 && aR > aR0)
       {
         EXPECT_LT(aBefore - aProps.Mass(), 1.e-4) << aLabel.str() << ": the two sides of R0 apart";

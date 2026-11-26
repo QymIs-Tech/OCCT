@@ -17,6 +17,8 @@
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepGProp.hxx>
+#include <GProp_GProps.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepOffset_MakeOffset.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
@@ -473,5 +475,34 @@ TEST(BRepFilletAPI_MakeChamferTest, ThePatchOfACornerOfBevelsSetBackMeetsEachBev
         << "set back " << aCorner.mySetback << ", legs " << aCorner.myLeg;
     }
     EXPECT_EQ(aPatches, 1) << "set back " << aCorner.mySetback;
+  }
+}
+
+// A bevel the walk calls done with no face made is not done: every edge of a cube of 10 bevelled
+// 5.001 or 6 is refused; at 4.9 the faces hold it and it is built, the cube less its eight corners.
+TEST(BRepFilletAPI_MakeChamferTest,
+     EveryEdgeOfACubeBevelledPastHalfItsSideIsRefusedNotTheCubeAsItWas)
+{
+  const TopoDS_Shape aCube = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
+  for (const double aLeg : {4.9, 5.001, 6.0})
+  {
+    BRepFilletAPI_MakeChamfer aChamfer(aCube);
+    for (TopExp_Explorer anExp(aCube, TopAbs_EDGE); anExp.More(); anExp.Next())
+    {
+      aChamfer.Add(aLeg, TopoDS::Edge(anExp.Current()));
+    }
+    aChamfer.Build();
+    if (aLeg < 5.0)
+    {
+      ASSERT_TRUE(aChamfer.IsDone()) << "leg " << aLeg;
+      EXPECT_TRUE(BRepCheck_Analyzer(aChamfer.Shape()).IsValid()) << "leg " << aLeg;
+      GProp_GProps aProps;
+      BRepGProp::VolumeProperties(aChamfer.Shape(), aProps);
+      EXPECT_LT(aProps.Mass(), 1000.0) << "leg " << aLeg;
+    }
+    else
+    {
+      EXPECT_FALSE(aChamfer.IsDone()) << "leg " << aLeg << ": the cube came back as it was";
+    }
   }
 }

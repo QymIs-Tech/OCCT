@@ -64,7 +64,13 @@ void BRepFilletAPI_MakeFillet::SetParams(const double Tang,
                                          const double Fleche)
 {
   myBuilder.SetParams(Tang, Tesp, T2d, TApp3d, TolApp2d, Fleche);
-  myParams = Params{Tang, Tesp, T2d, TApp3d, TolApp2d, Fleche};
+  myParams = Params{NbContours() == 0 ? ParamsGiven::BeforeEdges : ParamsGiven::AfterEdges,
+                    Tang,
+                    Tesp,
+                    T2d,
+                    TApp3d,
+                    TolApp2d,
+                    Fleche};
 }
 
 //=================================================================================================
@@ -584,7 +590,7 @@ bool BRepFilletAPI_MakeFillet::ComposeAcrossTheCrossing()
     aPart->myLaysOtherwise = LaysOtherwise::No;
     aPart->SetTangentPropagation(myBuilder.TangentPropagation());
     aPart->SetOverflow(myBuilder.Overflow());
-    if (myParams.has_value())
+    if (myParams.has_value() && myParams->When == ParamsGiven::BeforeEdges)
     {
       aPart->SetParams(myParams->Tang,
                        myParams->Tesp,
@@ -617,6 +623,15 @@ bool BRepFilletAPI_MakeFillet::ComposeAcrossTheCrossing()
       {
         aPart->SetSection(aSpine->Section(), aPartIC);
       }
+    }
+    if (myParams.has_value() && myParams->When == ParamsGiven::AfterEdges)
+    {
+      aPart->SetParams(myParams->Tang,
+                       myParams->Tesp,
+                       myParams->T2d,
+                       myParams->TApp3d,
+                       myParams->TolApp2d,
+                       myParams->Fleche);
     }
     aPart->Build();
     if (!aPart->IsDone())
@@ -966,5 +981,9 @@ TCollection_AsciiString BRepFilletAPI_MakeFillet::FaultyVertexMessage(const int 
 
 TCollection_AsciiString BRepFilletAPI_MakeFillet::StripeMessage(const int IC) const
 {
+  if (myLaid.IsLaid())
+  {
+    return TCollection_AsciiString();
+  }
   return myBuilder.StripeMessage(IC);
 }
