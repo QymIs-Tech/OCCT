@@ -3851,7 +3851,8 @@ TEST(BRepFilletAPI_MakeFilletTest, AFaceBeyondAFaceARoundingEatsWholeIsTheImageO
 // edge fills from the air likewise: the bottom of a slot cut 2 wide and 3 deep from x = 8 in a
 // block 20 x 10 x 10, rounded R2.5 past the bottom, is cut by the opposite wall and keeps
 // 1953.328774169, a slot 3 x 5 at R3.5 1876.229017617 - the body with the rectangle between the
-// wall, the bottom and the opposite wall less the disc of the ball. Each on the body, turned 0.7
+// wall, the bottom, the opposite wall and the line of the touch on the wall, less the disc of the
+// ball. Each on the body, turned 0.7
 // rad and mirrored.
 TEST(BRepFilletAPI_MakeFilletTest, AFilletKeptOnItsSurfaceWiderThanItsFaceIsCutByTheFaceBeyond)
 {
