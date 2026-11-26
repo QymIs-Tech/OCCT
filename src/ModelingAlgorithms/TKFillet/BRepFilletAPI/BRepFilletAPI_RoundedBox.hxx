@@ -11,11 +11,7 @@
 #ifndef _BRepFilletAPI_RoundedBox_HeaderFile
 #define _BRepFilletAPI_RoundedBox_HeaderFile
 
-#include <NCollection_DataMap.hxx>
-#include <NCollection_List.hxx>
-#include <Standard.hxx>
-#include <TopTools_ShapeMapHasher.hxx>
-#include <TopoDS_Shape.hxx>
+#include <BRepFilletAPI_LaidShape.hxx>
 
 //! EVERY EDGE OF A BOX ROUNDED AT ONE RADIUS UP TO HALF ITS LEAST SIDE, laid directly: the inner
 //! box (each side less twice the radius) swept by a ball - a plane per face of the box, a quarter
@@ -29,40 +25,13 @@
 class BRepFilletAPI_RoundedBox
 {
 public:
-  DEFINE_STANDARD_ALLOC
-
-  //! Nothing laid.
-  BRepFilletAPI_RoundedBox() = default;
-
-  //! theBody laid with every edge rounded theRadius; false, nothing laid, where theBody is no box,
-  //! the radius is past half its least side by more than theTol, or the pieces do not close into
-  //! one solid.
-  Standard_EXPORT bool Lay(const TopoDS_Shape& theBody,
-                           const double        theRadius,
-                           const double        theTol);
-
-  //! Whether a box is laid.
-  bool IsLaid() const { return !myShape.IsNull(); }
-
-  //! The box laid.
-  const TopoDS_Shape& Shape() const { return myShape; }
-
-  //! The faces of the result laid for theShape, a face, an edge or a vertex of the box; empty for a
-  //! piece of no size (a face of a cube, the edges of a cube) and for a shape not of the box.
-  Standard_EXPORT const NCollection_List<TopoDS_Shape>& Images(const TopoDS_Shape& theShape) const;
-
-  //! Nothing laid.
-  void Clear()
-  {
-    myShape.Nullify();
-    myImages.Clear();
-  }
-
-private:
-  TopoDS_Shape myShape;
-  NCollection_DataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>
-                                 myImages;
-  NCollection_List<TopoDS_Shape> myNone;
+  //! theBody laid into theLaid with every edge rounded theRadius; false, theLaid emptied, where
+  //! theBody is no box, the radius is past half its least side by more than theTol, or the pieces
+  //! do not close into one solid.
+  Standard_EXPORT static bool Lay(const TopoDS_Shape&      theBody,
+                                  const double             theRadius,
+                                  const double             theTol,
+                                  BRepFilletAPI_LaidShape& theLaid);
 };
 
 #endif

@@ -150,11 +150,12 @@ struct Shared
 
 //=================================================================================================
 
-bool BRepFilletAPI_RoundedBox::Lay(const TopoDS_Shape& theBody,
-                                   const double        theRadius,
-                                   const double        theTol)
+bool BRepFilletAPI_RoundedBox::Lay(const TopoDS_Shape&      theBody,
+                                   const double             theRadius,
+                                   const double             theTol,
+                                   BRepFilletAPI_LaidShape& theLaid)
 {
-  Clear();
+  theLaid.Clear();
   BoxFrame aFrame;
   if (theRadius <= theTol || !FrameOf(theBody, theTol, aFrame))
   {
@@ -285,6 +286,7 @@ bool BRepFilletAPI_RoundedBox::Lay(const TopoDS_Shape& theBody,
   ShapeUpgrade_UnifySameDomain anUnify(aSolid, true, true, true);
   anUnify.Build();
   const TopoDS_Shape                                            aLaid   = anUnify.Shape();
+  theLaid.Lay(aLaid);
   const occ::handle<BRepTools_History>                          aMerged = anUnify.History();
   NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aResult;
   TopExp::MapShapes(aLaid, TopAbs_FACE, aResult);
@@ -330,40 +332,30 @@ bool BRepFilletAPI_RoundedBox::Lay(const TopoDS_Shape& theBody,
   {
     const gp_Pln aPlane = BRepAdaptor_Surface(TopoDS::Face(anExp.Current())).Plane();
     const int    d      = axisOf(aPlane.Axis().Direction());
-    myImages.Bind(anExp.Current(), through(aPlanes, d * 2 + side(aPlane.Location(), d)));
+    theLaid.Bind(anExp.Current(), through(aPlanes, d * 2 + side(aPlane.Location(), d)));
   }
   for (TopExp_Explorer anExp(theBody, TopAbs_EDGE); anExp.More(); anExp.Next())
   {
-    if (myImages.IsBound(anExp.Current()))
+    if (theLaid.IsBound(anExp.Current()))
     {
       continue;
     }
     const BRepAdaptor_Curve aCurve(TopoDS::Edge(anExp.Current()));
     const gp_Pnt aMid = aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()));
     const int    d    = axisOf(aCurve.Line().Direction());
-    myImages.Bind(
+    theLaid.Bind(
       anExp.Current(),
       through(aCylinders, d * 4 + side(aMid, (d + 1) % 3) * 2 + side(aMid, (d + 2) % 3)));
   }
   for (TopExp_Explorer anExp(theBody, TopAbs_VERTEX); anExp.More(); anExp.Next())
   {
-    if (myImages.IsBound(anExp.Current()))
+    if (theLaid.IsBound(anExp.Current()))
     {
       continue;
     }
     const gp_Pnt aP = BRep_Tool::Pnt(TopoDS::Vertex(anExp.Current()));
-    myImages.Bind(anExp.Current(),
-                  through(aSpheres, side(aP, 0) * 4 + side(aP, 1) * 2 + side(aP, 2)));
+    theLaid.Bind(anExp.Current(),
+                 through(aSpheres, side(aP, 0) * 4 + side(aP, 1) * 2 + side(aP, 2)));
   }
-  myShape = aLaid;
   return true;
-}
-
-//=================================================================================================
-
-const NCollection_List<TopoDS_Shape>& BRepFilletAPI_RoundedBox::Images(
-  const TopoDS_Shape& theShape) const
-{
-  const NCollection_List<TopoDS_Shape>* anImages = myImages.Seek(theShape);
-  return anImages != nullptr ? *anImages : myNone;
 }

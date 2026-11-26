@@ -444,12 +444,17 @@ private:
   //! Whether the build made a face of any edge or vertex of the contours.
   bool MadeAFace();
 
+  //! The fillet laid by parts where the walk refuses two contours apart that cross
+  //! (ChFiDS_StripesCross) past the short stripe between them; false, nothing laid, where the
+  //! contours are not such a corner.
+  bool ComposeAcrossTheCrossing();
+
   ChFi3d_FilBuilder                                              myBuilder;
   //! The body the fillet is built on.
   TopoDS_Shape myBody;
-  //! Every edge of a box rounded at half its least side, laid where the walk of the blends refuses
-  //! it.
-  BRepFilletAPI_RoundedBox                                          myLaid;
+  //! The fillet laid otherwise where the walk of the blends refuses it: every edge of a box at half
+  //! its least side, a corner of two mitres composed.
+  BRepFilletAPI_LaidShape                                           myLaid;
   NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>         myMap;
   NCollection_DataMap<TopoDS_Shape, gp_XY, TopTools_ShapeMapHasher> myAskedRadii;
 };

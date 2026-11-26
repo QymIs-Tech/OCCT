@@ -15,6 +15,16 @@
 // commercial license or contractual agreement.
 
 #include <BRepFilletAPI_MakeFillet.hxx>
+
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepTools_History.hxx>
+#include <ChFi3d.hxx>
+#include <NCollection_IndexedDataMap.hxx>
+#include <ShapeUpgrade_UnifySameDomain.hxx>
+#include <TopoDS.hxx>
 #include <ChFiDS_ErrorStatus.hxx>
 #include <ChFiDS_Spine.hxx>
 #include <Geom_Surface.hxx>
@@ -488,6 +498,196 @@ bool BRepFilletAPI_MakeFillet::MadeAFace()
 
 //=================================================================================================
 
+bool BRepFilletAPI_MakeFillet::ComposeAcrossTheCrossing()
+{
+  // the two contours refused as crossing, apart: no vertex of one is a vertex of the other
+  if (NbFaultyContours() != 2 || NbContours() < 3)
+  {
+    return false;
+  }
+  const int aFirst = FaultyContour(1), aSecond = FaultyContour(2);
+  if (StripeStatus(aFirst) != ChFiDS_StripesCross || StripeStatus(aSecond) != ChFiDS_StripesCross)
+  {
+    return false;
+  }
+  NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>
+    anE2F, aV2E;
+  TopExp::MapShapesAndAncestors(myBody, TopAbs_EDGE, TopAbs_FACE, anE2F);
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> anAsked;
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aVertices[2];
+  // every contour at one radius, every edge a line between two planes meeting convex: then each
+  // build is the body cut by the rounded half-spaces of its edges, and so is their common
+  for (int IC = 1; IC <= NbContours(); ++IC)
+  {
+    if (!IsConstant(IC))
+    {
+      return false;
+    }
+    for (int J = 1; J <= NbEdges(IC); ++J)
+    {
+      const TopoDS_Edge& anEdge = Edge(IC, J);
+      anAsked.Add(anEdge);
+      if (BRepAdaptor_Curve(anEdge).GetType() != GeomAbs_Line || !anE2F.Contains(anEdge)
+          || anE2F.FindFromKey(anEdge).Extent() != 2)
+      {
+        return false;
+      }
+      const TopoDS_Face aF1 = TopoDS::Face(anE2F.FindFromKey(anEdge).First());
+      const TopoDS_Face aF2 = TopoDS::Face(anE2F.FindFromKey(anEdge).Last());
+      if (BRepAdaptor_Surface(aF1).GetType() != GeomAbs_Plane
+          || BRepAdaptor_Surface(aF2).GetType() != GeomAbs_Plane
+          || ChFi3d::DefineConnectType(anEdge, aF1, aF2, Precision::Confusion(), false)
+               != ChFiDS_Convex)
+      {
+        return false;
+      }
+      if (IC == aFirst || IC == aSecond)
+      {
+        for (TopExp_Explorer aV(anEdge, TopAbs_VERTEX); aV.More(); aV.Next())
+        {
+          aVertices[IC == aFirst ? 0 : 1].Add(aV.Current());
+        }
+      }
+    }
+  }
+  for (int i = 1; i <= aVertices[0].Extent(); ++i)
+  {
+    if (aVertices[1].Contains(aVertices[0](i)))
+    {
+      return false;
+    }
+  }
+  // no corner of three roundings: their ball is no common of rounded half-spaces
+  TopExp::MapShapesAndAncestors(myBody, TopAbs_VERTEX, TopAbs_EDGE, aV2E);
+  for (int i = 1; i <= aV2E.Extent(); ++i)
+  {
+    int anAskedAt = 0;
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(aV2E(i)); anIt.More(); anIt.Next())
+    {
+      anAskedAt += anAsked.Contains(anIt.Value()) ? 1 : 0;
+    }
+    if (anAskedAt > 2)
+    {
+      return false;
+    }
+  }
+  // the fillet without each of the two, built as asked
+  BRepFilletAPI_MakeFillet aWithout1(myBody, GetFilletShape()), aWithout2(myBody, GetFilletShape());
+  for (BRepFilletAPI_MakeFillet* aPart : {&aWithout1, &aWithout2})
+  {
+    const int aLeft = aPart == &aWithout1 ? aFirst : aSecond;
+    aPart->SetCornerSetback(myBuilder.CornerSetback());
+    aPart->SetOverflow(myBuilder.Overflow());
+    for (int IC = 1; IC <= NbContours(); ++IC)
+    {
+      if (IC == aLeft)
+      {
+        continue;
+      }
+      for (int J = 1; J <= NbEdges(IC); ++J)
+      {
+        aPart->Add(Radius(IC), Edge(IC, J));
+      }
+    }
+    aPart->Build();
+    if (!aPart->IsDone() || aPart->myLaid.IsLaid())
+    {
+      return false;
+    }
+  }
+  BRepAlgoAPI_Common aCommon(aWithout1.Shape(), aWithout2.Shape());
+  if (!aCommon.IsDone() || aCommon.HasErrors())
+  {
+    return false;
+  }
+  ShapeUpgrade_UnifySameDomain anUnify(aCommon.Shape(), true, true, true);
+  anUnify.Build();
+  const TopoDS_Shape& aShape  = anUnify.Shape();
+  int                 aSolids = 0;
+  for (TopExp_Explorer anExp(aShape, TopAbs_SOLID); anExp.More(); anExp.Next())
+  {
+    ++aSolids;
+  }
+  if (aSolids != 1 || !BRepCheck_Analyzer(aShape).IsValid())
+  {
+    return false;
+  }
+  // the history: what each part made of a shape of the body, through the common and the merge
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aResult;
+  TopExp::MapShapes(aShape, TopAbs_FACE, aResult);
+  const occ::handle<BRepTools_History> aMerged = anUnify.History();
+  const auto                           onward  = [](BRepBuilderAPI_MakeShape&       theMaker,
+                                                    const TopoDS_Shape&             theShape,
+                                                    NCollection_List<TopoDS_Shape>& theOut) {
+    if (theMaker.IsDeleted(theShape))
+    {
+      return;
+    }
+    const NCollection_List<TopoDS_Shape>& aModified = theMaker.Modified(theShape);
+    if (aModified.IsEmpty())
+    {
+      theOut.Append(theShape);
+    }
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(aModified); anIt.More(); anIt.Next())
+    {
+      theOut.Append(anIt.Value());
+    }
+  };
+  myLaid.Lay(aShape);
+  for (const TopAbs_ShapeEnum aKind : {TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX})
+  {
+    for (TopExp_Explorer anExp(myBody, aKind); anExp.More(); anExp.Next())
+    {
+      if (myLaid.IsBound(anExp.Current()))
+      {
+        continue;
+      }
+      NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aSeen;
+      NCollection_List<TopoDS_Shape>                         anImages;
+      for (BRepFilletAPI_MakeFillet* aPart : {&aWithout1, &aWithout2})
+      {
+        NCollection_List<TopoDS_Shape> aMade;
+        if (aKind == TopAbs_FACE)
+        {
+          onward(*aPart, anExp.Current(), aMade);
+        }
+        else
+        {
+          aMade = aPart->Generated(anExp.Current());
+        }
+        for (NCollection_List<TopoDS_Shape>::Iterator aM(aMade); aM.More(); aM.Next())
+        {
+          NCollection_List<TopoDS_Shape> aCommoned;
+          onward(aCommon, aM.Value(), aCommoned);
+          for (NCollection_List<TopoDS_Shape>::Iterator aC(aCommoned); aC.More(); aC.Next())
+          {
+            NCollection_List<TopoDS_Shape> aFinal;
+            if (!aMerged->IsRemoved(aC.Value()))
+            {
+              aFinal = aMerged->Modified(aC.Value());
+              if (aFinal.IsEmpty())
+              {
+                aFinal.Append(aC.Value());
+              }
+            }
+            for (NCollection_List<TopoDS_Shape>::Iterator aF(aFinal); aF.More(); aF.Next())
+            {
+              if (aResult.Contains(aF.Value()) && aSeen.Add(aF.Value()))
+              {
+                anImages.Append(aF.Value());
+              }
+            }
+          }
+        }
+      }
+      myLaid.Bind(anExp.Current(), anImages);
+    }
+  }
+  return true;
+}
+
+//=================================================================================================
+
 void BRepFilletAPI_MakeFillet::Build(const Message_ProgressRange& theRange)
 {
   myLaid.Clear();
@@ -500,7 +700,14 @@ void BRepFilletAPI_MakeFillet::Build(const Message_ProgressRange& theRange)
   if (!isDone && !myBuilder.IsStopped())
   {
     const double aRadius = OneRadiusOnEveryEdge();
-    if (aRadius > 0.0 && myLaid.Lay(myBody, aRadius, Precision::Confusion()))
+    // TWO CONTOURS APART CROSSING PAST THE SHORT STRIPE BETWEEN THEM (the top edges of a block of
+    // 10 whose upright edge is bevelled 0.5, rounded R2: each mitre with the bevel's rounding is
+    // laid on its own and the first cuts that stripe past its other end) are the common of the
+    // fillet without each of them: 982.481443909 against the rule of the three rounded half-spaces
+    // 982.481444021
+    if ((aRadius > 0.0
+         && BRepFilletAPI_RoundedBox::Lay(myBody, aRadius, Precision::Confusion(), myLaid))
+        || ComposeAcrossTheCrossing())
     {
       Done();
       myShape = myLaid.Shape();

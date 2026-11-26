@@ -4032,3 +4032,125 @@ TEST(BRepFilletAPI_MakeFilletTest, EveryEdgeOfABoxRoundedAtHalfItsLeastSideIsThe
     }
   }
 }
+
+// A rounding of a short edge between two mitres: the top edge of a bevel d on the upright edge of a
+// block of 10 rounded with the back and right top edges, all R. Past R0 = d / (2 - sqrt2) its touch
+// with the top is gone: the back and the right meet at their mitre x = y down to the line A = (10 -
+// R0, 10 - R0), and below it the bevel's rounding stands between the two bisector creases. The body
+// is the block cut by the three rounded half-spaces: 1000 - 5 d^2 less the integral over t in [0,
+// R] of (R - sqrt(R^2 - (R - t)^2)) L(t), L = 2(10 - d) + d sqrt2 - 4 t tan(pi/8) up to R0 and 2(10
+// - t) past it, in closed form. Reported behaviour: ChFiDS_StripesCross on the back and the bevel
+// or the right from R0 on. The volume falls with R, and the two sides of R0 meet.
+TEST(BRepFilletAPI_MakeFilletTest,
+     AShortRoundingBetweenTwoMitresGivesWayToItsNeighboursMeetingPastIt)
+{
+  const double aTan  = std::tan(M_PI / 8.0);
+  const auto   aRule = [aTan](const double theD, const double theR) {
+    const double aR0 = theD / (2.0 - std::sqrt(2.0));
+    const auto   S   = [theR](const double s) {
+      const double aIn = std::max(theR * theR - s * s, 0.0);
+      return 0.5
+             * (s * std::sqrt(aIn)
+                + theR * theR * std::asin(std::max(-1.0, std::min(1.0, s / theR))));
+    };
+    const auto Q = [theR](const double s) {
+      return -std::pow(std::max(theR * theR - s * s, 0.0), 1.5) / 3.0;
+    };
+    const auto aPiece = [&](const double t0, const double t1, const double p, const double q) {
+      const double s0 = theR - t1, s1 = theR - t0, c = p + q * theR;
+      return c * (theR * (s1 - s0) - (S(s1) - S(s0)))
+             - q * (theR * (s1 * s1 - s0 * s0) / 2.0 - (Q(s1) - Q(s0)));
+    };
+    double aRemoved =
+      aPiece(0.0, std::min(aR0, theR), 2.0 * (10.0 - theD) + theD * std::sqrt(2.0), -4.0 * aTan);
+    if (theR > aR0)
+    {
+      aRemoved += aPiece(aR0, theR, 20.0, -2.0);
+    }
+    return 1000.0 - 5.0 * theD * theD - aRemoved;
+  };
+  const auto anEdgeAt = [](const TopoDS_Shape& theShape, const gp_Pnt& theMiddle) {
+    TopoDS_Edge aBest;
+    double      aNearest = RealLast();
+    for (TopExp_Explorer anExp(theShape, TopAbs_EDGE); anExp.More(); anExp.Next())
+    {
+      BRepAdaptor_Curve aCurve(TopoDS::Edge(anExp.Current()));
+      const double      aOff =
+        aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter())).Distance(theMiddle);
+      if (aOff < aNearest)
+      {
+        aNearest = aOff;
+        aBest    = TopoDS::Edge(anExp.Current());
+      }
+    }
+    return aBest;
+  };
+  for (const double aD : {0.3, 0.5, 1.0})
+  {
+    const TopoDS_Shape        aBlock = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
+    BRepFilletAPI_MakeChamfer aBevel(aBlock);
+    aBevel.Add(aD, anEdgeAt(aBlock, gp_Pnt(10.0, 10.0, 5.0)));
+    aBevel.Build();
+    ASSERT_TRUE(aBevel.IsDone()) << "bevel " << aD;
+    const TopoDS_Shape  aBody = aBevel.Shape();
+    const double        aR0   = aD / (2.0 - std::sqrt(2.0));
+    std::vector<double> aRadii;
+    for (int k = 0; k <= 10; ++k)
+    {
+      aRadii.push_back(0.5 + 0.25 * k);
+    }
+    aRadii.push_back(aR0 * (1.0 - 1.e-6));
+    aRadii.push_back(aR0 * (1.0 + 1.e-6));
+    std::sort(aRadii.begin(), aRadii.end());
+    double aBefore = RealLast();
+    for (const double aR : aRadii)
+    {
+      std::ostringstream aLabel;
+      aLabel << "bevel " << aD << ", R" << aR;
+      const bool               isAtR0 = std::abs(aR - aR0) < 1.e-3 * aR0;
+      BRepFilletAPI_MakeFillet aFillet(aBody);
+      aFillet.SetCornerSetback(0.0);
+      aFillet.SetOverflow(ChFi3d_KeepEdge);
+      for (const gp_Pnt& aMiddle : {gp_Pnt((10.0 - aD) / 2.0, 10.0, 10.0),
+                                    gp_Pnt(10.0 - aD / 2.0, 10.0 - aD / 2.0, 10.0),
+                                    gp_Pnt(10.0, (10.0 - aD) / 2.0, 10.0)})
+      {
+        aFillet.Add(aR, anEdgeAt(aBody, aMiddle));
+      }
+      aFillet.Build();
+      ASSERT_TRUE(aFillet.IsDone()) << aLabel.str();
+      const TopoDS_Shape& aShape = aFillet.Shape();
+      EXPECT_TRUE(BRepCheck_Analyzer(aShape).IsValid()) << aLabel.str();
+      int aSolids = 0, aFaces = 0;
+      for (TopExp_Explorer anExp(aShape, TopAbs_SOLID); anExp.More(); anExp.Next())
+      {
+        ++aSolids;
+      }
+      for (TopExp_Explorer anExp(aShape, TopAbs_FACE); anExp.More(); anExp.Next())
+      {
+        ++aFaces;
+      }
+      EXPECT_EQ(aSolids, 1) << aLabel.str();
+      if (!isAtR0)
+      {
+        EXPECT_EQ(aFaces, 10) << aLabel.str();
+      }
+      double aTolerance = 0.0;
+      for (TopExp_Explorer anExp(aShape, TopAbs_EDGE); anExp.More(); anExp.Next())
+      {
+        aTolerance = std::max(aTolerance, BRep_Tool::Tolerance(TopoDS::Edge(anExp.Current())));
+      }
+      EXPECT_LE(aTolerance, 1.e-3) << aLabel.str();
+      GProp_GProps aProps;
+      BRepGProp::VolumeProperties(aShape, aProps);
+      EXPECT_NEAR(aProps.Mass(), aRule(aD, aR), isAtR0 ? 1.e-5 : 1.e-6) << aLabel.str();
+      EXPECT_LT(aProps.Mass(), aBefore)
+        << aLabel.str() << ": the volume does not fall with the radius";
+      if (isAtR0 && aR > aR0)
+      {
+        EXPECT_LT(aBefore - aProps.Mass(), 1.e-4) << aLabel.str() << ": the two sides of R0 apart";
+      }
+      aBefore = aProps.Mass();
+    }
+  }
+}
