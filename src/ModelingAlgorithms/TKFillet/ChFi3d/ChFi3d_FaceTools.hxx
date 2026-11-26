@@ -40,6 +40,10 @@ public:
   //! The state of the point theUV of theFace, by the classifier of the face made once.
   Standard_EXPORT TopAbs_State StateOn(const TopoDS_Face& theFace, const gp_Pnt2d& theUV);
 
+  //! How many bounds and classifiers were made since the tools were made: emptying them keeps the
+  //! count.
+  int Made() const { return myMade; }
+
 private:
   struct Entry
   {
@@ -54,6 +58,7 @@ private:
   Entry& Of(const TopoDS_Face& theFace);
 
   NCollection_DataMap<TopoDS_Shape, Entry, TopTools_ShapeMapHasher> myEntries;
+  int                                                               myMade = 0;
 };
 
 #endif

@@ -469,6 +469,15 @@ void ChFi3d_Builder::Compute()
 
 //=================================================================================================
 
+ChFi3d_WorkDone ChFi3d_Builder::WorkDone() const
+{
+  ChFi3d_WorkDone aDone = myWork;
+  aDone.FacesRead       = myFaceTools.Made();
+  return aDone;
+}
+
+//=================================================================================================
+
 bool ChFi3d_Builder::IsStopped() const
 {
   return myStopped;
@@ -620,7 +629,7 @@ void ChFi3d_Builder::Compute(const Message_ProgressRange& theRange)
   std::vector<ChFi3d_RidgeEnd> aRidgeEnds;
   if (done)
   {
-    ChFi3d_LayRidges(myListStripe, DStr, tolesp, aRidgeEnds);
+    myWork.StripePairs += ChFi3d_LayRidges(myListStripe, DStr, tolesp, aRidgeEnds);
   }
   if (done)
   {
@@ -729,6 +738,7 @@ void ChFi3d_Builder::Compute(const Message_ProgressRange& theRange)
       }
       for (const int i2 : aPartnersOf[i1])
       {
+        ++myWork.StripePairs;
         occ::handle<ChFiDS_Stripe> aCheckStripe = aStripeAt[i2];
         try
         {
@@ -1379,7 +1389,8 @@ void ChFi3d_Builder::PerformFilletOnVertex(const int Index)
 
 void ChFi3d_Builder::Reset()
 {
-  done = false;
+  done   = false;
+  myWork = ChFi3d_WorkDone();
   myVDataMap.Clear();
   myOverflowed.Clear();
   myCapSurfaces.Clear();

@@ -41,6 +41,7 @@ void ChFi3d_FaceTools::InitBounded(BRepAdaptor_Surface& theSurface, const TopoDS
   {
     BRepTools::UVBounds(theFace, anEntry.U1, anEntry.U2, anEntry.V1, anEntry.V2);
     anEntry.HasBounds = true;
+    ++myMade;
   }
   theSurface.Initialize(theFace, false);
   TopLoc_Location                  aLocation;
@@ -60,6 +61,7 @@ TopAbs_State ChFi3d_FaceTools::StateOn(const TopoDS_Face& theFace, const gp_Pnt2
   if (!aClassifier)
   {
     aClassifier = std::make_shared<BRepTopAdaptor_FClass2d>(theFace, Precision::Confusion());
+    ++myMade;
   }
   return aClassifier->Perform(theUV, false);
 }

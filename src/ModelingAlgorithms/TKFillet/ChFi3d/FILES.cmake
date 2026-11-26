@@ -18,6 +18,7 @@ set(OCCT_ChFi3d_FILES
   ChFi3d_Builder_Ridge.cxx
   ChFi3d_FaceTools.cxx
   ChFi3d_FaceTools.hxx
+  ChFi3d_WorkDone.hxx
   ChFi3d_Builder_SpKP.cxx
   ChFi3d_ChBuilder.cxx
   ChFi3d_ChBuilder.hxx

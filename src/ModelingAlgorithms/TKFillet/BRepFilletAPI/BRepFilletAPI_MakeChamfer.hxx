@@ -81,6 +81,10 @@ public:
   //! Whether the last Build was stopped through its range.
   bool IsStopped() const { return myBuilder.IsStopped(); }
 
+  //! The work the chamfer did since it was made: the pairs of stripes looked at, the curves
+  //! hatched, the faces read.
+  ChFi3d_WorkDone WorkDone() const { return myBuilder.WorkDone(); }
+
   //! Returns the number of contours where the computation of the chamfer failed.
   Standard_EXPORT int NbFaultyContours() const;
 

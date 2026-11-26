@@ -165,10 +165,10 @@ void ChFi3d_LayOnRidge(TopOpeBRepDS_DataStructure& theDS,
 
 } // namespace
 
-void ChFi3d_LayRidges(const NCollection_List<occ::handle<ChFiDS_Stripe>>& theStripes,
-                      TopOpeBRepDS_DataStructure&                         theDS,
-                      const double                                        theTol3d,
-                      std::vector<ChFi3d_RidgeEnd>&                       theEnds)
+int ChFi3d_LayRidges(const NCollection_List<occ::handle<ChFiDS_Stripe>>& theStripes,
+                     TopOpeBRepDS_DataStructure&                         theDS,
+                     const double                                        theTol3d,
+                     std::vector<ChFi3d_RidgeEnd>&                       theEnds)
 {
   // two stripes laid on a ridge have a point of it on both cylinders inside both arcs and both
   // spans: the boxes of their patches (the arc between their sides, the span of both sides) meet.
@@ -248,10 +248,12 @@ void ChFi3d_LayRidges(const NCollection_List<occ::handle<ChFiDS_Stripe>>& theStr
   {
     std::sort(aList.begin(), aList.end());
   }
+  int aLooked = 0;
   for (size_t i1 = 0; i1 < aStripes.size(); ++i1)
   {
     for (const size_t i2 : aPartners[i1])
     {
+      ++aLooked;
       const occ::handle<ChFiDS_Stripe>& aStripe1 = aStripes[i1];
       const occ::handle<ChFiDS_Stripe>& aStripe2 = aStripes[i2];
       const auto&                       aSeq1    = aStripe1->SetOfSurfData();
@@ -333,6 +335,7 @@ void ChFi3d_LayRidges(const NCollection_List<occ::handle<ChFiDS_Stripe>>& theStr
       }
     }
   }
+  return aLooked;
 }
 
 void ChFi3d_TightenRidges(TopOpeBRepDS_DataStructure&         theDS,

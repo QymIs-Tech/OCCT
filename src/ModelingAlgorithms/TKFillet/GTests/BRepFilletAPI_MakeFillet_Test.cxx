@@ -17,6 +17,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <memory>
 
 #include <BinTools.hxx>
 #include <Message_ProgressIndicator.hxx>
@@ -3693,4 +3694,83 @@ TEST(BRepFilletAPI_MakeFilletTest, RoundingsOfBothEdgesOfAFaceNarrowerThanTheirT
       EXPECT_LE(aLoosest, 1.e-6) << aCase;
     }
   }
+}
+
+// The work of rounding a plate of pockets grows as its edges: a plate (8 n)^2 x 10 with n x n
+// pockets 4 wide and 3 deep on a pitch of 8, every edge of its top face rounded R0.5. From 4 x 4 to
+// 8 x 8 its edges grow 3.82 times; each count of the work done (pairs of stripes looked at, curves
+// hatched, faces read) grows no more than 6 times, where looking at every pair grew 14-15 times.
+// Both plates built sound, with their volumes and faces.
+TEST(BRepFilletAPI_MakeFilletTest, TheWorkOfRoundingAPlateOfPocketsGrowsAsItsEdges)
+{
+  struct Plate
+  {
+    int    n;
+    double kept;
+    int    faces;
+  };
+
+  const auto aRounded = [](const int theN) {
+    const double aPitch = 8.0, aWidth = 4.0, aDepth = 3.0;
+    const double aMargin = (aPitch - aWidth) / 2.0;
+    TopoDS_Shape aPlate  = BRepPrimAPI_MakeBox(aPitch * theN, aPitch * theN, 10.0).Shape();
+    NCollection_List<TopoDS_Shape> anArgs, aTools;
+    anArgs.Append(aPlate);
+    for (int i = 0; i < theN; ++i)
+    {
+      for (int j = 0; j < theN; ++j)
+      {
+        aTools.Append(BRepPrimAPI_MakeBox(
+                        gp_Pnt(aPitch * i + aMargin, aPitch * j + aMargin, 10.0 - aDepth),
+                        gp_Pnt(aPitch * i + aMargin + aWidth, aPitch * j + aMargin + aWidth, 11.0))
+                        .Shape());
+      }
+    }
+    BRepAlgoAPI_Cut aCut;
+    aCut.SetArguments(anArgs);
+    aCut.SetTools(aTools);
+    aCut.Build();
+    const TopoDS_Shape                                            aBody = aCut.Shape();
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> anEdges;
+    TopExp::MapShapes(aBody, TopAbs_EDGE, anEdges);
+    auto aFillet = std::make_unique<BRepFilletAPI_MakeFillet>(aBody);
+    for (int k = 1; k <= anEdges.Extent(); ++k)
+    {
+      const TopoDS_Edge anEdge = TopoDS::Edge(anEdges(k));
+      if (std::abs(BRep_Tool::Pnt(TopExp::FirstVertex(anEdge)).Z() - 10.0) < 1.e-7
+          && std::abs(BRep_Tool::Pnt(TopExp::LastVertex(anEdge)).Z() - 10.0) < 1.e-7)
+      {
+        aFillet->Add(0.5, anEdge);
+      }
+    }
+    aFillet->Build();
+    return aFillet;
+  };
+  const Plate     aPlates[2] = {{4, 9450.679196, 154}, {8, 37816.307497, 586}};
+  ChFi3d_WorkDone aDone[2];
+  for (int k = 0; k < 2; ++k)
+  {
+    const auto aFillet = aRounded(aPlates[k].n);
+    ASSERT_TRUE(aFillet->IsDone()) << "n " << aPlates[k].n;
+    EXPECT_TRUE(BRepCheck_Analyzer(aFillet->Shape()).IsValid()) << "n " << aPlates[k].n;
+    GProp_GProps aProps;
+    BRepGProp::VolumeProperties(aFillet->Shape(), aProps);
+    EXPECT_NEAR(aProps.Mass(), aPlates[k].kept, 1.e-6) << "n " << aPlates[k].n;
+    int aFaces = 0;
+    for (TopExp_Explorer anExp(aFillet->Shape(), TopAbs_FACE); anExp.More(); anExp.Next())
+    {
+      ++aFaces;
+    }
+    EXPECT_EQ(aFaces, aPlates[k].faces) << "n " << aPlates[k].n;
+    aDone[k] = aFillet->WorkDone();
+  }
+  EXPECT_LE(aDone[1].StripePairs, 6 * aDone[0].StripePairs)
+    << aDone[0].StripePairs << " -> " << aDone[1].StripePairs;
+  EXPECT_LE(aDone[1].CurvesWalked, 6 * aDone[0].CurvesWalked)
+    << aDone[0].CurvesWalked << " -> " << aDone[1].CurvesWalked;
+  EXPECT_LE(aDone[1].FacesRead, 6 * aDone[0].FacesRead)
+    << aDone[0].FacesRead << " -> " << aDone[1].FacesRead;
+  EXPECT_GT(aDone[0].StripePairs, 0);
+  EXPECT_GT(aDone[0].CurvesWalked, 0);
+  EXPECT_GT(aDone[0].FacesRead, 0);
 }

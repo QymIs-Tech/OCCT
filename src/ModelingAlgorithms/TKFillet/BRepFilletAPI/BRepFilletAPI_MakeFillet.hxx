@@ -389,6 +389,10 @@ public:
   //! Whether the last Build was stopped through its range.
   bool IsStopped() const { return myBuilder.IsStopped(); }
 
+  //! The work the rounding did since it was made: the pairs of stripes looked at, the curves
+  //! hatched, the faces read.
+  ChFi3d_WorkDone WorkDone() const { return myBuilder.WorkDone(); }
+
   //! Sets the curve of the sections of the fillet along the contour of index IC: the arc of its
   //! radius by default; a conic of shoulder Rho (`BlendFunc_ConicSection`) or a curve of curvature
   //! zero at both its contact points (`BlendFunc_CurvatureContinuousSection`) between the same

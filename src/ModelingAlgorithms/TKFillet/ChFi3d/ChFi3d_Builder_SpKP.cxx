@@ -1065,6 +1065,7 @@ bool ChFi3d_Builder::SplitKPart(const occ::handle<ChFiDS_SurfData>&             
         {
           continue;
         }
+        ++myWork.CurvesWalked;
         if (Bc.IsNull())
         {
           ie = H1.AddElement(*Gc, TopAbs_FORWARD);
@@ -1117,6 +1118,7 @@ bool ChFi3d_Builder::SplitKPart(const occ::handle<ChFiDS_SurfData>&             
         {
           continue;
         }
+        ++myWork.CurvesWalked;
         if (Bc.IsNull())
         {
           ie = H2.AddElement(*Gc, TopAbs_FORWARD);

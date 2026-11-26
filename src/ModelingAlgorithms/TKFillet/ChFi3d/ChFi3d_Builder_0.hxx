@@ -591,11 +591,12 @@ struct ChFi3d_RidgeEnd
 //! pair of stripes of one cylinder each between two planes, sharing a plane face B, their axes
 //! parallel, whose circles meet inside both arcs nearer B, has the side of each on B laid on the
 //! line where the two cylinders meet; the two lines on B then coincide and are merged, and B is
-//! eaten. The ends of the sides laid are added to theEnds. Defined in ChFi3d_Builder_Ridge.cxx.
-void ChFi3d_LayRidges(const NCollection_List<occ::handle<ChFiDS_Stripe>>& theStripes,
-                      TopOpeBRepDS_DataStructure&                         theDS,
-                      const double                                        theTol3d,
-                      std::vector<ChFi3d_RidgeEnd>&                       theEnds);
+//! eaten. The ends of the sides laid are added to theEnds; how many pairs were looked at. Defined
+//! in ChFi3d_Builder_Ridge.cxx.
+int ChFi3d_LayRidges(const NCollection_List<occ::handle<ChFiDS_Stripe>>& theStripes,
+                     TopOpeBRepDS_DataStructure&                         theDS,
+                     const double                                        theTol3d,
+                     std::vector<ChFi3d_RidgeEnd>&                       theEnds);
 
 //! The tolerance of every point ending a side laid on a ridge (theEnds) from what stands at it: the
 //! common point, the ridge line, the cylinder there and the end of the cork, not the face under the
