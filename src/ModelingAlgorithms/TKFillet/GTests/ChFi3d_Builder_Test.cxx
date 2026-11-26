@@ -391,7 +391,8 @@ TEST(ChFi3d_BuilderTest, ChamferCornerBesideAnEdgeWithNoBevel)
 
 // A fillet the faces cannot hold fails with the words of its failure kept beside its contour:
 // kept on its surface, R50 on a top edge of a cube of 10 leaves nothing - the cylinder tangent to
-// the front and the top, about (y 50, z -40), passes 56.6 from the nearest edge of the cube.
+// the front and the top, its axis at (y 50, z -40), passes 6.6 outside the nearest edge of the
+// cube.
 TEST(ChFi3d_BuilderTest, FailedContourKeepsItsWords)
 {
   const TopoDS_Shape       aBox = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();

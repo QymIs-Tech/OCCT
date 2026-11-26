@@ -500,21 +500,24 @@ bool BRepFilletAPI_MakeFillet::MadeAFace()
 
 bool BRepFilletAPI_MakeFillet::ComposeAcrossTheCrossing()
 {
-  // the two contours refused as crossing, apart: no vertex of one is a vertex of the other
-  if (NbFaultyContours() != 2 || NbContours() < 3)
+  // refused as stripes crossing: past R0 the walk names the back and the right of a bevelled
+  // corner, just past it the back and the bevel, whose stripe there has a line of negative length
+  if (NbFaultyContours() == 0 || NbContours() != 3)
   {
     return false;
   }
-  const int aFirst = FaultyContour(1), aSecond = FaultyContour(2);
-  if (StripeStatus(aFirst) != ChFiDS_StripesCross || StripeStatus(aSecond) != ChFiDS_StripesCross)
+  for (int I = 1; I <= NbFaultyContours(); ++I)
   {
-    return false;
+    if (StripeStatus(FaultyContour(I)) != ChFiDS_StripesCross)
+    {
+      return false;
+    }
   }
   NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>
     anE2F, aV2E;
   TopExp::MapShapesAndAncestors(myBody, TopAbs_EDGE, TopAbs_FACE, anE2F);
   NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> anAsked;
-  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aVertices[2];
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aVertices[4];
   // every contour at one radius, every edge a line between two planes meeting convex: then each
   // build is the body cut by the rounded half-spaces of its edges, and so is their common
   for (int IC = 1; IC <= NbContours(); ++IC)
@@ -541,32 +544,58 @@ bool BRepFilletAPI_MakeFillet::ComposeAcrossTheCrossing()
       {
         return false;
       }
-      if (IC == aFirst || IC == aSecond)
+      for (TopExp_Explorer aV(anEdge, TopAbs_VERTEX); aV.More(); aV.Next())
       {
-        for (TopExp_Explorer aV(anEdge, TopAbs_VERTEX); aV.More(); aV.Next())
-        {
-          aVertices[IC == aFirst ? 0 : 1].Add(aV.Current());
-        }
+        aVertices[IC].Add(aV.Current());
       }
     }
   }
-  for (int i = 1; i <= aVertices[0].Extent(); ++i)
-  {
-    if (aVertices[1].Contains(aVertices[0](i)))
+  const auto touch = [&](const int theA, const int theB) {
+    for (int i = 1; i <= aVertices[theA].Extent(); ++i)
     {
-      return false;
+      if (aVertices[theB].Contains(aVertices[theA](i)))
+      {
+        return true;
+      }
     }
+    return false;
+  };
+  // the corner: two contours apart, the third (the short one) touching both, and the two not
+  // parallel - two parallel roundings crossing on a face eaten between them meet in a ridge, which
+  // no common of the parts is
+  int aFirst = 0, aSecond = 0;
+  for (int A = 1; A <= 3 && aFirst == 0; ++A)
+  {
+    const int B = A % 3 + 1, C = 6 - A - B;
+    if (!touch(A, B) && touch(A, C) && touch(B, C))
+    {
+      aFirst  = A;
+      aSecond = B;
+    }
+  }
+  if (aFirst == 0 || NbEdges(aFirst) != 1 || NbEdges(aSecond) != 1
+      || BRepAdaptor_Curve(Edge(aFirst, 1))
+           .Line()
+           .Direction()
+           .IsParallel(BRepAdaptor_Curve(Edge(aSecond, 1)).Line().Direction(),
+                       Precision::Angular()))
+  {
+    return false;
   }
   // no corner of three roundings: their ball is no common of rounded half-spaces
   TopExp::MapShapesAndAncestors(myBody, TopAbs_VERTEX, TopAbs_EDGE, aV2E);
   for (int i = 1; i <= aV2E.Extent(); ++i)
   {
-    int anAskedAt = 0;
+    // each edge once: the ancestors list an edge again for every face it bounds
+    NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> anAskedAt;
     for (NCollection_List<TopoDS_Shape>::Iterator anIt(aV2E(i)); anIt.More(); anIt.Next())
     {
-      anAskedAt += anAsked.Contains(anIt.Value()) ? 1 : 0;
+      if (anAsked.Contains(anIt.Value()))
+      {
+        anAskedAt.Add(anIt.Value());
+      }
     }
-    if (anAskedAt > 2)
+    if (anAskedAt.Extent() > 2)
     {
       return false;
     }
@@ -576,6 +605,8 @@ bool BRepFilletAPI_MakeFillet::ComposeAcrossTheCrossing()
   for (BRepFilletAPI_MakeFillet* aPart : {&aWithout1, &aWithout2})
   {
     const int aLeft = aPart == &aWithout1 ? aFirst : aSecond;
+    aPart->myLaysOtherwise = BRepFilletAPI_LaysOtherwise::No;
+    aPart->SetTangentPropagation(myBuilder.TangentPropagation());
     aPart->SetCornerSetback(myBuilder.CornerSetback());
     aPart->SetOverflow(myBuilder.Overflow());
     for (int IC = 1; IC <= NbContours(); ++IC)
@@ -590,7 +621,7 @@ bool BRepFilletAPI_MakeFillet::ComposeAcrossTheCrossing()
       }
     }
     aPart->Build();
-    if (!aPart->IsDone() || aPart->myLaid.IsLaid())
+    if (!aPart->IsDone())
     {
       return false;
     }
@@ -692,18 +723,21 @@ void BRepFilletAPI_MakeFillet::Build(const Message_ProgressRange& theRange)
 {
   myLaid.Clear();
   myBuilder.Compute(theRange);
-  // DONE WITH NO FACE MADE IS NOT DONE: every edge of a cube of 10 asked R5.001, R5.1 or R6 came
-  // back done with the cube as it was, 1000 mm^3 and 6 faces
+  // DONE WITH NO FACE MADE IS NOT DONE. Reported behaviour: every edge of a cube of 10 asked
+  // R5.001, R5.1 or R6 comes back done from the walk with the cube as it was, 1000 mm^3, 6 faces
   const bool isDone = myBuilder.IsDone() && MadeAFace();
   // EVERY EDGE OF A BOX AT HALF ITS LEAST SIDE, refused by the walk where a face is eaten to a
   // point, is the box swept by a ball, laid directly
-  if (!isDone && !myBuilder.IsStopped())
+  // laid otherwise only as asked of the person: corners not set back, and never inside a part of a
+  // composition, which is built by the walk alone
+  if (!isDone && !myBuilder.IsStopped() && myLaysOtherwise == BRepFilletAPI_LaysOtherwise::Yes
+      && myBuilder.CornerSetback() <= 0.0)
   {
     const double aRadius = OneRadiusOnEveryEdge();
-    // TWO CONTOURS APART CROSSING PAST THE SHORT STRIPE BETWEEN THEM (the top edges of a block of
-    // 10 whose upright edge is bevelled 0.5, rounded R2: each mitre with the bevel's rounding is
-    // laid on its own and the first cuts that stripe past its other end) are the common of the
-    // fillet without each of them: 982.481443909 against the rule of the three rounded half-spaces
+    // TWO CONTOURS APART MEETING PAST THE SHORT STRIPE BETWEEN THEM (the top edges of a block of 10
+    // whose upright edge is bevelled 0.5, rounded R2: each mitre with the bevel's rounding is laid
+    // on its own and the first cuts that stripe past its other end) are the common of the fillet
+    // without each of them: 982.481443909 against the rule of the three rounded half-spaces
     // 982.481444021
     if ((aRadius > 0.0
          && BRepFilletAPI_RoundedBox::Lay(myBody, aRadius, Precision::Confusion(), myLaid))

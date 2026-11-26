@@ -15,6 +15,7 @@
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
+#include <BRepCheck_Analyzer.hxx>
 #include <BRepLib.hxx>
 #include <BRepTools_History.hxx>
 #include <BRep_Tool.hxx>
@@ -175,6 +176,12 @@ bool BRepFilletAPI_RoundedBox::Lay(const TopoDS_Shape&      theBody,
       return false;
     }
   }
+  // at half its least side only: below it the walk builds the box, and lays what it is asked
+  // besides (a corner set back, a section of another curve)
+  if (aW[0] > 0.0 && aW[1] > 0.0 && aW[2] > 0.0)
+  {
+    return false;
+  }
   const gp_Dir* e  = aFrame.Axis;
   const auto    at = [&](const double theA, const double theB, const double theC) {
     return gp_Pnt(aFrame.Corner.XYZ() + theA * e[0].XYZ() + theB * e[1].XYZ() + theC * e[2].XYZ());
@@ -282,10 +289,18 @@ bool BRepFilletAPI_RoundedBox::Lay(const TopoDS_Shape&      theBody,
     return false;
   }
   TopoDS_Solid aSolid = BRepBuilderAPI_MakeSolid(aShell).Solid();
-  BRepLib::OrientClosedSolid(aSolid);
+  // a shell not closed has no inside to orient
+  if (!BRepLib::OrientClosedSolid(aSolid))
+  {
+    return false;
+  }
   ShapeUpgrade_UnifySameDomain anUnify(aSolid, true, true, true);
   anUnify.Build();
-  const TopoDS_Shape                                            aLaid   = anUnify.Shape();
+  const TopoDS_Shape aLaid = anUnify.Shape();
+  if (!BRepCheck_Analyzer(aLaid).IsValid())
+  {
+    return false;
+  }
   theLaid.Lay(aLaid);
   const occ::handle<BRepTools_History>                          aMerged = anUnify.History();
   NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aResult;
