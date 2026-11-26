@@ -457,6 +457,12 @@ void ChFi3d_Builder::Compute(const Message_ProgressRange& theRange)
     done = true;
   }
   done = (badstripes.IsEmpty());
+  // the roundings of two edges of one face whose contacts cross over it meet in their ridge
+  std::vector<ChFi3d_RidgeEnd> aRidgeEnds;
+  if (done)
+  {
+    ChFi3d_LayRidges(myListStripe, DStr, tolesp, aRidgeEnds);
+  }
   if (done)
   {
     try
@@ -633,6 +639,7 @@ void ChFi3d_Builder::Compute(const Message_ProgressRange& theRange)
     if (done)
     {
       BRep_Builder B1;
+      ChFi3d_TightenRidges(DStr, aRidgeEnds);
       CompleteDS(DStr, myShape);
       // Update tolerances on vertex to max adjacent edges or
       // Update tolerances on degenerated edge to max of adjacent vertexes.

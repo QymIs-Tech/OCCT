@@ -1,0 +1,268 @@
+// Copyright (c) 2026 the QymCAD fork of Open CASCADE Technology
+//
+// This file is part of Open CASCADE Technology software library.
+//
+// This library is free software; you can redistribute it and/or modify it under
+// the terms of the GNU Lesser General Public License version 2.1 as published
+// by the Free Software Foundation, with special exception defined in the file
+// OCCT_LGPL_EXCEPTION.txt. Consult the file LICENSE_LGPL_21.txt included in OCCT
+// distribution for complete text of the license and disclaimer of any warranty.
+
+// THE RIDGE OF TWO ROUNDINGS OF ONE PLANE FACE: two cylinders of plane-plane roundings sharing a
+// plane face B whose lines of contact on B cross over one another meet where the two cylinders
+// meet. A slot 4 wide and 3 deep in a block 20 x 10 x 10, both bottom edges R2.01, keeps
+// 1897.340256 mm^3, a wall 20 x 2 x 10 both top edges R1.3 385.632505: over 1404 runs of slots 2 to
+// 6 wide, 3 and 5 deep, walls 2 and 4 thick, equal and unequal radii, mirrored and turned, every
+// result is sound and within 1e-8 of the closed form.
+
+#include <Bnd_Box.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <ChFi3d_Builder_0.hxx>
+#include <ChFiDS_FaceInterference.hxx>
+#include <ChFiDS_Stripe.hxx>
+#include <ChFiDS_SurfData.hxx>
+#include <ChFiKPart_ComputeData_Fcts.hxx>
+#include <ElSLib.hxx>
+#include <Geom_CylindricalSurface.hxx>
+#include <Geom_Line.hxx>
+#include <Geom2d_Line.hxx>
+#include <gp_Pln.hxx>
+#include <Precision.hxx>
+#include <TopoDS.hxx>
+#include <TopOpeBRepDS_DataStructure.hxx>
+
+#include <algorithm>
+#include <cmath>
+
+namespace
+{
+
+//! The u of the isoline the pcurve on the surface of theFI is; false where it is no isoline in v.
+bool ChFi3d_IsoU(const ChFiDS_FaceInterference& theFI, double& theU)
+{
+  occ::handle<Geom2d_Line> aLine = occ::down_cast<Geom2d_Line>(theFI.PCurveOnSurf());
+  if (aLine.IsNull() || std::abs(aLine->Direction().X()) > Precision::Angular())
+  {
+    return false;
+  }
+  theU = aLine->Location().X();
+  return true;
+}
+
+//! theU taken into (theFrom - pi, theFrom + pi].
+double ChFi3d_Near(const double theU, const double theFrom)
+{
+  double aU = theU;
+  while (aU - theFrom > M_PI)
+  {
+    aU -= 2.0 * M_PI;
+  }
+  while (aU - theFrom <= -M_PI)
+  {
+    aU += 2.0 * M_PI;
+  }
+  return aU;
+}
+
+//! The side of a SurfData on a face B, its cylinder, and the u of its contact on B and of its
+//! other side.
+struct ChFi3d_RidgeSide
+{
+  occ::handle<ChFiDS_SurfData>         SD;
+  occ::handle<Geom_CylindricalSurface> Cyl;
+  int                                  OnB = 0;
+  double                               UB  = 0.0;
+  double                               UO  = 0.0;
+};
+
+//! The side of theSD on the face of index theB; false where theSD is no cylinder laid between two
+//! planes with isolines on both sides.
+bool ChFi3d_RidgeSideOn(const TopOpeBRepDS_DataStructure&   theDS,
+                        const occ::handle<ChFiDS_SurfData>& theSD,
+                        const int                           theB,
+                        ChFi3d_RidgeSide&                   theSide)
+{
+  theSide.SD  = theSD;
+  theSide.Cyl = occ::down_cast<Geom_CylindricalSurface>(theDS.Surface(theSD->Surf()).Surface());
+  if (theSide.Cyl.IsNull())
+  {
+    return false;
+  }
+  theSide.OnB = theSD->IndexOfS1() == theB ? 1 : (theSD->IndexOfS2() == theB ? 2 : 0);
+  if (theSide.OnB == 0)
+  {
+    return false;
+  }
+  for (int aS = 1; aS <= 2; ++aS)
+  {
+    if (BRepAdaptor_Surface(TopoDS::Face(theDS.Shape(theSD->Index(aS))), false).GetType()
+        != GeomAbs_Plane)
+    {
+      return false;
+    }
+  }
+  return ChFi3d_IsoU(theSD->Interference(theSide.OnB), theSide.UB)
+         && ChFi3d_IsoU(theSD->Interference(3 - theSide.OnB), theSide.UO);
+}
+
+//! Whether theU stands strictly inside the arc of theSide from UB towards UO, by more than theTol
+//! of length.
+bool ChFi3d_InsideArc(const ChFi3d_RidgeSide& theSide, const double theU, const double theTol)
+{
+  const double aTo  = ChFi3d_Near(theSide.UO, theSide.UB) - theSide.UB;
+  const double anAt = ChFi3d_Near(theU, theSide.UB) - theSide.UB;
+  const double aGap = theTol / theSide.Cyl->Radius();
+  return aTo > 0.0 ? (anAt > aGap && anAt < aTo - aGap) : (anAt < -aGap && anAt > aTo + aGap);
+}
+
+//! The side theSide laid on the ridge at theU (near UB): the isoline keeps the place and the way of
+//! the one it replaces, v = V0 + DV t; its end points, on no arc, are moved there.
+void ChFi3d_LayOnRidge(TopOpeBRepDS_DataStructure& theDS,
+                       const ChFi3d_RidgeSide&     theSide,
+                       const double                theU)
+{
+  const occ::handle<ChFiDS_SurfData>& aSD   = theSide.SD;
+  ChFiDS_FaceInterference&            aFI   = aSD->ChangeInterference(theSide.OnB);
+  const TopoDS_Face                   aFace = TopoDS::Face(theDS.Shape(aSD->Index(theSide.OnB)));
+  const double                        aU    = ChFi3d_Near(theU, theSide.UB);
+  occ::handle<Geom2d_Line>            anOld = occ::down_cast<Geom2d_Line>(aFI.PCurveOnSurf());
+  const double                        aV0   = anOld->Location().Y();
+  const double                        aDV   = anOld->Direction().Y();
+  gp_Pnt                              aP0;
+  gp_Vec                              aDu, aDv;
+  theSide.Cyl->D1(aU, aV0, aP0, aDu, aDv);
+  const gp_Dir anAlong(aDv * aDV);
+  const gp_Pln aPlane = BRepAdaptor_Surface(aFace, false).Plane();
+  double       aPu = 0.0, aPv = 0.0;
+  ElSLib::PlaneParameters(aPlane.Position(), aP0, aPu, aPv);
+  const gp_Dir2d           aDir(gp_Vec(anAlong).Dot(gp_Vec(aPlane.Position().XDirection())),
+                                gp_Vec(anAlong).Dot(gp_Vec(aPlane.Position().YDirection())));
+  occ::handle<Geom_Line>   aLine    = new Geom_Line(gp_Lin(aP0, anAlong));
+  const TopAbs_Orientation aTransit = aFI.Transition();
+  const double             aFirst = aFI.FirstParameter(), aLast = aFI.LastParameter();
+  aFI.SetInterference(ChFiKPart_IndexCurveInDS(aLine, theDS),
+                      aTransit,
+                      new Geom2d_Line(gp_Pnt2d(aPu, aPv), aDir),
+                      new Geom2d_Line(gp_Pnt2d(aU, aV0), anOld->Direction()));
+  aFI.SetFirstParameter(aFirst);
+  aFI.SetLastParameter(aLast);
+  for (const bool isFirst : {true, false})
+  {
+    // the end of the ridge lies inside the face at the end, on no arc: a point of its own
+    ChFiDS_CommonPoint& aCP  = aSD->ChangeVertex(isFirst, theSide.OnB);
+    const gp_Pnt        aP   = theSide.Cyl->Value(aU, aV0 + aDV * (isFirst ? aFirst : aLast));
+    const double        aTol = aCP.Tolerance();
+    aCP.Reset();
+    aCP.SetPoint(aP);
+    aCP.SetTolerance(aTol);
+    aCP.SetParameter(isFirst ? aFirst : aLast);
+  }
+}
+
+} // namespace
+
+void ChFi3d_LayRidges(const NCollection_List<occ::handle<ChFiDS_Stripe>>& theStripes,
+                      TopOpeBRepDS_DataStructure&                         theDS,
+                      const double                                        theTol3d,
+                      std::vector<ChFi3d_RidgeEnd>&                       theEnds)
+{
+  for (NCollection_List<occ::handle<ChFiDS_Stripe>>::Iterator anIt1(theStripes); anIt1.More();
+       anIt1.Next())
+  {
+    NCollection_List<occ::handle<ChFiDS_Stripe>>::Iterator anIt2 = anIt1;
+    for (anIt2.Next(); anIt2.More(); anIt2.Next())
+    {
+      const auto& aSeq1 = anIt1.Value()->SetOfSurfData();
+      const auto& aSeq2 = anIt2.Value()->SetOfSurfData();
+      if (aSeq1.IsNull() || aSeq2.IsNull() || aSeq1->Length() != 1 || aSeq2->Length() != 1)
+      {
+        continue;
+      }
+      const occ::handle<ChFiDS_SurfData>& aSD1 = aSeq1->Value(1);
+      const occ::handle<ChFiDS_SurfData>& aSD2 = aSeq2->Value(1);
+      for (const int aB : {aSD1->IndexOfS1(), aSD1->IndexOfS2()})
+      {
+        ChFi3d_RidgeSide aS1, aS2;
+        if (!ChFi3d_RidgeSideOn(theDS, aSD1, aB, aS1) || !ChFi3d_RidgeSideOn(theDS, aSD2, aB, aS2))
+        {
+          continue;
+        }
+        const gp_Ax1 anA1 = aS1.Cyl->Axis(), anA2 = aS2.Cyl->Axis();
+        if (!anA1.IsParallel(anA2, Precision::Angular()))
+        {
+          continue;
+        }
+        // the section through the location of the first: the circles meet in two points
+        const gp_Dir anA = anA1.Direction();
+        const gp_Pnt aC1 = anA1.Location();
+        gp_Vec       aD(aC1, anA2.Location());
+        aD -= gp_Vec(anA) * aD.Dot(gp_Vec(anA));
+        const double aDist = aD.Magnitude();
+        const double aR1 = aS1.Cyl->Radius(), aR2 = aS2.Cyl->Radius();
+        if (aDist <= Precision::Confusion() || aDist >= aR1 + aR2 || aDist <= std::abs(aR1 - aR2))
+        {
+          continue;
+        }
+        const gp_Dir aE(aD);
+        const gp_Dir aF      = anA.Crossed(aE);
+        const double anAlong = (aR1 * aR1 - aR2 * aR2 + aDist * aDist) / (2.0 * aDist);
+        const double aHeight = std::sqrt(std::max(0.0, aR1 * aR1 - anAlong * anAlong));
+        const gp_Pnt aM      = aC1.Translated(gp_Vec(aE) * anAlong);
+        const gp_Pln aPlane  = BRepAdaptor_Surface(TopoDS::Face(theDS.Shape(aB)), false).Plane();
+        gp_Pnt       aRidge  = aM.Translated(gp_Vec(aF) * aHeight);
+        const gp_Pnt anOther = aM.Translated(gp_Vec(aF) * -aHeight);
+        if (aPlane.Distance(anOther) < aPlane.Distance(aRidge))
+        {
+          aRidge = anOther;
+        }
+        double aU1 = 0.0, aV1 = 0.0, aU2 = 0.0, aV2 = 0.0;
+        ElSLib::CylinderParameters(aS1.Cyl->Position(), aR1, aRidge, aU1, aV1);
+        ElSLib::CylinderParameters(aS2.Cyl->Position(), aR2, aRidge, aU2, aV2);
+        if (!ChFi3d_InsideArc(aS1, aU1, theTol3d) || !ChFi3d_InsideArc(aS2, aU2, theTol3d))
+        {
+          continue;
+        }
+        ChFi3d_LayOnRidge(theDS, aS1, aU1);
+        ChFi3d_LayOnRidge(theDS, aS2, aU2);
+        theEnds.push_back(ChFi3d_RidgeEnd{anIt1.Value(), aSD1, aS1.OnB});
+        theEnds.push_back(ChFi3d_RidgeEnd{anIt2.Value(), aSD2, aS2.OnB});
+        break;
+      }
+    }
+  }
+}
+
+void ChFi3d_TightenRidges(TopOpeBRepDS_DataStructure&         theDS,
+                          const std::vector<ChFi3d_RidgeEnd>& theEnds)
+{
+  for (const ChFi3d_RidgeEnd& anEnd : theEnds)
+  {
+    for (const bool isFirst : {true, false})
+    {
+      const int anIndex = anEnd.Stripe->IndexPoint(isFirst, anEnd.OnS);
+      if (anIndex <= 0 || anEnd.SD->Vertex(isFirst, anEnd.OnS).IsVertex())
+      {
+        continue;
+      }
+      const ChFiDS_FaceInterference& aFI = anEnd.SD->Interference(anEnd.OnS);
+      const double                   aP  = aFI.Parameter(isFirst);
+      Bnd_Box                        aBox;
+      aBox.Add(anEnd.SD->Vertex(isFirst, anEnd.OnS).Point());
+      aBox.Add(theDS.Curve(aFI.LineIndex()).Curve()->Value(aP));
+      const gp_Pnt2d anUV = aFI.PCurveOnSurf()->Value(aP);
+      aBox.Add(theDS.Surface(anEnd.SD->Surf()).Surface()->Value(anUV.X(), anUV.Y()));
+      const int aCork = anEnd.Stripe->Curve(isFirst);
+      if (aCork > 0 && !theDS.Curve(aCork).Curve().IsNull())
+      {
+        const occ::handle<Geom_Curve>& aC  = theDS.Curve(aCork).Curve();
+        const gp_Pnt                   aA  = aC->Value(aC->FirstParameter());
+        const gp_Pnt                   aB  = aC->Value(aC->LastParameter());
+        const gp_Pnt                   aAt = anEnd.SD->Vertex(isFirst, anEnd.OnS).Point();
+        aBox.Add(aA.Distance(aAt) < aB.Distance(aAt) ? aA : aB);
+      }
+      ChFi3d_SetPointTolerance(theDS, aBox, anIndex);
+      theDS.ChangePoint(anIndex).Tolerance(
+        std::max(theDS.Point(anIndex).Tolerance(), Precision::Confusion()));
+    }
+  }
+}

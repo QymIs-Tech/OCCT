@@ -17,6 +17,7 @@
 #ifndef ChFi3d_Builder_0_HeaderFile
 #define ChFi3d_Builder_0_HeaderFile
 
+#include <vector>
 #include <TopOpeBRepDS_SurfaceCurveInterference.hxx>
 #include <TopOpeBRepDS_CurvePointInterference.hxx>
 #include <TopOpeBRepDS_DataStructure.hxx>
@@ -577,5 +578,30 @@ bool ChFi3d_IsPseudoSeam(const TopoDS_Edge& E, const TopoDS_Face& F);
 occ::handle<Geom_BSplineCurve> ChFi3d_ApproxByC2(const occ::handle<Geom_Curve>& C);
 
 bool ChFi3d_IsSmooth(const occ::handle<Geom_Curve>& C);
+
+//! The end of a side laid on the ridge of two roundings: its stripe, its SurfData and the side.
+struct ChFi3d_RidgeEnd
+{
+  occ::handle<ChFiDS_Stripe>   Stripe;
+  occ::handle<ChFiDS_SurfData> SD;
+  int                          OnS;
+};
+
+//! THE ROUNDINGS OF TWO EDGES OF ONE PLANE FACE WHOSE CONTACTS CROSS OVER IT MEET IN A RIDGE: every
+//! pair of stripes of one cylinder each between two planes, sharing a plane face B, their axes
+//! parallel, whose circles meet inside both arcs nearer B, has the side of each on B laid on the
+//! line where the two cylinders meet; the two lines on B then coincide and are merged, and B is
+//! eaten. The ends of the sides laid are added to theEnds. Defined in ChFi3d_Builder_Ridge.cxx.
+void ChFi3d_LayRidges(const NCollection_List<occ::handle<ChFiDS_Stripe>>& theStripes,
+                      TopOpeBRepDS_DataStructure&                         theDS,
+                      const double                                        theTol3d,
+                      std::vector<ChFi3d_RidgeEnd>&                       theEnds);
+
+//! The tolerance of every point ending a side laid on a ridge (theEnds) from what stands at it: the
+//! common point, the ridge line, the cylinder there and the end of the cork, not the face under the
+//! ridge its pcurve projects it onto (that one stands up to the height of the ridge off it: 0.26 at
+//! a slot 4 wide R3). Defined in ChFi3d_Builder_Ridge.cxx.
+void ChFi3d_TightenRidges(TopOpeBRepDS_DataStructure&         theDS,
+                          const std::vector<ChFi3d_RidgeEnd>& theEnds);
 
 #endif

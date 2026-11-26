@@ -3364,6 +3364,35 @@ TEST(BRepFilletAPI_MakeFilletTest, FilletKeptOnItsEdgeWiderThanItsFaceRollsOnThe
   }
 }
 
+namespace
+{
+//! A block 20 x 10 x 10 (X x Y x Z) with a slot theWidth wide and theDepth deep along Y across its
+//! top, centred at x = 10: its section in XZ drawn as one polygon and drawn 10 along Y, so every
+//! face is one plane of the section (a cut of two boxes leaves the vertices of the tops of the
+//! walls a tolerance of 0.5 once a rounding rolls over them).
+TopoDS_Shape SlottedBlock(const double theWidth, const double theDepth)
+{
+  const double               aLeft = 10.0 - theWidth / 2.0, aRight = 10.0 + theWidth / 2.0;
+  const double               aBottom = 10.0 - theDepth;
+  BRepBuilderAPI_MakePolygon aSection;
+  for (const gp_Pnt& aCorner : {gp_Pnt(0.0, 0.0, 0.0),
+                                gp_Pnt(20.0, 0.0, 0.0),
+                                gp_Pnt(20.0, 0.0, 10.0),
+                                gp_Pnt(aRight, 0.0, 10.0),
+                                gp_Pnt(aRight, 0.0, aBottom),
+                                gp_Pnt(aLeft, 0.0, aBottom),
+                                gp_Pnt(aLeft, 0.0, 10.0),
+                                gp_Pnt(0.0, 0.0, 10.0)})
+  {
+    aSection.Add(aCorner);
+  }
+  aSection.Close();
+  return BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(aSection.Wire()).Face(),
+                               gp_Vec(0.0, 10.0, 0.0))
+    .Shape();
+}
+} // namespace
+
 // A rounding kept on its concave edge wider than its face rolls on the far edge from the air: a
 // block 20 x 10 x 10 (X x Y x Z) with a slot w wide and h deep along Y across its top, centred at
 // x = 10. A bottom edge rounded R past the bottom or past the wall touches the other face and rolls
@@ -3430,11 +3459,7 @@ TEST(BRepFilletAPI_MakeFilletTest,
     const double       aLeft   = 10.0 - aRow.width / 2.0;
     const double       aRight  = 10.0 + aRow.width / 2.0;
     const double       aBottom = 10.0 - aRow.depth;
-    const TopoDS_Shape aSlotted =
-      BRepAlgoAPI_Cut(
-        BRepPrimAPI_MakeBox(20.0, 10.0, 10.0).Shape(),
-        BRepPrimAPI_MakeBox(gp_Pnt(aLeft, -1.0, aBottom), gp_Pnt(aRight, 11.0, 11.0)).Shape())
-        .Shape();
+    const TopoDS_Shape aSlotted = SlottedBlock(aRow.width, aRow.depth);
     // the two edges asked, by where their middles stand before a copy
     const double aZ          = aRow.edge == Edge::Bottom ? aBottom : 10.0;
     const gp_Pnt aMiddles[2] = {gp_Pnt(aLeft, 5.0, aZ), gp_Pnt(aRight, 5.0, aZ)};
@@ -3487,10 +3512,7 @@ TEST(BRepFilletAPI_MakeFilletTest,
   }
   // both bottom edges of the slot 4 x 3 together: at R2 the two fillets meet on the middle of the
   // bottom; at R2.01, past half the bottom, they meet in a ridge 2.4876e-5 over it
-  const TopoDS_Shape aSlot =
-    BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(20.0, 10.0, 10.0).Shape(),
-                    BRepPrimAPI_MakeBox(gp_Pnt(8.0, -1.0, 7.0), gp_Pnt(12.0, 11.0, 11.0)).Shape())
-      .Shape();
+  const TopoDS_Shape aSlot = SlottedBlock(4.0, 3.0);
 
   struct Both
   {
@@ -3520,5 +3542,119 @@ TEST(BRepFilletAPI_MakeFilletTest,
     GProp_GProps aProps;
     BRepGProp::VolumeProperties(aFillet.Shape(), aProps);
     EXPECT_NEAR(aProps.Mass(), aBoth.kept, 1.e-6) << "both bottom edges, R" << aBoth.radius;
+  }
+}
+
+// The roundings of both edges of one face narrower than their touches meet in a ridge: two
+// cylinders of R1 and R2 on parallel edges of a plane face B whose contacts cross over B meet in
+// the line where the cylinders meet, B eaten whole. The bottom of a slot of a block 20 x 10 x 10
+// (its edges concave: kept (200 - w h) 10 + 10 A) and the top of a wall 20 x 2 x 10 (convex: kept
+// 400 - 20 A), A = G(R1, d1) + G(R2, w - d1), G(R, d) = R d - pi R^2 / 4 + F(R - d), F(u) = (u
+// sqrt(R^2 - u^2) + R^2 asin(u / R)) / 2, d1 where the ridge stands. On the body, mirrored, turned
+// 0.7 rad, and mirrored and turned: done, sound, the volume, two cylinders, the faces, and every
+// vertex within 1e-6.
+TEST(BRepFilletAPI_MakeFilletTest, RoundingsOfBothEdgesOfAFaceNarrowerThanTheirTouchesMeetInARidge)
+{
+  enum class Body
+  {
+    Slot,
+    Wall
+  };
+
+  struct Row
+  {
+    const char* name;
+    Body        body;
+    double      width, depth;
+    double      first, second;
+    double      kept;
+    int         faces;
+  };
+
+  const Row aRows[] = {
+    {"slot 4x3 R2/R2, meeting on the bottom", Body::Slot, 4.0, 3.0, 2.0, 2.0, 1897.168147, 11},
+    {"slot 4x3 R2.01", Body::Slot, 4.0, 3.0, 2.01, 2.01, 1897.340256, 11},
+    {"slot 4x3 R2.5", Body::Slot, 4.0, 3.0, 2.5, 2.5, 1906.657548, 11},
+    {"slot 4x3 R3", Body::Slot, 4.0, 3.0, 3.0, 3.0, 1917.497924, 9},
+    {"slot 2x3 R1.5", Body::Slot, 2.0, 3.0, 1.5, 1.5, 1949.374481, 11},
+    {"slot 6x5 R4", Body::Slot, 6.0, 5.0, 4.0, 4.0, 1767.831262, 11},
+    {"slot 4x3 R1.5/R2.8", Body::Slot, 4.0, 3.0, 1.5, 2.8, 1901.647963, 11},
+    {"slot 4x3 R2.9/R1.2", Body::Slot, 4.0, 3.0, 2.9, 1.2, 1901.138068, 11},
+    {"slot 4x3 R3/R2, a wall eaten", Body::Slot, 4.0, 3.0, 3.0, 2.0, 1907.728814, 10},
+    {"slot 4x3 R3/R1, a wall eaten, no ridge", Body::Slot, 4.0, 3.0, 3.0, 1.0, 1901.460184, 10},
+    {"slot 4x3 R3.5, both rolled", Body::Slot, 4.0, 3.0, 3.5, 3.5, 1927.231320, 9},
+    {"wall 2x10 R1/R1, meeting on the top", Body::Wall, 2.0, 10.0, 1.0, 1.0, 391.415927, 7},
+    {"wall 2x10 R1.01", Body::Wall, 2.0, 10.0, 1.01, 1.01, 391.243393, 7},
+    {"wall 2x10 R1.3", Body::Wall, 2.0, 10.0, 1.3, 1.3, 385.632505, 7},
+    {"wall 2x10 R1.5", Body::Wall, 2.0, 10.0, 1.5, 1.5, 381.251038, 7},
+    {"wall 2x10 R2", Body::Wall, 2.0, 10.0, 2.0, 2.0, 369.134788, 7},
+    {"wall 2x10 R0.8/R1.5", Body::Wall, 2.0, 10.0, 0.8, 1.5, 387.616110, 7},
+    {"wall 2x10 R2.5, both rolled", Body::Wall, 2.0, 10.0, 2.5, 2.5, 357.932313, 7},
+  };
+  gp_Trsf aTurn;
+  aTurn.SetRotation(gp_Ax1(gp::Origin(), gp_Dir(1.0, 2.0, 3.0)), 0.7);
+  gp_Trsf aMirror;
+  aMirror.SetMirror(gp_Ax2(gp::Origin(), gp::DX()));
+  const gp_Trsf aCopies[4]    = {gp_Trsf(), aMirror, aTurn, aTurn * aMirror};
+  const char*   aCopyNames[4] = {"", ", mirrored", ", turned", ", mirrored and turned"};
+  for (const Row& aRow : aRows)
+  {
+    const bool         isSlot = aRow.body == Body::Slot;
+    const TopoDS_Shape aMade0 = isSlot ? SlottedBlock(aRow.width, aRow.depth)
+                                       : BRepPrimAPI_MakeBox(20.0, aRow.width, 10.0).Shape();
+    // the middles of the two edges, the first then the second
+    const gp_Pnt aMiddles[2] = {isSlot ? gp_Pnt(10.0 - aRow.width / 2.0, 5.0, 10.0 - aRow.depth)
+                                       : gp_Pnt(10.0, 0.0, 10.0),
+                                isSlot ? gp_Pnt(10.0 + aRow.width / 2.0, 5.0, 10.0 - aRow.depth)
+                                       : gp_Pnt(10.0, aRow.width, 10.0)};
+    const double aRadii[2]   = {aRow.first, aRow.second};
+    for (int aCopy = 0; aCopy < 4; ++aCopy)
+    {
+      const std::string  aCase = std::string(aRow.name) + aCopyNames[aCopy];
+      const TopoDS_Shape aBody = BRepBuilderAPI_Transform(aMade0, aCopies[aCopy], true).Shape();
+      NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> anEdges;
+      TopExp::MapShapes(aBody, TopAbs_EDGE, anEdges);
+      BRepFilletAPI_MakeFillet aFillet(aBody);
+      aFillet.SetOverflow(ChFi3d_KeepEdge);
+      for (int k = 0; k < 2; ++k)
+      {
+        const gp_Pnt aThere = aMiddles[k].Transformed(aCopies[aCopy]);
+        for (int anIndex = 1; anIndex <= anEdges.Extent(); ++anIndex)
+        {
+          BRepAdaptor_Curve aCurve(TopoDS::Edge(anEdges(anIndex)));
+          if (aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()))
+                .Distance(aThere)
+              < 1.e-7)
+          {
+            aFillet.Add(aRadii[k], TopoDS::Edge(anEdges(anIndex)));
+          }
+        }
+      }
+      ASSERT_EQ(aFillet.NbContours(), 2) << aCase;
+      aFillet.Build();
+      ASSERT_TRUE(aFillet.IsDone()) << aCase;
+      const TopoDS_Shape& aMade = aFillet.Shape();
+      EXPECT_TRUE(BRepCheck_Analyzer(aMade).IsValid()) << aCase;
+      GProp_GProps aProps;
+      BRepGProp::VolumeProperties(aMade, aProps);
+      EXPECT_NEAR(aProps.Mass(), aRow.kept, 1.e-6) << aCase;
+      int aFaces = 0, aCylinders = 0;
+      for (TopExp_Explorer aFace(aMade, TopAbs_FACE); aFace.More(); aFace.Next())
+      {
+        ++aFaces;
+        if (BRepAdaptor_Surface(TopoDS::Face(aFace.Current())).GetType() == GeomAbs_Cylinder)
+        {
+          ++aCylinders;
+        }
+      }
+      EXPECT_EQ(aFaces, aRow.faces) << aCase;
+      EXPECT_EQ(aCylinders, 2) << aCase;
+      double aLoosest = 0.0;
+      for (TopExp_Explorer aVertex(aMade, TopAbs_VERTEX); aVertex.More(); aVertex.Next())
+      {
+        aLoosest = std::max(aLoosest, BRep_Tool::Tolerance(TopoDS::Vertex(aVertex.Current())));
+      }
+      EXPECT_LE(aLoosest, 1.e-6) << aCase;
+    }
   }
 }

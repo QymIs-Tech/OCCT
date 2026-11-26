@@ -3935,9 +3935,16 @@ void ChFi3d_StripeEdgeInter(const occ::handle<ChFiDS_Stripe>& theStripe1,
           // point on one stripe and of a vertex on the other, is passed over whole, as such pairs are
           const ChFiDS_CommonPoint& anEnd1 = ChFi3d_EndPoint(theStripe1, isFirst1, iSur1);
           const ChFiDS_CommonPoint& anEnd2 = ChFi3d_EndPoint(theStripe2, isFirst2, iSur2);
-          if (anIndex == 0 || anEnd1.IsVertex() != anEnd2.IsVertex())
+          if (anIndex == 0)
           {
             return;
+          }
+          // a vertex and a point of one number are no corner shared: the shapes and the points are
+          // counted apart; this pair of ends is passed over, the others still looked at (a slot 4 x
+          // 3, its bottom edges R3 and R1, is refused on it and builds 1901.460184 past it)
+          if (anEnd1.IsVertex() != anEnd2.IsVertex())
+          {
+            continue;
           }
           aNeighbours = true;
           // the reach of a corner: its own tolerance, and no less than the 3D tolerance the stripes

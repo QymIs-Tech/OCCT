@@ -17,6 +17,7 @@
 //  Modified by skv - Mon Jun  7 18:38:57 2004 OCC5898
 //  Modified by skv - Thu Aug 21 11:55:58 2008 OCC20222
 
+#include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <Adaptor2d_Curve2d.hxx>
 #include <Blend_FuncInv.hxx>
 #include <BRepAlgo_NormalProjection.hxx>
@@ -809,6 +810,8 @@ void ChFi3d_Builder::PerformOneCorner(const int Index, const bool thePrepareOnSa
   //  gp_Pnt2d UVf1,UVl1,UVf2,UVl2;
   //  double Du,Dv,Step;
   bool inters  = true;
+  // an end of a side laid on the ridge of two roundings stands on no arc (ChFi3d_LayRidges)
+  bool isOffArc1 = false, isOffArc2 = false;
   int  IFadArc = 1, IFopArc = 2;
   Fop = TopoDS::Face(DStr.Shape(Fd->Index(IFopArc)));
   TopExp_Explorer ex;
@@ -1021,6 +1024,23 @@ void ChFi3d_Builder::PerformOneCorner(const int Index, const bool thePrepareOnSa
   else
   {
     inters = FindFace(Vtx, CV1, CV2, Fv, Fop);
+    // one end point on an arc, the other off every arc (laid on a ridge): the face at the end is
+    // the face of the arc other than the face of the stripe on that side
+    if (!inters && CV1.IsOnArc() != CV2.IsOnArc())
+    {
+      const ChFiDS_CommonPoint& anOn  = CV1.IsOnArc() ? CV1 : CV2;
+      const int                 anOnS = CV1.IsOnArc() ? 1 : 2;
+      for (NCollection_List<TopoDS_Shape>::Iterator aF(myEFMap(anOn.Arc())); aF.More(); aF.Next())
+      {
+        if (!aF.Value().IsSame(DStr.Shape(Fd->Index(anOnS))))
+        {
+          Fv = TopoDS::Face(aF.Value());
+        }
+      }
+      inters    = !Fv.IsNull();
+      isOffArc1 = !CV1.IsOnArc();
+      isOffArc2 = !CV2.IsOnArc();
+    }
     if (!inters)
     {
       PerformIntersectionAtEnd(Index);
@@ -1028,10 +1048,16 @@ void ChFi3d_Builder::PerformOneCorner(const int Index, const bool thePrepareOnSa
     }
     Bs.Initialize(Fv);
     occ::handle<BRepAdaptor_Curve2d> pced = new BRepAdaptor_Curve2d();
-    pced->Initialize(CV1.Arc(), Fv);
-    Update(HBs, pced, HGs, Fd->ChangeInterferenceOnS1(), CV1, isfirst);
-    pced->Initialize(CV2.Arc(), Fv);
-    Update(HBs, pced, HGs, Fd->ChangeInterferenceOnS2(), CV2, isfirst);
+    if (!isOffArc1)
+    {
+      pced->Initialize(CV1.Arc(), Fv);
+      Update(HBs, pced, HGs, Fd->ChangeInterferenceOnS1(), CV1, isfirst);
+    }
+    if (!isOffArc2)
+    {
+      pced->Initialize(CV2.Arc(), Fv);
+      Update(HBs, pced, HGs, Fd->ChangeInterferenceOnS2(), CV2, isfirst);
+    }
   }
 
 #ifdef OCCT_DEBUG
@@ -1057,7 +1083,18 @@ void ChFi3d_Builder::PerformOneCorner(const int Index, const bool thePrepareOnSa
     NCollection_Array1<double>     Pardeb(1, 4), Parfin(1, 4);
     gp_Pnt2d                       pfil1, pfac1, pfil2, pfac2;
     occ::handle<Geom2d_Curve>      Hc1, Hc2;
-    if (onsame && IFopArc == 1)
+    // an end off the arcs lies on the face at the end: its point there by projection
+    const auto anOnFaceAtEnd = [&Fv](const gp_Pnt& theP) {
+      GeomAPI_ProjectPointOnSurf aProj(theP, BRep_Tool::Surface(Fv));
+      double                     aU = 0.0, aV = 0.0;
+      aProj.LowerDistanceParameters(aU, aV);
+      return gp_Pnt2d(aU, aV);
+    };
+    if (isOffArc1)
+    {
+      pfac1 = anOnFaceAtEnd(CV1.Point());
+    }
+    else if (onsame && IFopArc == 1)
     {
       pfac1 = p2dbout;
     }
@@ -1070,7 +1107,11 @@ void ChFi3d_Builder::PerformOneCorner(const int Index, const bool thePrepareOnSa
       }
       pfac1 = Hc1->Value(CV1.ParameterOnArc());
     }
-    if (onsame && IFopArc == 2)
+    if (isOffArc2)
+    {
+      pfac2 = anOnFaceAtEnd(CV2.Point());
+    }
+    else if (onsame && IFopArc == 2)
     {
       pfac2 = p2dbout;
     }
@@ -1181,7 +1222,7 @@ void ChFi3d_Builder::PerformOneCorner(const int Index, const bool thePrepareOnSa
   }
   int                IShape = DStr.AddShape(Fv);
   TopAbs_Orientation Et     = TopAbs_FORWARD;
-  if (IFadArc == 1)
+  if (IFadArc == 1 && !isOffArc1)
   {
     TopExp_Explorer Exp;
     for (Exp.Init(Fv.Oriented(TopAbs_FORWARD), TopAbs_EDGE); Exp.More(); Exp.Next())
@@ -1328,7 +1369,25 @@ void ChFi3d_Builder::PerformOneCorner(const int Index, const bool thePrepareOnSa
                                         anOtherCur->FirstParameter(),
                                         anOtherCur->LastParameter());
       anIntersector.Perform(aCorkPCurve, anOtherPCurve, tol2d, Precision::PConfusion());
-      if (ChFi3d_HasTransversalIntersection(anIntersector))
+      // two corks meeting at an end of both (the ridge of two stripes) do not cross
+      bool isCrossing = ChFi3d_HasTransversalIntersection(anIntersector);
+      if (isCrossing)
+      {
+        const auto anAtEnd = [this](const Geom2dAdaptor_Curve& theC, const gp_Pnt2d& theP) {
+          return theP.Distance(theC.Value(theC.FirstParameter())) <= 10.0 * tol2d
+                 || theP.Distance(theC.Value(theC.LastParameter())) <= 10.0 * tol2d;
+        };
+        isCrossing = false;
+        for (int k = 1; k <= anIntersector.NbPoints(); ++k)
+        {
+          const gp_Pnt2d aP = anIntersector.Point(k).Value();
+          if (!(anAtEnd(aCorkPCurve, aP) && anAtEnd(anOtherPCurve, aP)))
+          {
+            isCrossing = true;
+          }
+        }
+      }
+      if (isCrossing)
       {
         throw StdFail_NotDone("OneCorner : fillets have too big radiuses");
       }
