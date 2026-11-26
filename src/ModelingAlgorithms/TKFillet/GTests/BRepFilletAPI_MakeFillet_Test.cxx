@@ -3471,7 +3471,8 @@ TEST(BRepFilletAPI_MakeFilletTest,
     const double       aLeft   = 10.0 - aRow.width / 2.0;
     const double       aRight  = 10.0 + aRow.width / 2.0;
     const double       aBottom = 10.0 - aRow.depth;
-    // the slot drawn as one section, and cut out of the block, whose edges start at 0.5 and 1: the
+    // the slot drawn as one section, and cut out of the block, whose edges along the slot start at
+    // 0.5 and 1: the
     // same result, vertices within 1e-6, is asked of both
     for (const bool isCut : {false, true})
     {

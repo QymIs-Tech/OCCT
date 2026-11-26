@@ -1268,24 +1268,28 @@ void TopOpeBRepDS_BuildTool::PCurve(TopoDS_Shape&                    F,
 
     if (!C.IsNull())
     {
-      // an existing edge laid for the curve takes the pcurve in its own parameters, run against
-      // the curve or not: the curve [CDSmin, CDSmax] onto the edge [Cf, Cl]. An edge of a cut slot
-      // starts at 0.5 where its fillet's curve starts at 0: the pcurve kept on [0, 10] under the
-      // edge's [0.5, 10.5] stands 0.5 off the edge, which ShapeFix takes into the vertex tolerance
-      // (0.525) and the volume of a turned body off by up to 2.4e-2
+      // an existing edge laid whole for the curve takes the pcurve in its own parameters, run
+      // against the curve or not: the curve [CDSmin, CDSmax] onto the edge [Cf, Cl]. The edges
+      // along a slot cut out of a block start at 0.5 (the tops of the walls) and 1 (the bottom)
+      // where a fillet's curve starts at 0: were the pcurve kept on [0, 10] under the edge's [0.5,
+      // 10.5], it would stand 0.5 or 1 off the edge, which ShapeFix would take into the vertex
+      // tolerance (0.525, 1.05), and the volume of a turned body would be off by up to 2.4e-2. A
+      // piece of an edge (laid for a curve equivalent to another) or a curve shorter than its edge
+      // keeps the parameters it has
       const bool isReversed = CDS.IsExistingEdgeReversed() || CDS.IsEquivalentCurveReversed();
-      if (rangedef && (isReversed || !CDS.ExistingEdge().IsNull()))
+      const bool isWhole    = !CDS.ExistingEdge().IsNull()
+                              && std::abs((Cl - Cf) - (CDSmax - CDSmin)) <= Precision::Confusion();
+      if (rangedef && (isReversed || isWhole))
       {
-        occ::handle<Geom2d_TrimmedCurve> aReversedPCurve =
-          new Geom2d_TrimmedCurve(PCT, CDSmin, CDSmax);
+        occ::handle<Geom2d_TrimmedCurve> aPiece = new Geom2d_TrimmedCurve(PCT, CDSmin, CDSmax);
         if (isReversed)
         {
-          aReversedPCurve->Reverse();
+          aPiece->Reverse();
         }
         GeomLib::SameRange(Precision::PConfusion(),
-                           aReversedPCurve,
-                           aReversedPCurve->FirstParameter(),
-                           aReversedPCurve->LastParameter(),
+                           aPiece,
+                           aPiece->FirstParameter(),
+                           aPiece->LastParameter(),
                            Cf,
                            Cl,
                            PCT);
