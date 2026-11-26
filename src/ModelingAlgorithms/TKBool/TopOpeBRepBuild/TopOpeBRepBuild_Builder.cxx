@@ -255,12 +255,33 @@ static void RegisterConsumedFaceEdges(
 
 //=================================================================================================
 
+TopoDS_Shape TopOpeBRepBuild_Builder::Substituted(const TopoDS_Shape& theShape)
+{
+  const TopoDS_Shape aShape = SubstituteCoincidentEdges(theShape, myCoincidentEdges, myBuildTool);
+  if (aShape.ShapeType() == TopAbs_FACE && !aShape.IsSame(theShape)
+      && !myRebuiltFaces.IsBound(theShape))
+  {
+    myRebuiltFaces.Bind(theShape, aShape);
+  }
+  return aShape;
+}
+
+//=================================================================================================
+
+const TopoDS_Shape* TopOpeBRepBuild_Builder::RebuiltFace(const TopoDS_Shape& theFace) const
+{
+  return myRebuiltFaces.Seek(theFace);
+}
+
+//=================================================================================================
+
 void TopOpeBRepBuild_Builder::Perform(const occ::handle<TopOpeBRepDS_HDataStructure>& HDS)
 {
 #ifdef OCCT_DEBUG
   GdumpSHASETreset();
 #endif
   Clear();
+  myRebuiltFaces.Clear();
   myDataStructure = HDS;
   BuildVertices(HDS);
   SplitEvisoONperiodicF();
@@ -1977,7 +1998,7 @@ void TopOpeBRepBuild_Builder::SplitShapes(TopOpeBRepTool_ShapeExplorer& Ex,
           continue;
         }
         newShape = It.Value();
-        newShape = SubstituteCoincidentEdges(newShape, myCoincidentEdges, myBuildTool);
+        newShape = Substituted(newShape);
         myBuildTool.Orientation(newShape, newori);
 #ifdef OCCT_DEBUG
 //	TopAbs_ShapeEnum tns = TopType(newShape);
@@ -2072,7 +2093,7 @@ void TopOpeBRepBuild_Builder::SplitShapes(TopOpeBRepTool_ShapeExplorer& Ex,
       }
       if (add && !isConsumedFaceEdge)
       {
-        aShape = SubstituteCoincidentEdges(aShape, myCoincidentEdges, myBuildTool);
+        aShape = Substituted(aShape);
         myBuildTool.Orientation(aShape, newori);
         aSet.AddElement(aShape);
       }
@@ -2143,7 +2164,7 @@ void TopOpeBRepBuild_Builder::FillShape(const TopoDS_Shape&                   S1
       if (keep)
       {
         newori    = Orient(myBuildTool.Orientation(aSubShape), RevOri);
-        aSubShape = SubstituteCoincidentEdges(aSubShape, myCoincidentEdges, myBuildTool);
+        aSubShape = Substituted(aSubShape);
         myBuildTool.Orientation(aSubShape, newori);
         aSet.AddShape(aSubShape);
       }

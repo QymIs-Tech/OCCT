@@ -87,6 +87,10 @@ public:
   //! Returns True if the shape <S> has been split.
   Standard_EXPORT bool IsSplit(const TopoDS_Shape& S, const TopAbs_State ToBuild) const;
 
+  //! The face theFace was laid again as, a coincident edge in place of its own; null where it was
+  //! not.
+  Standard_EXPORT const TopoDS_Shape* RebuiltFace(const TopoDS_Shape& theFace) const;
+
   //! Returns the split parts <ToBuild> of shape <S>.
   Standard_EXPORT const NCollection_List<TopoDS_Shape>& Splits(const TopoDS_Shape& S,
                                                                const TopAbs_State  ToBuild) const;

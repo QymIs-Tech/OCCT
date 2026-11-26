@@ -3774,3 +3774,50 @@ TEST(BRepFilletAPI_MakeFilletTest, TheWorkOfRoundingAPlateOfPocketsGrowsAsItsEdg
   EXPECT_GT(aDone[0].CurvesWalked, 0);
   EXPECT_GT(aDone[0].FacesRead, 0);
 }
+
+// A face beyond a face a rounding eats whole is the image of the face it was: a wall 20 x 20 x 2,
+// its top front edge rounded R2, eats its front face; the bottom face, beyond the eaten front, is
+// laid again with the rounding's edge in place of its own and keeps its plane. Its history says
+// so: not deleted, modified into the one face of the result on its surface.
+TEST(BRepFilletAPI_MakeFilletTest, AFaceBeyondAFaceARoundingEatsWholeIsTheImageOfTheFaceItWas)
+{
+  const TopoDS_Shape aWall = BRepPrimAPI_MakeBox(20.0, 20.0, 2.0).Shape();
+  TopoDS_Edge        aTopFront;
+  TopoDS_Face        aBottom;
+  for (TopExp_Explorer anExp(aWall, TopAbs_EDGE); anExp.More() && aTopFront.IsNull(); anExp.Next())
+  {
+    BRepAdaptor_Curve aCurve(TopoDS::Edge(anExp.Current()));
+    const gp_Pnt      aMid = aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()));
+    if (std::abs(aMid.Y()) < 1.e-9 && std::abs(aMid.Z() - 2.0) < 1.e-9)
+    {
+      aTopFront = TopoDS::Edge(anExp.Current());
+    }
+  }
+  for (TopExp_Explorer anExp(aWall, TopAbs_FACE); anExp.More() && aBottom.IsNull(); anExp.Next())
+  {
+    GProp_GProps aProps;
+    BRepGProp::SurfaceProperties(anExp.Current(), aProps);
+    if (std::abs(aProps.CentreOfMass().Z()) < 1.e-9)
+    {
+      aBottom = TopoDS::Face(anExp.Current());
+    }
+  }
+  ASSERT_FALSE(aTopFront.IsNull());
+  ASSERT_FALSE(aBottom.IsNull());
+  BRepFilletAPI_MakeFillet aFillet(aWall);
+  aFillet.Add(2.0, aTopFront);
+  aFillet.Build();
+  ASSERT_TRUE(aFillet.IsDone());
+  EXPECT_FALSE(aFillet.IsDeleted(aBottom));
+  const NCollection_List<TopoDS_Shape>& anImages = aFillet.Modified(aBottom);
+  ASSERT_EQ(anImages.Extent(), 1);
+  TopLoc_Location aWas, aNow;
+  EXPECT_EQ(BRep_Tool::Surface(aBottom, aWas),
+            BRep_Tool::Surface(TopoDS::Face(anImages.First()), aNow));
+  bool isInResult = false;
+  for (TopExp_Explorer anExp(aFillet.Shape(), TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    isInResult = isInResult || anExp.Current().IsSame(anImages.First());
+  }
+  EXPECT_TRUE(isInResult);
+}

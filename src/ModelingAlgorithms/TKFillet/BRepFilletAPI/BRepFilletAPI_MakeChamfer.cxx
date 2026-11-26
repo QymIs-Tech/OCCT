@@ -413,6 +413,15 @@ const NCollection_List<TopoDS_Shape>& BRepFilletAPI_MakeChamfer::Modified(const 
       myGenerated.Append(It.Value());
     }
   }
+  // a face laid again with an edge of a blend in place of its own is its image: it keeps its place
+  // and its surface, and no split records it
+  if (myGenerated.IsEmpty())
+  {
+    if (const TopoDS_Shape* aRebuilt = myBuilder.Builder()->RebuiltFace(F))
+    {
+      myGenerated.Append(*aRebuilt);
+    }
+  }
   return myGenerated;
 }
 
@@ -422,7 +431,8 @@ bool BRepFilletAPI_MakeChamfer::IsDeleted(const TopoDS_Shape& F)
 {
   return !(myMap.Contains(F) || myBuilder.Builder()->IsSplit(F, TopAbs_OUT)
            || myBuilder.Builder()->IsSplit(F, TopAbs_IN)
-           || myBuilder.Builder()->IsSplit(F, TopAbs_ON));
+           || myBuilder.Builder()->IsSplit(F, TopAbs_ON)
+           || myBuilder.Builder()->RebuiltFace(F) != nullptr);
 }
 
 //=================================================================================================

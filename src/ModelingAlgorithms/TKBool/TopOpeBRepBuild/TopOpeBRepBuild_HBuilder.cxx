@@ -120,6 +120,13 @@ void TopOpeBRepBuild_HBuilder::MergeSolid(const TopoDS_Shape& S, const TopAbs_St
 
 //=================================================================================================
 
+const TopoDS_Shape* TopOpeBRepBuild_HBuilder::RebuiltFace(const TopoDS_Shape& theFace) const
+{
+  return myBuilder.RebuiltFace(theFace);
+}
+
+//=================================================================================================
+
 bool TopOpeBRepBuild_HBuilder::IsSplit(const TopoDS_Shape& S, const TopAbs_State ToBuild) const
 {
   bool res = myBuilder.IsSplit(S, ToBuild);
