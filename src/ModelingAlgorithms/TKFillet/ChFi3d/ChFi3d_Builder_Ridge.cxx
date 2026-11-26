@@ -25,6 +25,8 @@
 #include <ChFiDS_SurfData.hxx>
 #include <ChFiKPart_ComputeData_Fcts.hxx>
 #include <ElSLib.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
+#include <NCollection_DataMap.hxx>
 #include <BRep_Tool.hxx>
 #include <TopExp_Explorer.hxx>
 #include <Geom_CylindricalSurface.hxx>
@@ -260,12 +262,62 @@ int ChFi3d_LayRidges(const NCollection_List<occ::handle<ChFiDS_Stripe>>& theStri
   {
     std::sort(aList.begin(), aList.end());
   }
+  // the stripes at each vertex of the edges of a stripe: a ridge is laid only between two stripes
+  // no third one meets at an end - where one does the corner of three closes them, which a ridge
+  // cannot (every edge of a plate 20 x 20 x 1.8 rounded R1: the top and the bottom of a side laid
+  // on a ridge came back unsound, tolerance 0.11, at the corners of the uprights)
+  NCollection_DataMap<TopoDS_Shape, std::vector<size_t>, TopTools_ShapeMapHasher> aAtVertex;
+  for (size_t i = 0; i < aStripes.size(); ++i)
+  {
+    const occ::handle<ChFiDS_Spine>& aSpine = aStripes[i]->Spine();
+    for (int anE = 1; anE <= aSpine->NbEdges(); ++anE)
+    {
+      for (TopExp_Explorer aVertex(aSpine->Edges(anE), TopAbs_VERTEX); aVertex.More();
+           aVertex.Next())
+      {
+        if (!aAtVertex.IsBound(aVertex.Current()))
+        {
+          aAtVertex.Bind(aVertex.Current(), std::vector<size_t>());
+        }
+        std::vector<size_t>& aThere = aAtVertex.ChangeFind(aVertex.Current());
+        if (std::find(aThere.begin(), aThere.end(), i) == aThere.end())
+        {
+          aThere.push_back(i);
+        }
+      }
+    }
+  }
+  const auto aThirdAtAnEnd = [&](const size_t theA, const size_t theB) {
+    for (const size_t aMine : {theA, theB})
+    {
+      const occ::handle<ChFiDS_Spine>& aSpine = aStripes[aMine]->Spine();
+      for (int anE = 1; anE <= aSpine->NbEdges(); ++anE)
+      {
+        for (TopExp_Explorer aVertex(aSpine->Edges(anE), TopAbs_VERTEX); aVertex.More();
+             aVertex.Next())
+        {
+          for (const size_t anOther : aAtVertex.Find(aVertex.Current()))
+          {
+            if (anOther != theA && anOther != theB)
+            {
+              return true;
+            }
+          }
+        }
+      }
+    }
+    return false;
+  };
   int aLooked = 0;
   for (size_t i1 = 0; i1 < aStripes.size(); ++i1)
   {
     for (const size_t i2 : aPartners[i1])
     {
       ++aLooked;
+      if (aThirdAtAnEnd(i1, i2))
+      {
+        continue;
+      }
       const occ::handle<ChFiDS_Stripe>& aStripe1 = aStripes[i1];
       const occ::handle<ChFiDS_Stripe>& aStripe2 = aStripes[i2];
       const auto&                       aSeq1    = aStripe1->SetOfSurfData();

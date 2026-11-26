@@ -680,11 +680,13 @@ TEST(ChFi3d_BuilderTest, EatenFaceIsBuiltExactOrRefused)
   }
 }
 
-// Blends that reach the edge the other rounds are refused, not merged into one: a wall 20 x 2 x 10,
-// both edges of its top rounded R2 (its thickness) - the line of each lands on the other edge, and
-// the merge kept one rounding, the body of one edge asked - is refused; rounded R1 (half its
-// thickness) they meet in the middle of the top, a half-round of 400 - 20 (4 - pi) / 2 mm^3.
-TEST(ChFi3d_BuilderTest, BlendsReachingTheEdgeTheOtherRoundsAreRefused)
+// Blends that reach the edge the other rounds are not merged into one: a wall 20 x 2 x 10, both
+// edges of its top rounded R2 (its thickness) - the line of each lands on the other edge - meet in
+// a ridge along the middle of the top, the wall with the upper half of the lens of the two circles,
+// 20 (16 + 4 pi / 3 - sqrt 3) mm^3; rounded R1 (half its thickness) they meet in the middle of the
+// top, a half-round of 400 - 20 (4 - pi) / 2 mm^3. Reported behaviour: the merge kept one rounding,
+// the body of one edge asked.
+TEST(ChFi3d_BuilderTest, BlendsReachingTheEdgeTheOtherRoundsMeetInARidge)
 {
   const TopoDS_Shape aWall = BRepPrimAPI_MakeBox(20.0, 2.0, 10.0).Shape();
   for (const double aRadius : {1.0, 2.0})
@@ -702,15 +704,11 @@ TEST(ChFi3d_BuilderTest, BlendsReachingTheEdgeTheOtherRoundsAreRefused)
     }
     ASSERT_EQ(aFillet.NbContours(), 2);
     aFillet.Build();
-    if (aRadius == 2.0)
-    {
-      EXPECT_FALSE(aFillet.IsDone())
-        << "R2 landed " << (aFillet.IsDone() ? Volume(aFillet.Shape()) : 0.0);
-      continue;
-    }
-    ASSERT_TRUE(aFillet.IsDone());
-    EXPECT_TRUE(BRepCheck_Analyzer(aFillet.Shape()).IsValid());
-    EXPECT_NEAR(Volume(aFillet.Shape()), 400.0 - 20.0 * (4.0 - M_PI) / 2.0, 1.e-4);
+    ASSERT_TRUE(aFillet.IsDone()) << "R" << aRadius;
+    EXPECT_TRUE(BRepCheck_Analyzer(aFillet.Shape()).IsValid()) << "R" << aRadius;
+    const double aKept = aRadius == 2.0 ? 20.0 * (16.0 + 4.0 * M_PI / 3.0 - std::sqrt(3.0))
+                                        : 400.0 - 20.0 * (4.0 - M_PI) / 2.0;
+    EXPECT_NEAR(Volume(aFillet.Shape()), aKept, 1.e-4) << "R" << aRadius;
   }
 }
 
