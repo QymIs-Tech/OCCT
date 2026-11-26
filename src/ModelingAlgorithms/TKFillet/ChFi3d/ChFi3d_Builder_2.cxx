@@ -3283,7 +3283,8 @@ struct ChFi3d_CutSides
 //! T is eaten whole. Wider than both faces, each side is so cut by the face beyond its own far edge
 //! and both faces are eaten: a block of 10 rounded R12 at its top front edge keeps 693.204929892,
 //! the block inside the cylinder, cut by its bottom and its back. A concave edge fills from the air
-//! likewise, the bounds of its faces turned, and eats no face: the bottom of a slot 2 x 3 rounded
+//! likewise, the bounds of its faces turned, covering its face and no face past the one beyond: the
+//! bottom of a slot 2 x 3 rounded
 //! R2.5 past it is cut by the opposite wall. theCut tells the faces beyond; false, theSD untouched,
 //! where the faces are not planes, the edge not straight or leaning both ways, no contact lies off
 //! along the whole spine or one lies off in part, a face beyond is no plane along the spine, or a
@@ -6762,6 +6763,39 @@ static int ChFi3d_ContactOffAt(ChFi3d_FaceTools&        theTools,
   return anOff;
 }
 
+//! How the axis of a rounding leans against the planes of its faces.
+enum class ChFi3d_Lean
+{
+  //! Behind both: a convex edge, the axis inside the body.
+  Convex,
+  //! In front of both: a concave edge, the axis in the air.
+  Concave,
+  //! Either way: no roll and no cut.
+  Mixed
+};
+
+//! How the axis through theAxisAt leans against the planes theOuts[1], theOuts[2] at theContacts;
+//! a concave lean turns both normals, so an arc kept behind them is kept in front of both faces.
+static ChFi3d_Lean ChFi3d_LeanOf(const gp_Pnt  theContacts[3],
+                                 const gp_Pnt& theAxisAt,
+                                 gp_Dir        theOuts[3])
+{
+  int aBehind = 0, anAhead = 0;
+  for (const int aS : {1, 2})
+  {
+    const double aLean = gp_Vec(theContacts[aS], theAxisAt).Dot(gp_Vec(theOuts[aS]));
+    aBehind += aLean < 0.0 ? 1 : 0;
+    anAhead += aLean > 0.0 ? 1 : 0;
+  }
+  if (anAhead == 2)
+  {
+    theOuts[1].Reverse();
+    theOuts[2].Reverse();
+    return ChFi3d_Lean::Concave;
+  }
+  return aBehind == 2 ? ChFi3d_Lean::Convex : ChFi3d_Lean::Mixed;
+}
+
 static bool ChFi3d_RollOnFarEdge(TopOpeBRepDS_DataStructure&         theDS,
                                  const ChFiDS_Map&                   theEFMap,
                                  const occ::handle<ChFiDS_SurfData>& theSD,
@@ -6794,22 +6828,8 @@ static bool ChFi3d_RollOnFarEdge(TopOpeBRepDS_DataStructure&         theDS,
     anAsk.Us[aS]       = aLine->Lin2d().Location().X();
     anAsk.Contacts[aS] = ElSLib::CylinderValue(anAsk.Us[aS], 0.0, anOld, anAsk.Cylinder->Radius());
   }
-  // a convex edge: the axis inside the body, behind both faces; a concave one: the axis in the air,
-  // in front of both, the arc then kept in front of both, so their bounds are turned; a mixed lean
-  // is no roll
-  int aBehind = 0, anAhead = 0;
-  for (const int aS : {1, 2})
-  {
-    const double aLean = gp_Vec(anAsk.Contacts[aS], anOld.Location()).Dot(gp_Vec(anAsk.Outs[aS]));
-    aBehind += aLean < 0.0 ? 1 : 0;
-    anAhead += aLean > 0.0 ? 1 : 0;
-  }
-  if (anAhead == 2)
-  {
-    anAsk.Outs[1].Reverse();
-    anAsk.Outs[2].Reverse();
-  }
-  else if (aBehind != 2)
+  // a concave edge rolls from the air, the bounds of its faces turned; a mixed lean is no roll
+  if (ChFi3d_LeanOf(anAsk.Contacts, anOld.Location(), anAsk.Outs) == ChFi3d_Lean::Mixed)
   {
     return false;
   }
@@ -6880,26 +6900,13 @@ static bool ChFi3d_CutOnFaceBeyond(TopOpeBRepDS_DataStructure&         theDS,
     aUs[aS]       = aLine->Lin2d().Location().X();
     aContacts[aS] = ElSLib::CylinderValue(aUs[aS], 0.0, anOld, aR);
   }
-  // a convex edge: the axis inside the body, behind both faces; a concave one: the axis in the air,
-  // in front of both, the arc then kept in front of both, so their bounds are turned; a mixed lean
-  // is no such cut
-  int aBehind = 0, anAhead = 0;
-  for (const int aS : {1, 2})
-  {
-    const double aLean = gp_Vec(aContacts[aS], aC0).Dot(gp_Vec(anOuts[aS]));
-    aBehind += aLean < 0.0 ? 1 : 0;
-    anAhead += aLean > 0.0 ? 1 : 0;
-  }
-  const bool isConcave = anAhead == 2;
-  if (isConcave)
-  {
-    anOuts[1].Reverse();
-    anOuts[2].Reverse();
-  }
-  else if (aBehind != 2)
+  // a concave edge fills from the air, the bounds of its faces turned; a mixed lean is no such cut
+  const ChFi3d_Lean aLean = ChFi3d_LeanOf(aContacts, aC0, anOuts);
+  if (aLean == ChFi3d_Lean::Mixed)
   {
     return false;
   }
+  const bool isConcave = aLean == ChFi3d_Lean::Concave;
   // the side whose contact line lies off its face at the start, the middle and the end of the spine
   const auto anOffs = [&](const int theS) {
     return ChFi3d_ContactOffAt(theTools, aFaces[theS], aContacts[theS], aSpine, anA);
@@ -6928,7 +6935,6 @@ static bool ChFi3d_CutOnFaceBeyond(TopOpeBRepDS_DataStructure&         theDS,
     gp_Dir      BOut;
     gp_Pnt      At;
   };
-  const gp_Pnt aSpineMid = aSpine.Value(0.5 * (aSpine.FirstParameter() + aSpine.LastParameter()));
   // the walk over the far edge of side theT, the section read from the contact of the other side
   // (on its face, or off it and cut too): the first face beyond whose plane the arc crosses inside
   // it
@@ -6998,12 +7004,10 @@ static bool ChFi3d_CutOnFaceBeyond(TopOpeBRepDS_DataStructure&         theDS,
       }
       if (aCross != RealLast())
       {
+        // crossed inside the face beyond at the start, the middle and the end of the spine: a face
+        // beyond ending part way along it (the bottom of a pocket) is no cut
         const gp_Pnt anAt = ElSLib::CylinderValue(aCross, 0.0, aFrame, aR);
-        const gp_Pnt anAtMid =
-          anAt.Translated(gp_Vec(anA) * gp_Vec(anAt, aSpineMid).Dot(gp_Vec(anA)));
-        double aU = 0.0, aV = 0.0;
-        ElSLib::Parameters(aPlane, anAtMid, aU, aV);
-        if (theTools.StateOn(aNext, gp_Pnt2d(aU, aV)) != TopAbs_OUT)
+        if (ChFi3d_ContactOffAt(theTools, aNext, anAt, aSpine, anA) == 0)
         {
           aB       = aNext;
           aBOut    = aNextOut;
@@ -7012,8 +7016,8 @@ static bool ChFi3d_CutOnFaceBeyond(TopOpeBRepDS_DataStructure&         theDS,
         }
       }
       // not crossed inside it: that face is eaten too, the walk goes on over its other edge along
-      // the spine; a fill of a concave edge eats no face, it adds material: crossed outside, it is
-      // no cut
+      // the spine; the fill of a concave edge covers its face and no face past the one beyond:
+      // crossed outside it, the fill would grow material over it, which is no cut
       if (isConcave)
       {
         return aFound;
@@ -7106,8 +7110,8 @@ static bool ChFi3d_CutOnFaceBeyond(TopOpeBRepDS_DataStructure&         theDS,
     }
     const Crossing& aCrossing = aCrossings[aS];
     ChFi3d_LaySideOnLine(theDS, theSD, aS, aCrossing.B, aCrossing.At, anA, aUOf[aS]);
-    // the transition on B: the part of B kept lies away from the material taken off, which is on
-    // the side of the crossing away from the axis
+    // the transition on B: the part of B taken off (convex) or covered (concave) lies from the
+    // crossing away from the foot of the axis
     ChFiDS_FaceInterference& anFI = theSD->ChangeInterference(aS);
     anFI.SetTransition(ChFi3d_KeptTransition(aCrossing.B,
                                              theDS.Curve(anFI.LineIndex()).Curve(),

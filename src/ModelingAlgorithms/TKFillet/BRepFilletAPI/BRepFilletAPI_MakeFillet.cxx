@@ -583,19 +583,15 @@ bool BRepFilletAPI_MakeFillet::ComposeAcrossTheCrossing()
     return false;
   }
   // no corner of three roundings: their ball is no common of rounded half-spaces
-  TopExp::MapShapesAndAncestors(myBody, TopAbs_VERTEX, TopAbs_EDGE, aV2E);
+  TopExp::MapShapesAndUniqueAncestors(myBody, TopAbs_VERTEX, TopAbs_EDGE, aV2E);
   for (int i = 1; i <= aV2E.Extent(); ++i)
   {
-    // each edge once: the ancestors list an edge again for every face it bounds
-    NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> anAskedAt;
+    int anAskedAt = 0;
     for (NCollection_List<TopoDS_Shape>::Iterator anIt(aV2E(i)); anIt.More(); anIt.Next())
     {
-      if (anAsked.Contains(anIt.Value()))
-      {
-        anAskedAt.Add(anIt.Value());
-      }
+      anAskedAt += anAsked.Contains(anIt.Value()) ? 1 : 0;
     }
-    if (anAskedAt.Extent() > 2)
+    if (anAskedAt > 2)
     {
       return false;
     }
@@ -605,9 +601,8 @@ bool BRepFilletAPI_MakeFillet::ComposeAcrossTheCrossing()
   for (BRepFilletAPI_MakeFillet* aPart : {&aWithout1, &aWithout2})
   {
     const int aLeft = aPart == &aWithout1 ? aFirst : aSecond;
-    aPart->myLaysOtherwise = BRepFilletAPI_LaysOtherwise::No;
+    aPart->myLaysOtherwise = LaysOtherwise::No;
     aPart->SetTangentPropagation(myBuilder.TangentPropagation());
-    aPart->SetCornerSetback(myBuilder.CornerSetback());
     aPart->SetOverflow(myBuilder.Overflow());
     for (int IC = 1; IC <= NbContours(); ++IC)
     {
@@ -615,9 +610,11 @@ bool BRepFilletAPI_MakeFillet::ComposeAcrossTheCrossing()
       {
         continue;
       }
+      const ChFi3d_Overflow anOverflow = myBuilder.OverflowOf(myBuilder.Value(IC));
       for (int J = 1; J <= NbEdges(IC); ++J)
       {
         aPart->Add(Radius(IC), Edge(IC, J));
+        aPart->SetOverflow(Edge(IC, J), anOverflow);
       }
     }
     aPart->Build();
@@ -728,9 +725,9 @@ void BRepFilletAPI_MakeFillet::Build(const Message_ProgressRange& theRange)
   const bool isDone = myBuilder.IsDone() && MadeAFace();
   // EVERY EDGE OF A BOX AT HALF ITS LEAST SIDE, refused by the walk where a face is eaten to a
   // point, is the box swept by a ball, laid directly
-  // laid otherwise only as asked of the person: corners not set back, and never inside a part of a
-  // composition, which is built by the walk alone
-  if (!isDone && !myBuilder.IsStopped() && myLaysOtherwise == BRepFilletAPI_LaysOtherwise::Yes
+  // laid otherwise only in a build its caller asked for, not in a part of a composition, and with
+  // no corner set back
+  if (!isDone && !myBuilder.IsStopped() && myLaysOtherwise == LaysOtherwise::Yes
       && myBuilder.CornerSetback() <= 0.0)
   {
     const double aRadius = OneRadiusOnEveryEdge();

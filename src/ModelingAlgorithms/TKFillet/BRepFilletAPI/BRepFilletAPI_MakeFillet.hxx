@@ -48,13 +48,6 @@ class TopoDS_Vertex;
 class TopOpeBRepBuild_HBuilder;
 class Geom_Surface;
 
-//! Whether a fillet refused by the walk of the blends is laid otherwise.
-enum class BRepFilletAPI_LaysOtherwise
-{
-  Yes,
-  No
-};
-
 //! Describes functions to build fillets on the broken edges of a shell or solid.
 //! A MakeFillet object provides a framework for:
 //! -   initializing the construction algorithm with a given shape,
@@ -452,17 +445,26 @@ private:
   bool MadeAFace();
 
   //! The fillet of three contours laid by parts where the walk refuses them as stripes crossing
-  //! (ChFiDS_StripesCross): the two apart, not parallel, meeting past the short one touching both,
-  //! every edge a line between planes meeting convex, the corners not set back - the common of the
-  //! fillet without each of the two; false, nothing laid, where the contours are not such a corner.
+  //! (ChFiDS_StripesCross): the two apart, of one edge each and not parallel, meeting past the
+  //! short one touching both, every contour at one radius, every edge a line between planes meeting
+  //! convex, no vertex with three asked edges - the common of the fillet without each of the two,
+  //! the parts built with the propagation and the overflow of every contour; false, nothing laid,
+  //! where the contours are not such a corner.
   bool ComposeAcrossTheCrossing();
 
   ChFi3d_FilBuilder                                              myBuilder;
   //! The body the fillet is built on.
   TopoDS_Shape myBody;
+  //! Whether a fillet refused by the walk of the blends is laid otherwise.
+  enum class LaysOtherwise
+  {
+    Yes,
+    No
+  };
+
   //! Whether a refused build is laid otherwise (BRepFilletAPI_RoundedBox,
   //! ComposeAcrossTheCrossing): not for the parts a composition builds.
-  BRepFilletAPI_LaysOtherwise myLaysOtherwise = BRepFilletAPI_LaysOtherwise::Yes;
+  LaysOtherwise myLaysOtherwise = LaysOtherwise::Yes;
   //! The fillet laid otherwise where the walk of the blends refuses it: every edge of a box at half
   //! its least side, a corner of two mitres composed.
   BRepFilletAPI_LaidShape                                           myLaid;
