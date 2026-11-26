@@ -3248,13 +3248,14 @@ void ChFi3d_Builder::PerformSetOfSurfOnElSpine(const occ::handle<ChFiDS_ElSpine>
 
 //=================================================================================================
 
-static bool ChFi3d_LayLipOnEdge(TopOpeBRepDS_DataStructure&                         theDS,
-                                const ChFiDS_Map&                                   theEFMap,
-                                const occ::handle<ChFiDS_Spine>&                    theSpine,
-                                const int                                           theIedge,
-                                NCollection_Sequence<occ::handle<ChFiDS_SurfData>>& theLSD,
-                                const double                                        theTol3d,
-                                const double                                        theTol2d);
+[[maybe_unused]] static bool ChFi3d_LayLipOnEdge(
+  TopOpeBRepDS_DataStructure&                         theDS,
+  const ChFiDS_Map&                                   theEFMap,
+  const occ::handle<ChFiDS_Spine>&                    theSpine,
+  const int                                           theIedge,
+  NCollection_Sequence<occ::handle<ChFiDS_SurfData>>& theLSD,
+  const double                                        theTol3d,
+  const double                                        theTol2d);
 
 //! THE CYLINDER OF A ROUNDING KEPT ON ITS EDGE WIDER THAN ITS FACE laid to roll on the far edge of
 //! that face (or of both): a side whose contact line lies off its face along the whole spine rolls
@@ -3427,11 +3428,6 @@ void ChFi3d_Builder::PerformSetOfKPart(occ::handle<ChFiDS_Stripe>& Stripe, const
       else
       {
         iedgelastkpart = iedge;
-        // kept on its edge, a stripe that meets a lip past a step rolls on along the lip's edge
-        if (OverflowOf(Spine) == ChFi3d_KeepEdge)
-        {
-          ChFi3d_LayLipOnEdge(DStr, myEFMap, Spine, iedge, LSD, tolapp3d, tol2d);
-        }
       }
       if (Spine->IsPeriodic())
       { // debug provisory for SD that arrive in disorder.
@@ -5780,13 +5776,14 @@ static TopAbs_Orientation ChFi3d_LipOrientation(const occ::handle<Geom_Surface>&
 //! mm^3 where kept on its surface it keeps 1831.9369. The step of the cylinder at A - the arc from
 //! R down to the lip's side - is laid by ChFi3d_StepOfLip. False, and theLSD as it was, where no
 //! lip is met.
-static bool ChFi3d_LayLipOnEdge(TopOpeBRepDS_DataStructure&                         theDS,
-                                const ChFiDS_Map&                                   theEFMap,
-                                const occ::handle<ChFiDS_Spine>&                    theSpine,
-                                const int                                           theIedge,
-                                NCollection_Sequence<occ::handle<ChFiDS_SurfData>>& theLSD,
-                                const double                                        theTol3d,
-                                const double                                        theTol2d)
+[[maybe_unused]] static bool ChFi3d_LayLipOnEdge(
+  TopOpeBRepDS_DataStructure&                         theDS,
+  const ChFiDS_Map&                                   theEFMap,
+  const occ::handle<ChFiDS_Spine>&                    theSpine,
+  const int                                           theIedge,
+  NCollection_Sequence<occ::handle<ChFiDS_SurfData>>& theLSD,
+  const double                                        theTol3d,
+  const double                                        theTol2d)
 {
   if (theLSD.Length() != 1)
   {
