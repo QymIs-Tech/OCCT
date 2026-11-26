@@ -357,7 +357,7 @@ void BRepFilletAPI_MakeChamfer::Build(const Message_ProgressRange& theRange)
 {
   myBuilder.Compute(theRange);
   // done with no face made is not done (BRepFilletAPI_MadeAFace)
-  if (myBuilder.IsDone() && BRepFilletAPI_MadeAFace(*this, myBuilder, myBody))
+  if (myBuilder.IsDone() && BRepFilletAPI_MadeAFace(myBuilder, myBody))
   {
     Done();
     myShape = myBuilder.Shape();

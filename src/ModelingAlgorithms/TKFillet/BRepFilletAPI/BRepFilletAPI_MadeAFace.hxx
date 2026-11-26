@@ -11,46 +11,36 @@
 #ifndef _BRepFilletAPI_MadeAFace_HeaderFile
 #define _BRepFilletAPI_MadeAFace_HeaderFile
 
-#include <TopAbs_State.hxx>
+#include <BRep_Tool.hxx>
+#include <NCollection_Map.hxx>
 #include <TopExp_Explorer.hxx>
-#include <TopOpeBRepBuild_HBuilder.hxx>
+#include <TopLoc_Location.hxx>
+#include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Shape.hxx>
 
-//! WHETHER A BLEND BUILT MADE ANY FACE: a face of an edge or of a vertex of its contours, or a face
-//! of theBody split or laid again by the build; a build done with none of these is not done.
-//! Reported behaviour: every edge of a cube of 10 rounded R5.001, R5.1 or R6, or bevelled 5.001 or
-//! 6, is called done by the walk with the cube as it was, 1000 mm^3 and 6 faces. theMaker is a
-//! fillet or a chamfer, theBuilder its builder.
-template <class Maker, class Builder>
-bool BRepFilletAPI_MadeAFace(const Maker&        theMaker,
-                             Builder&            theBuilder,
-                             const TopoDS_Shape& theBody)
+//! WHETHER A BLEND BUILT MADE ANY FACE: a face of the result on a surface no face of theBody lies
+//! on. A rounding or a bevel lays its faces on surfaces of its own; a face split or laid again
+//! keeps the surface it had. A build done with none is not done. Reported behaviour: every edge of
+//! a cube of 10 rounded R5.001, R5.1 or R6, or bevelled 5.001 or 6, is called done by the walk with
+//! the cube as it was, 1000 mm^3 and 6 faces - the faces of its edges named and left out, the faces
+//! of the cube split into themselves. theBuilder is the builder of a fillet or a chamfer.
+template <class Builder>
+bool BRepFilletAPI_MadeAFace(Builder& theBuilder, const TopoDS_Shape& theBody)
 {
-  for (int IC = 1; IC <= theMaker.NbContours(); ++IC)
-  {
-    for (int J = 1; J <= theMaker.NbEdges(IC); ++J)
-    {
-      const TopoDS_Edge& anEdge = theMaker.Edge(IC, J);
-      if (!theBuilder.Generated(anEdge).IsEmpty())
-      {
-        return true;
-      }
-      for (TopExp_Explorer aVertex(anEdge, TopAbs_VERTEX); aVertex.More(); aVertex.Next())
-      {
-        if (!theBuilder.Generated(aVertex.Current()).IsEmpty())
-        {
-          return true;
-        }
-      }
-    }
-  }
-  const occ::handle<TopOpeBRepBuild_HBuilder> aBuilt = theBuilder.Builder();
+  // the surface each face holds, not a copy moved by its location
+  const auto held = [](const TopoDS_Shape& theFace) {
+    TopLoc_Location aWhere;
+    return occ::handle<Standard_Transient>(BRep_Tool::Surface(TopoDS::Face(theFace), aWhere));
+  };
+  NCollection_Map<occ::handle<Standard_Transient>> aSurfaces;
   for (TopExp_Explorer aFace(theBody, TopAbs_FACE); aFace.More(); aFace.Next())
   {
-    if (aBuilt->IsSplit(aFace.Current(), TopAbs_OUT) || aBuilt->IsSplit(aFace.Current(), TopAbs_IN)
-        || aBuilt->IsSplit(aFace.Current(), TopAbs_ON)
-        || aBuilt->RebuiltFace(aFace.Current()) != nullptr)
+    aSurfaces.Add(held(aFace.Current()));
+  }
+  for (TopExp_Explorer aFace(theBuilder.Shape(), TopAbs_FACE); aFace.More(); aFace.Next())
+  {
+    if (!aSurfaces.Contains(held(aFace.Current())))
     {
       return true;
     }

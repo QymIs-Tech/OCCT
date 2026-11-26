@@ -737,7 +737,7 @@ void BRepFilletAPI_MakeFillet::Build(const Message_ProgressRange& theRange)
   myLaid.Clear();
   myBuilder.Compute(theRange);
   // done with no face made is not done (BRepFilletAPI_MadeAFace)
-  const bool isDone = myBuilder.IsDone() && BRepFilletAPI_MadeAFace(*this, myBuilder, myBody);
+  const bool isDone = myBuilder.IsDone() && BRepFilletAPI_MadeAFace(myBuilder, myBody);
   // EVERY EDGE OF A BOX AT HALF ITS LEAST SIDE, refused by the walk where a face is eaten to a
   // point, is the box swept by a ball, laid directly
   // laid otherwise only in a build its caller asked for, not in a part of a composition, and with

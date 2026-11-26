@@ -25,6 +25,8 @@
 #include <ChFiDS_SurfData.hxx>
 #include <ChFiKPart_ComputeData_Fcts.hxx>
 #include <ElSLib.hxx>
+#include <BRep_Tool.hxx>
+#include <TopExp_Explorer.hxx>
 #include <Geom_CylindricalSurface.hxx>
 #include <Geom_Line.hxx>
 #include <Geom2d_Line.hxx>
@@ -207,15 +209,25 @@ int ChFi3d_LayRidges(const NCollection_List<occ::handle<ChFiDS_Stripe>>& theStri
       continue;
     }
     aU2        = ChFi3d_Near(aU2, aU1);
-    double aV1 = RealLast(), aV2 = RealFirst();
-    for (const int aS : {1, 2})
+    // the span along the axis of the edges of the stripe, a radius more each way: before its
+    // corners a side runs on to the bound of its face (every top edge of a plate of 4 x 4 pockets:
+    // a side 32 long along the web for an edge 4 long), and a ridge lies along the edges of both
+    // stripes
+    const occ::handle<ChFiDS_Spine>& aSpine = aStripes[i]->Spine();
+    double                           aV1 = RealLast(), aV2 = RealFirst();
+    // the vertices of its edges: the parameters of the spine run on past them where it is extended
+    for (int anE = 1; anE <= aSpine->NbEdges(); ++anE)
     {
-      const ChFiDS_FaceInterference& aFI   = aSD->Interference(aS);
-      occ::handle<Geom2d_Line>       aLine = occ::down_cast<Geom2d_Line>(aFI.PCurveOnSurf());
-      for (const double aT : {aFI.FirstParameter(), aFI.LastParameter()})
+      for (TopExp_Explorer aVertex(aSpine->Edges(anE), TopAbs_VERTEX); aVertex.More();
+           aVertex.Next())
       {
-        aV1 = std::min(aV1, aLine->Value(aT).Y());
-        aV2 = std::max(aV2, aLine->Value(aT).Y());
+        double aU = 0.0, aV = 0.0;
+        ElSLib::Parameters(aCyl->Cylinder(),
+                           BRep_Tool::Pnt(TopoDS::Vertex(aVertex.Current())),
+                           aU,
+                           aV);
+        aV1 = std::min(aV1, aV - aCyl->Radius());
+        aV2 = std::max(aV2, aV + aCyl->Radius());
       }
     }
     Patch aPatch{i, Bnd_Box(), aCyl->Axis().Direction()};
