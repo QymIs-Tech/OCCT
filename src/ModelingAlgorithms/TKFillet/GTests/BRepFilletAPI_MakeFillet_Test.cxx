@@ -3923,3 +3923,109 @@ TEST(BRepFilletAPI_MakeFilletTest, AFilletKeptOnItsSurfaceWiderThanItsFaceIsCutB
     }
   }
 }
+
+// Every edge of a box rounded at half its least side is the box swept by a ball: a ball for a cube
+// of 10 R5, a capsule for 10 x 10 x 20, a slab with round rims for 10 x 20 x 30, in any placement,
+// its volume Steiner's abc + 2(ab + bc + ca)R + pi(a + b + c)R^2 + 4/3 pi R^3 of the inner box; and
+// so at R1, R2 and R4, which the walk builds. A radius past the half is refused, never done with
+// the box as it was: a cube of 10 at R5.001, R5.1 and R6.
+TEST(BRepFilletAPI_MakeFilletTest, EveryEdgeOfABoxRoundedAtHalfItsLeastSideIsTheBoxSweptByABall)
+{
+  struct Box
+  {
+    double mySides[3];
+  };
+
+  const Box aBoxes[] = {{{10.0, 10.0, 10.0}},
+                        {{10.0, 10.0, 20.0}},
+                        {{10.0, 20.0, 10.0}},
+                        {{20.0, 10.0, 10.0}},
+                        {{10.0, 20.0, 30.0}}};
+  gp_Trsf   aTurn, aMove;
+  aTurn.SetRotation(gp_Ax1(gp::Origin(), gp_Dir(1.0, 2.0, 3.0)), M_PI / 6.0);
+  aMove.SetTranslation(gp_Vec(7.0, -3.0, 11.0));
+  const gp_Trsf aPlaced[2] = {gp_Trsf(), aMove * aTurn};
+  const auto    aRound =
+    [](BRepFilletAPI_MakeFillet& theFillet, const TopoDS_Shape& theBody, const double theRadius) {
+      for (TopExp_Explorer anExp(theBody, TopAbs_EDGE); anExp.More(); anExp.Next())
+      {
+        theFillet.Add(theRadius, TopoDS::Edge(anExp.Current()));
+      }
+      theFillet.Build();
+    };
+  for (const Box& aBox : aBoxes)
+  {
+    const double aLeast = std::min({aBox.mySides[0], aBox.mySides[1], aBox.mySides[2]});
+    for (int aPlace = 0; aPlace < 2; ++aPlace)
+    {
+      const TopoDS_Shape aBody =
+        BRepBuilderAPI_Transform(
+          BRepPrimAPI_MakeBox(aBox.mySides[0], aBox.mySides[1], aBox.mySides[2]).Shape(),
+          aPlaced[aPlace],
+          true)
+          .Shape();
+      for (const double aRadius : {0.5 * aLeast, 1.0, 2.0, 4.0})
+      {
+        const std::string aCase =
+          std::to_string(aBox.mySides[0]) + " x " + std::to_string(aBox.mySides[1]) + " x "
+          + std::to_string(aBox.mySides[2]) + (aPlace == 0 ? "" : ", turned") + ", R"
+          + std::to_string(aRadius);
+        BRepFilletAPI_MakeFillet aFillet(aBody);
+        aRound(aFillet, aBody, aRadius);
+        ASSERT_TRUE(aFillet.IsDone()) << aCase;
+        const TopoDS_Shape& aShape = aFillet.Shape();
+        EXPECT_TRUE(BRepCheck_Analyzer(aShape).IsValid()) << aCase;
+        int aSolids = 0;
+        for (TopExp_Explorer anExp(aShape, TopAbs_SOLID); anExp.More(); anExp.Next())
+        {
+          ++aSolids;
+        }
+        EXPECT_EQ(aSolids, 1) << aCase;
+        const double a = aBox.mySides[0] - 2.0 * aRadius, b = aBox.mySides[1] - 2.0 * aRadius,
+                     c        = aBox.mySides[2] - 2.0 * aRadius;
+        const double aSteiner = a * b * c + 2.0 * (a * b + b * c + c * a) * aRadius
+                                + M_PI * (a + b + c) * aRadius * aRadius
+                                + 4.0 / 3.0 * M_PI * aRadius * aRadius * aRadius;
+        GProp_GProps aProps;
+        BRepGProp::VolumeProperties(aShape, aProps);
+        EXPECT_NEAR(aProps.Mass(), aSteiner, 1.e-9 * aSteiner) << aCase;
+        for (TopExp_Explorer anExp(aBody, TopAbs_VERTEX); anExp.More(); anExp.Next())
+        {
+          EXPECT_FALSE(aFillet.Generated(anExp.Current()).IsEmpty())
+            << aCase << ": a corner made nothing";
+        }
+        if (aBox.mySides[0] == aBox.mySides[1] && aBox.mySides[1] == aBox.mySides[2]
+            && aRadius == 0.5 * aLeast)
+        {
+          int aFaces = 0, aSpheres = 0;
+          for (TopExp_Explorer anExp(aShape, TopAbs_FACE); anExp.More(); anExp.Next())
+          {
+            ++aFaces;
+            aSpheres +=
+              BRepAdaptor_Surface(TopoDS::Face(anExp.Current())).GetType() == GeomAbs_Sphere ? 1
+                                                                                             : 0;
+          }
+          EXPECT_EQ(aFaces, 1) << aCase;
+          EXPECT_EQ(aSpheres, 1) << aCase;
+          for (TopExp_Explorer anExp(aBody, TopAbs_FACE); anExp.More(); anExp.Next())
+          {
+            EXPECT_TRUE(aFillet.IsDeleted(anExp.Current()))
+              << aCase << ": a face of the cube stands";
+          }
+        }
+      }
+    }
+  }
+  const TopoDS_Shape aCube = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
+  for (const double aRadius : {5.001, 5.1, 6.0})
+  {
+    BRepFilletAPI_MakeFillet aFillet(aCube);
+    aRound(aFillet, aCube, aRadius);
+    if (aFillet.IsDone())
+    {
+      GProp_GProps aProps;
+      BRepGProp::VolumeProperties(aFillet.Shape(), aProps);
+      EXPECT_LT(aProps.Mass(), 1000.0 - 1.0) << "R" << aRadius << ": the cube came back as it was";
+    }
+  }
+}

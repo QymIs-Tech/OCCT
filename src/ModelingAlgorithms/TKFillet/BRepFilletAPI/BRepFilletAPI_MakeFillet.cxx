@@ -20,18 +20,24 @@
 #include <Geom_Surface.hxx>
 #include <Law_Linear.hxx>
 #include <Precision.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
+#include <NCollection_IndexedMap.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Vertex.hxx>
 #include <TopOpeBRepBuild_HBuilder.hxx>
 #include <TopOpeBRepDS_HDataStructure.hxx>
 
+#include <cmath>
+
 //=================================================================================================
 
 BRepFilletAPI_MakeFillet::BRepFilletAPI_MakeFillet(const TopoDS_Shape&      S,
                                                    const ChFi3d_FilletShape FShape)
-    : myBuilder(S, FShape)
+    : myBuilder(S, FShape),
+      myBody(S)
 {
 }
 
@@ -434,10 +440,78 @@ occ::handle<TopOpeBRepBuild_HBuilder> BRepFilletAPI_MakeFillet::Builder() const
 
 //=================================================================================================
 
+double BRepFilletAPI_MakeFillet::OneRadiusOnEveryEdge()
+{
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> anEdges, anAsked;
+  TopExp::MapShapes(myBody, TopAbs_EDGE, anEdges);
+  double aRadius = 0.0;
+  for (int IC = 1; IC <= NbContours(); ++IC)
+  {
+    if (!IsConstant(IC)
+        || (aRadius > 0.0 && std::abs(Radius(IC) - aRadius) > Precision::Confusion()))
+    {
+      return 0.0;
+    }
+    aRadius = Radius(IC);
+    for (int J = 1; J <= NbEdges(IC); ++J)
+    {
+      anAsked.Add(Edge(IC, J));
+    }
+  }
+  return anAsked.Extent() == anEdges.Extent() ? aRadius : 0.0;
+}
+
+//=================================================================================================
+
+bool BRepFilletAPI_MakeFillet::MadeAFace()
+{
+  for (int IC = 1; IC <= NbContours(); ++IC)
+  {
+    for (int J = 1; J <= NbEdges(IC); ++J)
+    {
+      const TopoDS_Edge& anEdge = Edge(IC, J);
+      if (!myBuilder.Generated(anEdge).IsEmpty())
+      {
+        return true;
+      }
+      for (TopExp_Explorer aVertex(anEdge, TopAbs_VERTEX); aVertex.More(); aVertex.Next())
+      {
+        if (!myBuilder.Generated(aVertex.Current()).IsEmpty())
+        {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+//=================================================================================================
+
 void BRepFilletAPI_MakeFillet::Build(const Message_ProgressRange& theRange)
 {
+  myLaid.Clear();
   myBuilder.Compute(theRange);
-  if (myBuilder.IsDone())
+  // DONE WITH NO FACE MADE IS NOT DONE: every edge of a cube of 10 asked R5.001, R5.1 or R6 came
+  // back done with the cube as it was, 1000 mm^3 and 6 faces
+  const bool isDone = myBuilder.IsDone() && MadeAFace();
+  // EVERY EDGE OF A BOX AT HALF ITS LEAST SIDE, refused by the walk where a face is eaten to a
+  // point, is the box swept by a ball, laid directly
+  if (!isDone && !myBuilder.IsStopped())
+  {
+    const double aRadius = OneRadiusOnEveryEdge();
+    if (aRadius > 0.0 && myLaid.Lay(myBody, aRadius, Precision::Confusion()))
+    {
+      Done();
+      myShape = myLaid.Shape();
+      for (TopExp_Explorer ex(myShape, TopAbs_FACE); ex.More(); ex.Next())
+      {
+        myMap.Add(ex.Current());
+      }
+      return;
+    }
+  }
+  if (isDone)
   {
     Done();
     myShape = myBuilder.Shape();
@@ -456,6 +530,7 @@ void BRepFilletAPI_MakeFillet::Build(const Message_ProgressRange& theRange)
 void BRepFilletAPI_MakeFillet::Reset()
 {
   NotDone();
+  myLaid.Clear();
   myBuilder.Reset();
   myMap.Clear();
 }
@@ -501,6 +576,11 @@ occ::handle<NCollection_HArray1<ChFiDS_CircSection>> BRepFilletAPI_MakeFillet::S
 
 const NCollection_List<TopoDS_Shape>& BRepFilletAPI_MakeFillet::Generated(const TopoDS_Shape& EorV)
 {
+  if (myLaid.IsLaid())
+  {
+    myGenerated.Clear();
+    return EorV.ShapeType() == TopAbs_FACE ? myGenerated : myLaid.Images(EorV);
+  }
   return myBuilder.Generated(EorV);
 }
 
@@ -509,6 +589,10 @@ const NCollection_List<TopoDS_Shape>& BRepFilletAPI_MakeFillet::Generated(const 
 const NCollection_List<TopoDS_Shape>& BRepFilletAPI_MakeFillet::Modified(const TopoDS_Shape& F)
 {
   myGenerated.Clear();
+  if (myLaid.IsLaid())
+  {
+    return F.ShapeType() == TopAbs_FACE ? myLaid.Images(F) : myGenerated;
+  }
   // each split is the face laid again where its edges were substituted, and a face laid again
   // with an edge of a blend in place of its own and not split is its image: it keeps its place and
   // its surface
@@ -540,6 +624,10 @@ const NCollection_List<TopoDS_Shape>& BRepFilletAPI_MakeFillet::Modified(const T
 
 bool BRepFilletAPI_MakeFillet::IsDeleted(const TopoDS_Shape& F)
 {
+  if (myLaid.IsLaid())
+  {
+    return F.ShapeType() == TopAbs_FACE && myLaid.Images(F).IsEmpty();
+  }
   return !(myMap.Contains(F) || myBuilder.Builder()->IsSplit(F, TopAbs_OUT)
            || myBuilder.Builder()->IsSplit(F, TopAbs_IN)
            || myBuilder.Builder()->IsSplit(F, TopAbs_ON)
@@ -550,6 +638,10 @@ bool BRepFilletAPI_MakeFillet::IsDeleted(const TopoDS_Shape& F)
 
 int BRepFilletAPI_MakeFillet::NbFaultyContours() const
 {
+  if (myLaid.IsLaid())
+  {
+    return 0;
+  }
   return myBuilder.NbFaultyContours();
 }
 
@@ -593,6 +685,10 @@ TopoDS_Vertex BRepFilletAPI_MakeFillet::FaultyVertex(const int IV) const
 
 bool BRepFilletAPI_MakeFillet::HasResult() const
 {
+  if (myLaid.IsLaid())
+  {
+    return false;
+  }
   return myBuilder.HasResult();
 }
 
