@@ -12,8 +12,10 @@
 // commercial license or contractual agreement.
 
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
+#include <BRepOffset_MakeOffset.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRep_Tool.hxx>
@@ -296,4 +298,47 @@ TEST(BRepFilletAPI_MakeChamferTest, SequentialChamferNoCrash)
   // Verify at least one chamfer iteration succeeded, ensuring the test
   // meaningfully exercises topology changes rather than trivially passing.
   EXPECT_GE(aSuccessCount, 1);
+}
+
+// A block with every edge bevelled by two legs, 1 on the face whose normal runs nearest along Z (then Y, then X) and 2
+// on the other, as the bevels of a body are laid: at each corner the two other bevels, cut through the points where one
+// of the three meets them, end at one point for one choice of that bevel, and the corner is the flat triangle of the
+// three points where the bevels meet in pairs. Taken at another bevel, the corner had four points 0.44 off one plane,
+// a filled patch, and no offset of the body was built on it (-0.5, the offset of a wall of 0.5 inward).
+TEST(BRepFilletAPI_MakeChamferTest, EveryCornerOfBevelsOfTwoLegsIsAFlatTriangleAndTheBodyOffsets)
+{
+  const TopoDS_Shape aBox = BRepPrimAPI_MakeBox(20.0, 20.0, 20.0).Shape();
+  NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher> anEdgeFaces;
+  TopExp::MapShapesAndAncestors(aBox, TopAbs_EDGE, TopAbs_FACE, anEdgeFaces);
+  // the face whose normal runs nearest along Z, then Y, then X takes the first leg
+  const auto aRank = [](const TopoDS_Face& theFace) {
+    const gp_Dir aNormal = BRepAdaptor_Surface(theFace).Plane().Axis().Direction();
+    return std::abs(aNormal.Z()) * 4.0 + std::abs(aNormal.Y()) * 2.0 + std::abs(aNormal.X());
+  };
+  BRepFilletAPI_MakeChamfer aChamfer(aBox);
+  for (int anIndex = 1; anIndex <= anEdgeFaces.Extent(); ++anIndex)
+  {
+    const TopoDS_Edge&                     anEdge  = TopoDS::Edge(anEdgeFaces.FindKey(anIndex));
+    const NCollection_List<TopoDS_Shape>& aFaces  = anEdgeFaces.FindFromIndex(anIndex);
+    const TopoDS_Face&                     aFirst  = TopoDS::Face(aFaces.First());
+    const TopoDS_Face&                     aSecond = TopoDS::Face(aFaces.Last());
+    aChamfer.Add(1.0, 2.0, anEdge, aRank(aFirst) > aRank(aSecond) ? aFirst : aSecond);
+  }
+  aChamfer.Build();
+  ASSERT_TRUE(aChamfer.IsDone());
+  const TopoDS_Shape aBevelled = aChamfer.Shape();
+  ASSERT_TRUE(BRepCheck_Analyzer(aBevelled).IsValid());
+  int aCurved = 0;
+  for (TopExp_Explorer anExp(aBevelled, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    if (BRepAdaptor_Surface(TopoDS::Face(anExp.Current())).GetType() != GeomAbs_Plane)
+    {
+      ++aCurved;
+    }
+  }
+  EXPECT_EQ(aCurved, 0) << "a corner of the bevels stands on a patch, not a plane";
+  BRepOffset_MakeOffset anOffset;
+  anOffset.Initialize(aBevelled, -0.5, 1.0e-3, BRepOffset_Skin, false, false, GeomAbs_Intersection);
+  anOffset.MakeOffsetShape();
+  EXPECT_TRUE(anOffset.IsDone()) << "the body bevelled is not offset by -0.5";
 }

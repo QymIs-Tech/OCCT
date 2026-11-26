@@ -39,6 +39,8 @@
 #include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <GeomFill_ConstrainedFilling.hxx>
 #include <GeomInt_IntSS.hxx>
+#include <Standard_ErrorHandler.hxx>
+#include <Standard_Failure.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Pnt2d.hxx>
@@ -191,6 +193,86 @@ static bool ComputeIntersection(TopOpeBRepDS_DataStructure&         DStr,
 
   // compute the intersection curves and pcurves
   return ChFi3d_ComputeCurves(HS1, HS2, Pardeb, Parfin, gc, pc1, pc2, tol3d, tol2d, tolreached);
+}
+
+//=================================================================================================
+// The pivot whose two other bevels end at one point on the face across from it, as the corner works the points out
+// below: each other bevel cut through the point where the pivot meets it, both cuts taken on the face across from the
+// pivot; -1 where no pivot ends them within `theTol`, or where the pivot `theFound` does already. The bound is
+// stricter than the corner's own `0.3 * DistMin`: only an exact triangle is chosen over the pivot found. A pivot whose
+// bevels are found on several surface datas is passed over, as the corner below refuses it. Reads copies of the
+// parameters, so the corner is worked out afresh for the pivot chosen.
+static int ChFi3d_TriangularPivot(TopOpeBRepDS_DataStructure&       theDS,
+                                  const occ::handle<ChFiDS_Stripe> (&theCD)[3],
+                                  const int (&theI)[3][3],
+                                  const int (&theJf)[3][3],
+                                  const double (&theP)[3][3],
+                                  const TopoDS_Face (&theFace)[3],
+                                  const double theTol,
+                                  const int    theFound)
+{
+  int    aBest     = -1;
+  double aBestDist = theTol;
+  for (int aPiv = 0; aPiv < 3; ++aPiv)
+  {
+    const int aDeb = (aPiv + 1) % 3;
+    const int aFin = (aPiv + 2) % 3;
+    if (theI[aPiv][aDeb] != theI[aPiv][aFin] || theI[aDeb][aPiv] != theI[aDeb][aFin]
+        || theI[aFin][aPiv] != theI[aFin][aDeb] || theFace[aPiv].IsNull())
+    {
+      continue;
+    }
+    try
+    {
+      OCC_CATCH_SIGNALS
+      const occ::handle<ChFiDS_SurfData>& aFdDeb = theCD[aDeb]->SetOfSurfData()->Value(theI[aDeb][aPiv]);
+      const occ::handle<ChFiDS_SurfData>& aFdFin = theCD[aFin]->SetOfSurfData()->Value(theI[aFin][aPiv]);
+      const occ::handle<ChFiDS_SurfData>& aFdPiv = theCD[aPiv]->SetOfSurfData()->Value(theI[aPiv][aDeb]);
+      occ::handle<GeomAdaptor_Surface>    aHsDeb =
+        new GeomAdaptor_Surface(theDS.Surface(aFdDeb->Surf()).Surface());
+      occ::handle<GeomAdaptor_Surface> aHsFin =
+        new GeomAdaptor_Surface(theDS.Surface(aFdFin->Surf()).Surface());
+      occ::handle<GeomAdaptor_Surface> aHsPiv =
+        new GeomAdaptor_Surface(theDS.Surface(aFdPiv->Surf()).Surface());
+      double aPivDeb = theP[aPiv][aDeb];
+      double aDebPiv = theP[aDeb][aPiv];
+      double aPivFin = theP[aPiv][aFin];
+      double aFinPiv = theP[aFin][aPiv];
+      gp_Pnt aMet;
+      ChFi3d_ComputesIntPC(aFdPiv->Interference(theJf[aPiv][aDeb]),
+                           aFdDeb->Interference(theJf[aDeb][aPiv]),
+                           aHsPiv,
+                           aHsDeb,
+                           aPivDeb,
+                           aDebPiv,
+                           aMet);
+      ChFi3d_ComputesIntPC(aFdPiv->Interference(theJf[aPiv][aFin]),
+                           aFdFin->Interference(theJf[aFin][aPiv]),
+                           aHsPiv,
+                           aHsFin,
+                           aPivFin,
+                           aFinPiv,
+                           aMet);
+      const BRepAdaptor_Surface aFac(theFace[aPiv]);
+      const gp_Pnt2d aOnDeb = aFdDeb->Interference(theJf[aDeb][aFin]).PCurveOnFace()->Value(aDebPiv);
+      const gp_Pnt2d aOnFin = aFdFin->Interference(theJf[aFin][aDeb]).PCurveOnFace()->Value(aFinPiv);
+      const double   aDist  = aFac.Value(aOnDeb.X(), aOnDeb.Y()).Distance(aFac.Value(aOnFin.X(), aOnFin.Y()));
+      if (aPiv == theFound && aDist < theTol)
+      {
+        return -1;
+      }
+      if (aDist < aBestDist)
+      {
+        aBestDist = aDist;
+        aBest     = aPiv;
+      }
+    }
+    catch (Standard_Failure const&)
+    {
+      // a pivot whose corner cannot be worked out is not chosen
+    }
+  }
+  return aBest;
 }
 
 //======================================================================
@@ -395,6 +477,16 @@ void ChFi3d_ChBuilder::PerformThreeCorner(const int Jndex)
     {
       // on prend un pivot au hasard!!!!!!!!!!!!!!!
       pivot = 0;
+    }
+    // the pivot that makes the corner a triangle: the two other bevels, cut through the points where the pivot meets
+    // them, end on the face across from the pivot at one point for one choice of the pivot, and the corner is then
+    // the flat triangle of the three points where the bevels meet in pairs. A block with every edge bevelled by two
+    // legs 1 and 2 meets that at one of its three edges at each corner; the pivot of `ChFi3d_SearchPivot` ends them
+    // 1 apart, and its corner of four points off one plane by 0.44 is a filled patch no offset of the body is built on.
+    const int aTriangular = ChFi3d_TriangularPivot(DStr, CD, i, jf, p, face, tolesp, pivot);
+    if (aTriangular >= 0)
+    {
+      pivot = aTriangular;
     }
     deb           = (pivot + 1) % 3;
     fin           = (pivot + 2) % 3;
