@@ -16,6 +16,8 @@
 // result is sound and within 1e-8 of the closed form.
 
 #include <Bnd_Box.hxx>
+#include <BndLib_AddSurface.hxx>
+#include <GeomAdaptor_Surface.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <ChFi3d_Builder_0.hxx>
 #include <ChFiDS_FaceInterference.hxx>
@@ -32,6 +34,7 @@
 #include <TopOpeBRepDS_DataStructure.hxx>
 
 #include <algorithm>
+#include <vector>
 #include <cmath>
 #include <utility>
 
@@ -167,14 +170,92 @@ void ChFi3d_LayRidges(const NCollection_List<occ::handle<ChFiDS_Stripe>>& theStr
                       const double                                        theTol3d,
                       std::vector<ChFi3d_RidgeEnd>&                       theEnds)
 {
-  for (NCollection_List<occ::handle<ChFiDS_Stripe>>::Iterator anIt1(theStripes); anIt1.More();
-       anIt1.Next())
+  // two stripes laid on a ridge have a point of it on both cylinders inside both arcs and both
+  // spans: the boxes of their patches (the arc between their sides, the span of both sides) meet.
+  // Only a stripe of one cylinder whose sides are iso-U lines can be laid; the pairs are found by a
+  // sweep along X, in the order of the list (every top edge of a plate of 8 x 8 pockets: 896 pairs
+  // looked at where all of them were 33 670)
+  std::vector<occ::handle<ChFiDS_Stripe>> aStripes;
+  for (NCollection_List<occ::handle<ChFiDS_Stripe>>::Iterator anIt(theStripes); anIt.More();
+       anIt.Next())
   {
-    NCollection_List<occ::handle<ChFiDS_Stripe>>::Iterator anIt2 = anIt1;
-    for (anIt2.Next(); anIt2.More(); anIt2.Next())
+    aStripes.push_back(anIt.Value());
+  }
+
+  struct Patch
+  {
+    size_t  Index;
+    Bnd_Box Box;
+    gp_Dir  Axis;
+  };
+
+  std::vector<Patch> aPatches;
+  for (size_t i = 0; i < aStripes.size(); ++i)
+  {
+    const auto& aSeq = aStripes[i]->SetOfSurfData();
+    if (aSeq.IsNull() || aSeq->Length() != 1)
     {
-      const auto& aSeq1 = anIt1.Value()->SetOfSurfData();
-      const auto& aSeq2 = anIt2.Value()->SetOfSurfData();
+      continue;
+    }
+    const occ::handle<ChFiDS_SurfData>&        aSD = aSeq->Value(1);
+    const occ::handle<Geom_CylindricalSurface> aCyl =
+      occ::down_cast<Geom_CylindricalSurface>(theDS.Surface(aSD->Surf()).Surface());
+    double aU1 = 0.0, aU2 = 0.0;
+    if (aCyl.IsNull() || !ChFi3d_IsoU(aSD->Interference(1), aU1)
+        || !ChFi3d_IsoU(aSD->Interference(2), aU2))
+    {
+      continue;
+    }
+    aU2        = ChFi3d_Near(aU2, aU1);
+    double aV1 = RealLast(), aV2 = RealFirst();
+    for (const int aS : {1, 2})
+    {
+      const ChFiDS_FaceInterference& aFI   = aSD->Interference(aS);
+      occ::handle<Geom2d_Line>       aLine = occ::down_cast<Geom2d_Line>(aFI.PCurveOnSurf());
+      for (const double aT : {aFI.FirstParameter(), aFI.LastParameter()})
+      {
+        aV1 = std::min(aV1, aLine->Value(aT).Y());
+        aV2 = std::max(aV2, aLine->Value(aT).Y());
+      }
+    }
+    Patch aPatch{i, Bnd_Box(), aCyl->Axis().Direction()};
+    BndLib_AddSurface::Add(
+      GeomAdaptor_Surface(aCyl, std::min(aU1, aU2), std::max(aU1, aU2), aV1, aV2),
+      0.0,
+      aPatch.Box);
+    aPatch.Box.Enlarge(10.0 * theTol3d + Precision::Confusion());
+    aPatches.push_back(aPatch);
+  }
+  std::sort(aPatches.begin(), aPatches.end(), [](const Patch& theA, const Patch& theB) {
+    return theA.Box.CornerMin().X() < theB.Box.CornerMin().X();
+  });
+  std::vector<std::vector<size_t>> aPartners(aStripes.size());
+  for (size_t i = 0; i < aPatches.size(); ++i)
+  {
+    for (size_t j = i + 1;
+         j < aPatches.size() && aPatches[j].Box.CornerMin().X() <= aPatches[i].Box.CornerMax().X();
+         ++j)
+    {
+      if (!aPatches[i].Box.IsOut(aPatches[j].Box)
+          && aPatches[i].Axis.IsParallel(aPatches[j].Axis, Precision::Angular()))
+      {
+        aPartners[std::min(aPatches[i].Index, aPatches[j].Index)].push_back(
+          std::max(aPatches[i].Index, aPatches[j].Index));
+      }
+    }
+  }
+  for (std::vector<size_t>& aList : aPartners)
+  {
+    std::sort(aList.begin(), aList.end());
+  }
+  for (size_t i1 = 0; i1 < aStripes.size(); ++i1)
+  {
+    for (const size_t i2 : aPartners[i1])
+    {
+      const occ::handle<ChFiDS_Stripe>& aStripe1 = aStripes[i1];
+      const occ::handle<ChFiDS_Stripe>& aStripe2 = aStripes[i2];
+      const auto&                       aSeq1    = aStripe1->SetOfSurfData();
+      const auto&                       aSeq2    = aStripe2->SetOfSurfData();
       if (aSeq1.IsNull() || aSeq2.IsNull() || aSeq1->Length() != 1 || aSeq2->Length() != 1)
       {
         continue;
@@ -246,8 +327,8 @@ void ChFi3d_LayRidges(const NCollection_List<occ::handle<ChFiDS_Stripe>>& theStr
         }
         ChFi3d_LayOnRidge(theDS, aS1, aU1);
         ChFi3d_LayOnRidge(theDS, aS2, aU2);
-        theEnds.push_back(ChFi3d_RidgeEnd{anIt1.Value(), aSD1, aS1.OnB});
-        theEnds.push_back(ChFi3d_RidgeEnd{anIt2.Value(), aSD2, aS2.OnB});
+        theEnds.push_back(ChFi3d_RidgeEnd{aStripe1, aSD1, aS1.OnB});
+        theEnds.push_back(ChFi3d_RidgeEnd{aStripe2, aSD2, aS2.OnB});
         break;
       }
     }

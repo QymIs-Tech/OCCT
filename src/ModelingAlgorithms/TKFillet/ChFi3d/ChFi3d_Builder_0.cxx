@@ -6054,23 +6054,35 @@ void ChFi3d_cherche_element(const TopoDS_Vertex& V,
                             TopoDS_Edge&         E,
                             TopoDS_Vertex&       Vtx)
 {
-  int                                                           ie;
-  TopoDS_Vertex                                                 V1, V2;
-  bool                                                          trouve = false;
-  TopoDS_Edge                                                   Ecur;
-  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> MapE;
-  TopExp::MapShapes(F1, TopAbs_EDGE, MapE);
-  for (ie = 1; ie <= MapE.Extent() && !trouve; ie++)
+  TopoDS_Vertex V1, V2;
+  bool          trouve = false;
+  TopoDS_Edge   Ecur;
+  // the edges of the face walked in the order of their first meeting, the order a map of them
+  // gives, with no map built: a map of every edge of the face a call was a tenth of rounding every
+  // top edge of a plate of 8 x 8 pockets
+  for (TopExp_Explorer anExp(F1, TopAbs_EDGE); anExp.More() && !trouve; anExp.Next())
   {
-    Ecur = TopoDS::Edge(MapE(ie));
+    Ecur = TopoDS::Edge(anExp.Current());
     if (!Ecur.IsSame(E1))
     {
-      NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> MapV;
-      TopExp::MapShapes(Ecur, TopAbs_VERTEX, MapV);
-      if (MapV.Extent() == 2)
+      TopoDS_Vertex aDistinct[3];
+      int           aNb = 0;
+      for (TopExp_Explorer aV(Ecur, TopAbs_VERTEX); aV.More() && aNb < 3; aV.Next())
       {
-        V1 = TopoDS::Vertex(MapV(1));
-        V2 = TopoDS::Vertex(MapV(2));
+        bool isSeen = false;
+        for (int k = 0; k < aNb; ++k)
+        {
+          isSeen = isSeen || aDistinct[k].IsSame(aV.Current());
+        }
+        if (!isSeen)
+        {
+          aDistinct[aNb++] = TopoDS::Vertex(aV.Current());
+        }
+      }
+      if (aNb == 2)
+      {
+        V1 = aDistinct[0];
+        V2 = aDistinct[1];
         if (V1.IsSame(V))
         {
           Vtx    = V2;

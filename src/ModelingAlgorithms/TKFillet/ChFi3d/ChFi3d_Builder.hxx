@@ -17,6 +17,7 @@
 #ifndef _ChFi3d_Builder_HeaderFile
 #define _ChFi3d_Builder_HeaderFile
 
+#include <ChFi3d_FaceTools.hxx>
 #include <Message_ProgressRange.hxx>
 #include <ChFi3d_Overflow.hxx>
 #include <TopoDS_Edge.hxx>
@@ -830,6 +831,9 @@ protected:
   double                                                                            myCornerSetback = 0.0;
   ChFi3d_Overflow                                                                   myOverflow = ChFi3d_KeepEdge;
   bool                                                                        myStopped = false;
+  //! The tools of the faces of the build: their UV bounds and classifiers, made once a face; a
+  //! memory of the build, filled by its const questions too.
+  mutable ChFi3d_FaceTools                                                    myFaceTools;
   NCollection_DataMap<TopoDS_Shape, ChFi3d_Overflow, TopTools_ShapeMapHasher> myEdgeOverflow;
   //! The surfaces of the caps laid across stopped ends (ChFi3d_PerformStoppedEnd): the edges they meet
   //! the faces and the blends along are coded continuous only where those meet tangentially.

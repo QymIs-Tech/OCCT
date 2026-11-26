@@ -411,7 +411,7 @@ void ChFi3d_FilBuilder::PerformTwoCorner(const int Index)
   BRepAdaptor_Surface& BRS1   = *HBRS1;
   BRepAdaptor_Surface& BRS2   = *HBRS2;
   BRepAdaptor_Surface& BRFaCo = *HFaCo;
-  BRFaCo.Initialize(FaCo);
+  myFaceTools.InitBounded(BRFaCo, FaCo);
 
   TopoDS_Face                      FF1, FF2, F, FaPiv;
   TopAbs_Orientation               pctrans = TopAbs_FORWARD;
@@ -424,8 +424,8 @@ void ChFi3d_FilBuilder::PerformTwoCorner(const int Index)
     done = true;
     return;
   }
-  BRS1.Initialize(FF1);
-  BRS2.Initialize(FF2);
+  myFaceTools.InitBounded(BRS1, FF1);
+  myFaceTools.InitBounded(BRS2, FF2);
 
   if (yapiv)
   {

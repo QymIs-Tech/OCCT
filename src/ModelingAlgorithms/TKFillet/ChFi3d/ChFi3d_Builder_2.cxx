@@ -927,8 +927,8 @@ void ChFi3d_Builder::ConexFaces(const occ::handle<ChFiDS_Spine>&  Spine,
     ff2                 = TmpFace;
   }
 
-  Sb1.Initialize(ff1);
-  Sb2.Initialize(ff2);
+  myFaceTools.InitBounded(Sb1, ff1);
+  myFaceTools.InitBounded(Sb2, ff2);
 }
 
 //=================================================================================================
@@ -3192,7 +3192,8 @@ static bool ChFi3d_RollOnFarEdge(TopOpeBRepDS_DataStructure&         theDS,
                                  const occ::handle<ChFiDS_SurfData>& theSD,
                                  const TopoDS_Face&                  theF1,
                                  const TopoDS_Face&                  theF2,
-                                 const TopoDS_Edge&                  theSpineEdge);
+                                 const TopoDS_Edge&                  theSpineEdge,
+                                 ChFi3d_FaceTools&                   theTools);
 
 void ChFi3d_Builder::PerformSetOfKPart(occ::handle<ChFiDS_Stripe>& Stripe, const bool Simul)
 {
@@ -3271,7 +3272,13 @@ void ChFi3d_Builder::PerformSetOfKPart(occ::handle<ChFiDS_Stripe>& Stripe, const
         }
         if (OverflowOf(Spine) == ChFi3d_KeepEdge)
         {
-          ChFi3d_RollOnFarEdge(DStr, myEFMap, SD, HS1->Face(), HS2->Face(), Spine->Edges(iedge));
+          ChFi3d_RollOnFarEdge(DStr,
+                               myEFMap,
+                               SD,
+                               HS1->Face(),
+                               HS2->Face(),
+                               Spine->Edges(iedge),
+                               myFaceTools);
         }
         return true;
       };
@@ -6440,7 +6447,8 @@ static bool ChFi3d_RollOnFarEdge(TopOpeBRepDS_DataStructure&         theDS,
                                  const occ::handle<ChFiDS_SurfData>& theSD,
                                  const TopoDS_Face&                  theF1,
                                  const TopoDS_Face&                  theF2,
-                                 const TopoDS_Edge&                  theSpineEdge)
+                                 const TopoDS_Edge&                  theSpineEdge,
+                                 ChFi3d_FaceTools&                   theTools)
 {
   ChFi3d_RollAsk anAsk;
   anAsk.Cylinder = occ::down_cast<Geom_CylindricalSurface>(theDS.Surface(theSD->Surf()).Surface());
@@ -6494,8 +6502,12 @@ static bool ChFi3d_RollOnFarEdge(TopOpeBRepDS_DataStructure&         theDS,
         aSpine.FirstParameter() + aShare * (aSpine.LastParameter() - aSpine.FirstParameter()));
       const gp_Pnt aThere = anAsk.Contacts[theS].Translated(
         gp_Vec(anA) * gp_Vec(anAsk.Contacts[theS], aSpineAt).Dot(gp_Vec(anA)));
-      if (BRepClass_FaceClassifier(anAsk.Faces[theS], aThere, Precision::Confusion()).State()
-          == TopAbs_OUT)
+      // classified in the parameters of the plane by the face's classifier, made once a face: six
+      // classifications of a stripe against every edge of its face were a third of rounding every
+      // top edge of a plate of 8 x 8 pockets
+      double aU = 0.0, aV = 0.0;
+      ElSLib::Parameters(BRepAdaptor_Surface(anAsk.Faces[theS], false).Plane(), aThere, aU, aV);
+      if (theTools.StateOn(anAsk.Faces[theS], gp_Pnt2d(aU, aV)) == TopAbs_OUT)
       {
         ++anOff;
       }
