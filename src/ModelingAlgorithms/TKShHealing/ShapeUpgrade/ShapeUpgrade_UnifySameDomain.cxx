@@ -1151,7 +1151,9 @@ static void TransformPCurves(
     }
     else
     {
-      anAngle = XdirRefSurf.Angle(XdirSurfFace);
+      // frames of opposite hands: the turn keeps its sign too. Unsigned, a turn of 195 to 345 deg reads as its mirror,
+      // and a boss merged with the corner of a plate stands a period off along its circle.
+      anAngle = XdirRefSurf.AngleWithRef(XdirSurfFace, CrossProd1);
     }
 
     ToRotate = (std::abs(anAngle) > Precision::PConfusion());
@@ -3280,7 +3282,7 @@ void ShapeUpgrade_UnifySameDomain::IntUnifyFaces(
       continue;
     }
 
-    const occ::handle<Geom_Surface> aBaseSurface = ClearRts(BRep_Tool::Surface(aFace));
+    occ::handle<Geom_Surface> aBaseSurface = ClearRts(BRep_Tool::Surface(aFace));
     // Bug 33894: Prevent crash when face has no surface
     if (aBaseSurface.IsNull())
     {
@@ -3424,6 +3426,45 @@ void ShapeUpgrade_UnifySameDomain::IntUnifyFaces(
 
     if (faces.Length() > 1)
     {
+      // THE REFERENCE IS A FACE WITH A SEAM OF ITS OWN: the merged face takes the window of the period of the reference.
+      // A piece of a periodic surface with no seam of its own (the corner of a plate under a boss) put first leaves the
+      // pcurves of the boss a period off on the circle they share, the wire reads as a lost seam and the merge is
+      // given up: 13 to 15 faces in place of 11 at 22 of 24 turns of the seam of the boss.
+      if (Uperiod != 0. || Vperiod != 0.)
+      {
+        const auto aHasSeam = [](const TopoDS_Face& theFace) {
+          for (TopExp_Explorer anExp(theFace, TopAbs_EDGE); anExp.More(); anExp.Next())
+          {
+            if (BRep_Tool::IsClosed(TopoDS::Edge(anExp.Current()), theFace))
+            {
+              return true;
+            }
+          }
+          return false;
+        };
+        if (!aHasSeam(TopoDS::Face(faces(1))))
+        {
+          for (int j = 2; j <= faces.Length(); ++j)
+          {
+            const TopoDS_Face&              aSeamed  = TopoDS::Face(faces(j));
+            const occ::handle<Geom_Surface> aSurface = ClearRts(BRep_Tool::Surface(aSeamed));
+            if (!aHasSeam(aSeamed) || aSurface->IsUPeriodic() != aBaseSurface->IsUPeriodic()
+                || aSurface->IsVPeriodic() != aBaseSurface->IsVPeriodic())
+            {
+              continue;
+            }
+            faces.Exchange(1, j);
+            aBaseSurface       = aSurface;
+            RefFaceOrientation = aSeamed.Orientation();
+            RefFace.Nullify();
+            BB.MakeFace(RefFace, aBaseSurface, aBaseLocation, 0.);
+            RefFace.Orientation(RefFaceOrientation);
+            Uperiod = aSurface->IsUPeriodic() ? aSurface->UPeriod() : 0.;
+            Vperiod = aSurface->IsVPeriodic() ? aSurface->VPeriod() : 0.;
+            break;
+          }
+        }
+      }
       if (myFacePlaneMap.IsBound(faces(1)))
       {
         const occ::handle<Geom_Plane>& aPlane = myFacePlaneMap(faces(1));
