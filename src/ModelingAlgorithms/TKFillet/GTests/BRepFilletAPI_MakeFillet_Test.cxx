@@ -3845,7 +3845,10 @@ TEST(BRepFilletAPI_MakeFilletTest, AFaceBeyondAFaceARoundingEatsWholeIsTheImageO
 // face beyond that face's far edge. A ledge 20 long (an L of a plate 9 thick with a lip 2 deep and
 // 1 high) rounded R3 at the top edge of the lip's front keeps 1840 - 20 (6 - (P(3) - P(1))), P(u) =
 // u sqrt(9 - u^2) / 2 + 4.5 asin(u / 3): the back of the lip cut at y = 7 + sqrt 8. A wall 20 x 2 x
-// 10 at R2.02 keeps 382.486786520. Each on the body, turned 0.7 rad and mirrored.
+// 10 at R2.02 keeps 382.486786520. Wider than both its faces, each side is cut by the face beyond
+// its own far edge: a block of 10 rounded R12 at its top front edge keeps 693.204929892, a plate 40
+// x 30 x 10 at R31 5908.986715037 - the body inside the cylinder, the common of the two. Each on
+// the body, turned 0.7 rad and mirrored.
 TEST(BRepFilletAPI_MakeFilletTest, AFilletKeptOnItsSurfaceWiderThanItsFaceIsCutByTheFaceBeyond)
 {
   const auto aPrimitive = [](const double theU) {
@@ -3885,6 +3888,16 @@ TEST(BRepFilletAPI_MakeFilletTest, AFilletKeptOnItsSurfaceWiderThanItsFaceIsCutB
      gp_Pnt(10, 0, 10),
      2.02,
      382.486786520},
+    {"the block R12, past both far edges",
+     BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape(),
+     gp_Pnt(5, 0, 10),
+     12.0,
+     693.204929892},
+    {"the plate R31, past both far edges",
+     BRepPrimAPI_MakeBox(40.0, 30.0, 10.0).Shape(),
+     gp_Pnt(20, 0, 10),
+     31.0,
+     5908.986715037},
   };
 
   struct Pose

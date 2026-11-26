@@ -390,13 +390,14 @@ TEST(ChFi3d_BuilderTest, ChamferCornerBesideAnEdgeWithNoBevel)
 }
 
 // A fillet the faces cannot hold fails with the words of its failure kept beside its contour:
-// kept on its surface, R20 on a cube of 10 has no face to run on past the faces it eats.
+// kept on its surface, R50 on a top edge of a cube of 10 leaves nothing - the cylinder tangent to
+// the front and the top, about (y 50, z -40), passes 56.6 from the nearest edge of the cube.
 TEST(ChFi3d_BuilderTest, FailedContourKeepsItsWords)
 {
   const TopoDS_Shape       aBox = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
   BRepFilletAPI_MakeFillet aFillet(aBox);
   aFillet.SetOverflow(ChFi3d_KeepSurface);
-  aFillet.Add(20.0, EdgeThrough(aBox, gp_Pnt(5.0, 0.0, 10.0)));
+  aFillet.Add(50.0, EdgeThrough(aBox, gp_Pnt(5.0, 0.0, 10.0)));
   aFillet.Build();
   ASSERT_FALSE(aFillet.IsDone());
   ASSERT_GE(aFillet.NbFaultyContours(), 1);
