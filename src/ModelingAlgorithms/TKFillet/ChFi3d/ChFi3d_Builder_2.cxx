@@ -6052,7 +6052,29 @@ static bool ChFi3d_LayLipOnEdge(TopOpeBRepDS_DataStructure&                     
     }
   }
   aRolled->ChangeVertex(aNearFirst, aF).SetPoint(aG(aXk, 0.0, -aS));
-  aRolled->ChangeVertex(!aNearFirst, aF) = anOldF;
+  // the far end of the side on F: where the old far point stood, on the same arc, moved onto the
+  // line the rolled cylinder touches F along (zc, not the touch of the deep part)
+  {
+    ChFiDS_CommonPoint& aFar = aRolled->ChangeVertex(!aNearFirst, aF);
+    aFar                     = anOldF;
+    const gp_Lin aOnFLine(aG(aXk, 0.0, -aS), anAxisDir);
+    const gp_Pnt aThere = ElCLib::Value(ElCLib::Parameter(aOnFLine, anOldF.Point()), aOnFLine);
+    aFar.SetPoint(aThere);
+    if (anOldF.IsOnArc())
+    {
+      BRepAdaptor_Curve anArcCurve(anOldF.Arc());
+      double            anOnArc = anOldF.ParameterOnArc();
+      if (anArcCurve.GetType() == GeomAbs_Line)
+      {
+        anOnArc = ElCLib::Parameter(anArcCurve.Line(), aThere);
+      }
+      aFar.SetArc(std::max(anOldF.Tolerance(), theTol3d),
+                  anOldF.Arc(),
+                  anOnArc,
+                  anOldF.TransitionOnArc());
+      aFar.SetPoint(aThere);
+    }
+  }
   aRolled->FirstSpineParam(std::min(aSK, aSEnd));
   aRolled->LastSpineParam(std::max(aSK, aSEnd));
   for (const occ::handle<ChFiDS_SurfData>& aNew : {aHorn, aLune, aRolled})
