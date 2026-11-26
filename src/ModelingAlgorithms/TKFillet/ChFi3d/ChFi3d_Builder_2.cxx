@@ -3183,9 +3183,10 @@ static bool ChFi3d_LayLipOnEdge(TopOpeBRepDS_DataStructure&                     
 //! that face (or of both): a side whose contact line lies off its face along the whole spine rolls
 //! on the straight edge of that face between the spine and the contact, the other side touching its
 //! plane where it still can, else the arc runs through both far edges. False, theSD untouched,
-//! where the faces are not planes, the spine edge is not straight, the edge is concave, a contact
-//! lies off its face along part of the spine only, both lie on their faces, the new contact leaves
-//! the other face, or the arc passes the plane of either face or of a face beyond a far edge.
+//! where the faces are not planes, the spine edge is not straight, its faces lean neither convex
+//! nor concave, a contact lies off its face along part of the spine only, both lie on their faces,
+//! the new contact leaves the other face, or the arc passes the plane of either face or of a face
+//! beyond a far edge.
 static bool ChFi3d_RollOnFarEdge(TopOpeBRepDS_DataStructure&         theDS,
                                  const ChFiDS_Map&                   theEFMap,
                                  const occ::handle<ChFiDS_SurfData>& theSD,
@@ -5378,6 +5379,11 @@ static bool ChFi3d_PlaneNormal(const TopoDS_Face& theFace, gp_Dir& theNormal)
     return false;
   }
   theNormal = aSurface.Plane().Axis().Direction();
+  // a left-handed frame (a mirrored body) has the normal of its surface, X x Y, against its axis
+  if (!aSurface.Plane().Position().Direct())
+  {
+    theNormal.Reverse();
+  }
   if (theFace.Orientation() == TopAbs_REVERSED)
   {
     theNormal.Reverse();
@@ -6118,18 +6124,25 @@ struct ChFi3d_Bound
   gp_Dir Out;
 };
 
-//! The bound of the plane face beyond theEdge (the other face of theEdge than theFace), added to
-//! theBounds; a face beyond that is no plane adds none.
+//! The bound of the plane face beyond theEdge (the other face of theEdge than theFace), facing away
+//! from theInside, added to theBounds; a face beyond that is no plane adds none.
 static void ChFi3d_BoundBeyond(const ChFiDS_Map&          theEFMap,
                                const TopoDS_Edge&         theEdge,
                                const TopoDS_Face&         theFace,
                                const gp_Pnt&              theAt,
+                               const gp_Pnt&              theInside,
                                std::vector<ChFi3d_Bound>& theBounds)
 {
   const TopoDS_Face aBeyond = ChFi3d_OtherFace(theEFMap, theEdge, theFace);
   gp_Dir            anOut;
   if (!aBeyond.IsNull() && ChFi3d_PlaneNormal(aBeyond, anOut))
   {
+    // the arc stays on the side of the plane beyond E where theFace runs from it (theInside, on the
+    // spine): behind a convex E, in front of a concave one
+    if (gp_Vec(theAt, theInside).Dot(gp_Vec(anOut)) > 0.0)
+    {
+      anOut.Reverse();
+    }
     theBounds.push_back(ChFi3d_Bound{theAt, anOut});
   }
 }
@@ -6298,7 +6311,12 @@ static bool ChFi3d_RollOneSide(TopOpeBRepDS_DataStructure&         theDS,
   }
   std::vector<ChFi3d_Bound> aBounds = {ChFi3d_Bound{theAsk.Contacts[1], theAsk.Outs[1]},
                                        ChFi3d_Bound{theAsk.Contacts[2], theAsk.Outs[2]}};
-  ChFi3d_BoundBeyond(theEFMap, anE, theAsk.Faces[theT], anE0, aBounds);
+  ChFi3d_BoundBeyond(theEFMap,
+                     anE,
+                     theAsk.Faces[theT],
+                     anE0,
+                     ElCLib::Value(ElCLib::Parameter(aSpine.Line(), anE0), aSpine.Line()),
+                     aBounds);
   if (!ChFi3d_ArcWithin(aNew, aR, aU2, aBounds))
   {
     return false;
@@ -6374,8 +6392,18 @@ static bool ChFi3d_RollBothSides(TopOpeBRepDS_DataStructure&         theDS,
   }
   std::vector<ChFi3d_Bound> aBounds = {ChFi3d_Bound{theAsk.Contacts[1], theAsk.Outs[1]},
                                        ChFi3d_Bound{theAsk.Contacts[2], theAsk.Outs[2]}};
-  ChFi3d_BoundBeyond(theEFMap, anEs[1], theAsk.Faces[1], anAts[1], aBounds);
-  ChFi3d_BoundBeyond(theEFMap, anEs[2], theAsk.Faces[2], anAts[2], aBounds);
+  ChFi3d_BoundBeyond(theEFMap,
+                     anEs[1],
+                     theAsk.Faces[1],
+                     anAts[1],
+                     ElCLib::Value(ElCLib::Parameter(aSpine.Line(), anAts[1]), aSpine.Line()),
+                     aBounds);
+  ChFi3d_BoundBeyond(theEFMap,
+                     anEs[2],
+                     theAsk.Faces[2],
+                     anAts[2],
+                     ElCLib::Value(ElCLib::Parameter(aSpine.Line(), anAts[2]), aSpine.Line()),
+                     aBounds);
   if (!ChFi3d_ArcWithin(aNew, aR, aU2, aBounds))
   {
     return false;
@@ -6434,14 +6462,24 @@ static bool ChFi3d_RollOnFarEdge(TopOpeBRepDS_DataStructure&         theDS,
     anAsk.Us[aS]       = aLine->Lin2d().Location().X();
     anAsk.Contacts[aS] = ElSLib::CylinderValue(anAsk.Us[aS], 0.0, anOld, anAsk.Cylinder->Radius());
   }
-  // a convex edge: the axis stands inside the body, behind both faces; the roll of a concave one
-  // (its axis outside, the rounding adding material) is not laid here
+  // a convex edge: the axis inside the body, behind both faces; a concave one: the axis in the air,
+  // in front of both, the arc then kept in front of both, so their bounds are turned; a mixed lean
+  // is no roll
+  int aBehind = 0, anAhead = 0;
   for (const int aS : {1, 2})
   {
-    if (gp_Vec(anAsk.Contacts[aS], anOld.Location()).Dot(gp_Vec(anAsk.Outs[aS])) >= 0.0)
-    {
-      return false;
-    }
+    const double aLean = gp_Vec(anAsk.Contacts[aS], anOld.Location()).Dot(gp_Vec(anAsk.Outs[aS]));
+    aBehind += aLean < 0.0 ? 1 : 0;
+    anAhead += aLean > 0.0 ? 1 : 0;
+  }
+  if (anAhead == 2)
+  {
+    anAsk.Outs[1].Reverse();
+    anAsk.Outs[2].Reverse();
+  }
+  else if (aBehind != 2)
+  {
+    return false;
   }
   // the contact line of a side carried to the start, the middle and the end of the spine
   const auto aStands = [&](const int theS) {

@@ -3258,9 +3258,9 @@ TEST(BRepFilletAPI_MakeFilletTest, AStraightLawOfTheRadiusTakesExactlyTheSection
 // A rounding kept on its edge wider than its face rolls on the far edge: the ball touches the
 // other face and rolls along the far edge of the narrow one, the narrow face eaten whole; past both
 // far edges the arc runs through both. Each of the four parallel edges of a box is rounded alone,
-// on the box and on a copy turned 0.7 rad, and comes out sound with the volume kept that the
-// closed form gives, A = (R + w) s / 2 - R^2 acos((R - w) / R) / 2 (s^2 = R^2 - (R - w)^2) per
-// unit of length, one cylinder of R and the faces counted.
+// on the box and on copies turned 0.7 rad, mirrored, and mirrored and turned, and comes out sound
+// with the volume kept that the closed form gives, A = (R + w) s / 2 - R^2 acos((R - w) / R) / 2
+// (s^2 = R^2 - (R - w)^2) per unit of length, one cylinder of R and the faces counted.
 TEST(BRepFilletAPI_MakeFilletTest, FilletKeptOnItsEdgeWiderThanItsFaceRollsOnTheFarEdge)
 {
   struct Row
@@ -3289,16 +3289,21 @@ TEST(BRepFilletAPI_MakeFilletTest, FilletKeptOnItsEdgeWiderThanItsFaceRollsOnThe
   };
   gp_Trsf aTurn;
   aTurn.SetRotation(gp_Ax1(gp::Origin(), gp_Dir(1.0, 1.0, 1.0)), 0.7);
+  gp_Trsf aMirror;
+  aMirror.SetMirror(gp_Ax2(gp::Origin(), gp::DX()));
+  const gp_Trsf aCopies[4]    = {gp_Trsf(), aTurn, aMirror, aTurn * aMirror};
+  const char*   aCopyNames[4] = {"", ", turned", ", mirrored", ", mirrored and turned"};
   for (const Row& aRow : aRows)
   {
-    for (const bool isTurned : {false, true})
+    for (int aCopy = 0; aCopy < 4; ++aCopy)
     {
+      const bool   isTurned = aCopy != 0;
       TopoDS_Shape aBox    = BRepPrimAPI_MakeBox(aRow.dx, aRow.dy, aRow.dz).Shape();
       gp_Dir       anAlong = aRow.along;
       if (isTurned)
       {
-        aBox    = BRepBuilderAPI_Transform(aBox, aTurn, true).Shape();
-        anAlong = anAlong.Transformed(aTurn);
+        aBox    = BRepBuilderAPI_Transform(aBox, aCopies[aCopy], true).Shape();
+        anAlong = anAlong.Transformed(aCopies[aCopy]);
       }
       int anEdges = 0;
       for (TopExp_Explorer anExp(aBox, TopAbs_EDGE); anExp.More(); anExp.Next())
@@ -3309,8 +3314,8 @@ TEST(BRepFilletAPI_MakeFilletTest, FilletKeptOnItsEdgeWiderThanItsFaceRollsOnThe
           continue;
         }
         ++anEdges;
-        const std::string aCase = std::string(aRow.name) + (isTurned ? ", turned" : "") + ", edge "
-                                  + std::to_string(anEdges);
+        const std::string aCase =
+          std::string(aRow.name) + aCopyNames[aCopy] + ", edge " + std::to_string(anEdges);
         BRepFilletAPI_MakeFillet aFillet(aBox);
         aFillet.SetOverflow(ChFi3d_KeepEdge);
         aFillet.Add(aRow.radius, TopoDS::Edge(anExp.Current()));
@@ -3351,6 +3356,122 @@ TEST(BRepFilletAPI_MakeFilletTest, FilletKeptOnItsEdgeWiderThanItsFaceRollsOnThe
       aFillet.Add(2.02, TopoDS::Edge(anExp.Current()));
       aFillet.Build();
       EXPECT_FALSE(aFillet.IsDone()) << "kept on its surface, the wall's edge R2.02";
+    }
+  }
+}
+
+// A rounding kept on its concave edge wider than its face rolls on the far edge from the air: a
+// block 20 x 10 x 10 (X x Y x Z) with a slot w wide and h deep along Y across its top, centred at
+// x = 10. A bottom edge rounded R past the bottom or past the wall touches the other face and rolls
+// on the far edge of the narrow one; past both it runs from the top of the wall to the far bottom
+// edge, the wall beyond untouched. The fill is the mirror of a convex removal: the volume kept is
+// (200 - w h) 10 + 10 A, A of the closed form. Each edge alone, on the block, mirrored, turned 0.7
+// rad, and mirrored and turned; the edges of the tops of the walls, convex with a concave far edge,
+// roll likewise.
+TEST(BRepFilletAPI_MakeFilletTest,
+     FilletKeptOnItsConcaveEdgeWiderThanItsFaceRollsOnTheFarEdgeFromTheAir)
+{
+  enum class Edge
+  {
+    Bottom,
+    WallTop
+  };
+
+  struct Row
+  {
+    const char* name;
+    double      width, depth;
+    Edge        edge;
+    double      radius;
+    double      kept;
+    int         faces;
+  };
+
+  const Row aRows[] = {
+    {"4x3, a bottom edge, R2.01", 4.0, 3.0, Edge::Bottom, 2.01, 1888.670129, 11},
+    {"4x3, a bottom edge, R3, the wall eaten to a line",
+     4.0,
+     3.0,
+     Edge::Bottom,
+     3.0,
+     1899.314165,
+     10},
+    {"4x3, a bottom edge, R3.5", 4.0, 3.0, Edge::Bottom, 3.5, 1905.152066, 10},
+    {"4x3, a bottom edge, R4.01", 4.0, 3.0, Edge::Bottom, 4.01, 1910.197446, 10},
+    {"4x3, a bottom edge, R5", 4.0, 3.0, Edge::Bottom, 5.0, 1917.353482, 9},
+    {"4x3, a bottom edge, R10", 4.0, 3.0, Edge::Bottom, 10.0, 1929.381204, 9},
+    {"2x3, a bottom edge, R2.5", 2.0, 3.0, Edge::Bottom, 2.5, 1952.318569, 10},
+    {"2x3, a bottom edge, R3.25", 2.0, 3.0, Edge::Bottom, 3.25, 1956.642225, 9},
+    {"2x3, a bottom edge, R5", 2.0, 3.0, Edge::Bottom, 5.0, 1961.860113, 9},
+    {"4x5, a bottom edge, R4.5", 4.0, 5.0, Edge::Bottom, 4.5, 1842.295928, 10},
+    {"6x5, a bottom edge, R8", 6.0, 5.0, Edge::Bottom, 8.0, 1796.287373, 9},
+    {"4x3, the top of a wall, R3.5", 4.0, 3.0, Edge::WallTop, 3.5, 1854.847934, 10},
+    {"4x3, the top of a wall, R5", 4.0, 3.0, Edge::WallTop, 5.0, 1841.606907, 10},
+  };
+  gp_Trsf aTurn;
+  aTurn.SetRotation(gp_Ax1(gp::Origin(), gp_Dir(1.0, 2.0, 3.0)), 0.7);
+  gp_Trsf aMirror;
+  aMirror.SetMirror(gp_Ax2(gp::Origin(), gp::DX()));
+  const gp_Trsf aCopies[4]    = {gp_Trsf(), aMirror, aTurn, aTurn * aMirror};
+  const char*   aCopyNames[4] = {"", ", mirrored", ", turned", ", mirrored and turned"};
+  for (const Row& aRow : aRows)
+  {
+    const double       aLeft   = 10.0 - aRow.width / 2.0;
+    const double       aRight  = 10.0 + aRow.width / 2.0;
+    const double       aBottom = 10.0 - aRow.depth;
+    const TopoDS_Shape aSlotted =
+      BRepAlgoAPI_Cut(
+        BRepPrimAPI_MakeBox(20.0, 10.0, 10.0).Shape(),
+        BRepPrimAPI_MakeBox(gp_Pnt(aLeft, -1.0, aBottom), gp_Pnt(aRight, 11.0, 11.0)).Shape())
+        .Shape();
+    // the two edges asked, by where their middles stand before a copy
+    const double aZ          = aRow.edge == Edge::Bottom ? aBottom : 10.0;
+    const gp_Pnt aMiddles[2] = {gp_Pnt(aLeft, 5.0, aZ), gp_Pnt(aRight, 5.0, aZ)};
+    for (int aCopy = 0; aCopy < 4; ++aCopy)
+    {
+      const TopoDS_Shape aBody = BRepBuilderAPI_Transform(aSlotted, aCopies[aCopy], true).Shape();
+      for (const gp_Pnt& aMiddle : aMiddles)
+      {
+        const gp_Pnt      aThere = aMiddle.Transformed(aCopies[aCopy]);
+        const std::string aCase =
+          std::string(aRow.name) + aCopyNames[aCopy] + " at x " + std::to_string(aMiddle.X());
+        TopoDS_Edge anEdge;
+        for (TopExp_Explorer anExp(aBody, TopAbs_EDGE); anExp.More() && anEdge.IsNull();
+             anExp.Next())
+        {
+          BRepAdaptor_Curve aCurve(TopoDS::Edge(anExp.Current()));
+          if (aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()))
+                .Distance(aThere)
+              < 1.e-7)
+          {
+            anEdge = TopoDS::Edge(anExp.Current());
+          }
+        }
+        ASSERT_FALSE(anEdge.IsNull()) << aCase;
+        BRepFilletAPI_MakeFillet aFillet(aBody);
+        aFillet.SetOverflow(ChFi3d_KeepEdge);
+        aFillet.Add(aRow.radius, anEdge);
+        aFillet.Build();
+        ASSERT_TRUE(aFillet.IsDone()) << aCase;
+        const TopoDS_Shape& aMade = aFillet.Shape();
+        EXPECT_TRUE(BRepCheck_Analyzer(aMade).IsValid()) << aCase;
+        GProp_GProps aProps;
+        BRepGProp::VolumeProperties(aMade, aProps);
+        EXPECT_NEAR(aProps.Mass(), aRow.kept, 1.e-6) << aCase;
+        int aFaces = 0, aCylinders = 0;
+        for (TopExp_Explorer aFace(aMade, TopAbs_FACE); aFace.More(); aFace.Next())
+        {
+          ++aFaces;
+          BRepAdaptor_Surface aSurface(TopoDS::Face(aFace.Current()));
+          if (aSurface.GetType() == GeomAbs_Cylinder
+              && std::abs(aSurface.Cylinder().Radius() - aRow.radius) < 1.e-9)
+          {
+            ++aCylinders;
+          }
+        }
+        EXPECT_EQ(aFaces, aRow.faces) << aCase;
+        EXPECT_EQ(aCylinders, 1) << aCase;
+      }
     }
   }
 }
