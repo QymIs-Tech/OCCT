@@ -3195,6 +3195,21 @@ static bool ChFi3d_RollOnFarEdge(TopOpeBRepDS_DataStructure&         theDS,
                                  const TopoDS_Edge&                  theSpineEdge,
                                  ChFi3d_FaceTools&                   theTools);
 
+//! KEPT ON ITS SURFACE, A ROUNDING WIDER THAN ITS FACE ALONG THE WHOLE SPINE is cut by the plane
+//! face beyond the far edge of that face: the cylinder stays tangent to both planes, its side T
+//! laid on the face B beyond the straight far edge E of T along the line the cylinder crosses B at;
+//! T is eaten whole. theSide and theBeyond tell the side laid again and B; false, theSD untouched,
+//! where the faces are not planes, the edge not straight or not convex, both or neither contact lie
+//! off, B is no plane along the spine, or the crossing lies off B.
+static bool ChFi3d_CutOnFaceBeyond(TopOpeBRepDS_DataStructure&         theDS,
+                                   const ChFiDS_Map&                   theEFMap,
+                                   const occ::handle<ChFiDS_SurfData>& theSD,
+                                   const TopoDS_Face&                  theF1,
+                                   const TopoDS_Face&                  theF2,
+                                   const TopoDS_Edge&                  theSpineEdge,
+                                   int&                                theSide,
+                                   TopoDS_Face&                        theBeyond);
+
 void ChFi3d_Builder::PerformSetOfKPart(occ::handle<ChFiDS_Stripe>& Stripe, const bool Simul)
 {
   TopOpeBRepDS_DataStructure&      DStr  = myDS->ChangeDS();
@@ -3279,6 +3294,28 @@ void ChFi3d_Builder::PerformSetOfKPart(occ::handle<ChFiDS_Stripe>& Stripe, const
                                HS2->Face(),
                                Spine->Edges(iedge),
                                myFaceTools);
+        }
+        else
+        {
+          // kept on its surface and wider than a face along the whole spine, it is cut by the face
+          // beyond that face's far edge, which the side cut is then hatched on
+          int         aSide = 0;
+          TopoDS_Face aBeyond;
+          if (ChFi3d_CutOnFaceBeyond(DStr,
+                                     myEFMap,
+                                     SD,
+                                     HS1->Face(),
+                                     HS2->Face(),
+                                     Spine->Edges(iedge),
+                                     aSide,
+                                     aBeyond))
+          {
+            occ::handle<BRepAdaptor_Surface>&      aHS  = aSide == 1 ? HS1 : HS2;
+            occ::handle<BRepTopAdaptor_TopolTool>& anIt = aSide == 1 ? It1 : It2;
+            aHS                                         = new BRepAdaptor_Surface(aBeyond);
+            const occ::handle<Adaptor3d_Surface>& aHSon = aHS;
+            anIt->Initialize(aHSon);
+          }
         }
         return true;
       };
@@ -6535,4 +6572,236 @@ static bool ChFi3d_RollOnFarEdge(TopOpeBRepDS_DataStructure&         theDS,
   return ChFi3d_RollOneSide(theDS, theEFMap, theSD, anAsk, 1)
          || ChFi3d_RollOneSide(theDS, theEFMap, theSD, anAsk, 2)
          || ChFi3d_RollBothSides(theDS, theEFMap, theSD, anAsk);
+}
+
+//=================================================================================================
+
+static bool ChFi3d_CutOnFaceBeyond(TopOpeBRepDS_DataStructure&         theDS,
+                                   const ChFiDS_Map&                   theEFMap,
+                                   const occ::handle<ChFiDS_SurfData>& theSD,
+                                   const TopoDS_Face&                  theF1,
+                                   const TopoDS_Face&                  theF2,
+                                   const TopoDS_Edge&                  theSpineEdge,
+                                   int&                                theSide,
+                                   TopoDS_Face&                        theBeyond)
+{
+  const occ::handle<Geom_CylindricalSurface> aCyl =
+    occ::down_cast<Geom_CylindricalSurface>(theDS.Surface(theSD->Surf()).Surface());
+  TopoDS_Face       aFaces[3] = {TopoDS_Face(), theF1, theF2};
+  gp_Dir            anOuts[3];
+  BRepAdaptor_Curve aSpine(theSpineEdge);
+  if (aCyl.IsNull() || aSpine.GetType() != GeomAbs_Line || !ChFi3d_PlaneNormal(theF1, anOuts[1])
+      || !ChFi3d_PlaneNormal(theF2, anOuts[2]))
+  {
+    return false;
+  }
+  const double aR    = aCyl->Radius();
+  const gp_Ax3 anOld = aCyl->Position();
+  const gp_Dir anA   = anOld.Direction();
+  const gp_Pnt aC0   = anOld.Location();
+  double       aUs[3];
+  gp_Pnt       aContacts[3];
+  for (const int aS : {1, 2})
+  {
+    const occ::handle<Geom2d_Line> aLine =
+      occ::down_cast<Geom2d_Line>(theSD->Interference(aS).PCurveOnSurf());
+    if (aLine.IsNull())
+    {
+      return false;
+    }
+    aUs[aS]       = aLine->Lin2d().Location().X();
+    aContacts[aS] = ElSLib::CylinderValue(aUs[aS], 0.0, anOld, aR);
+    // convex only: the axis behind both faces
+    if (gp_Vec(aContacts[aS], aC0).Dot(gp_Vec(anOuts[aS])) >= 0.0)
+    {
+      return false;
+    }
+  }
+  // the side whose contact line lies off its face at the start, the middle and the end of the spine
+  const auto anOffs = [&](const int theS) {
+    int anOff = 0;
+    for (const double aShare : {0.0, 0.5, 1.0})
+    {
+      const gp_Pnt aSpineAt = aSpine.Value(
+        aSpine.FirstParameter() + aShare * (aSpine.LastParameter() - aSpine.FirstParameter()));
+      const gp_Pnt aThere = aContacts[theS].Translated(
+        gp_Vec(anA) * gp_Vec(aContacts[theS], aSpineAt).Dot(gp_Vec(anA)));
+      if (BRepClass_FaceClassifier(aFaces[theS], aThere, Precision::Confusion()).State()
+          == TopAbs_OUT)
+      {
+        ++anOff;
+      }
+    }
+    return anOff;
+  };
+  const int anOff1 = anOffs(1), anOff2 = anOffs(2);
+  int       aT = 0;
+  if (anOff1 == 3 && anOff2 == 0)
+  {
+    aT = 1;
+  }
+  else if (anOff2 == 3 && anOff1 == 0)
+  {
+    aT = 2;
+  }
+  else
+  {
+    return false;
+  }
+  const int   aF = 3 - aT;
+  TopoDS_Edge anE;
+  gp_Pnt      anE0;
+  if (!ChFi3d_FarEdgeOf(aFaces[aT], theSpineEdge, anA, aContacts[aT], aC0, anE, anE0)
+      || aSpine.Line().Distance(anE0)
+           >= aSpine.Line().Distance(aContacts[aT]) - Precision::Confusion())
+  {
+    return false;
+  }
+  // the section circle about C0 in the frame whose u = 0 is the contact on F
+  gp_Ax3 aFrame(aC0, anA, gp_Dir(gp_Vec(aC0, aContacts[aF])));
+  double aUT = 0.0, aVT = 0.0;
+  ElSLib::CylinderParameters(aFrame, aR, aContacts[aT], aUT, aVT);
+  if (aUT > M_PI)
+  {
+    aFrame.YReverse();
+    ElSLib::CylinderParameters(aFrame, aR, aContacts[aT], aUT, aVT);
+  }
+  const gp_Pnt aSpineMid = aSpine.Value(0.5 * (aSpine.FirstParameter() + aSpine.LastParameter()));
+  // the faces beyond, one far edge after another: the first whose plane the arc crosses inside it
+  TopoDS_Face   aB;
+  gp_Dir        aBOut;
+  gp_Pnt        aCrossAt;
+  TopoDS_Face   aCur      = aFaces[aT];
+  TopoDS_Edge   aCurE     = anE;
+  constexpr int aMaxSteps = 4;
+  for (int aStep = 0; aStep < aMaxSteps && aB.IsNull(); ++aStep)
+  {
+    const TopoDS_Face aNext = ChFi3d_OtherFace(theEFMap, aCurE, aCur);
+    gp_Dir            aNextOut;
+    if (aNext.IsNull() || !ChFi3d_PlaneNormal(aNext, aNextOut)
+        || std::abs(gp_Vec(aNextOut).Dot(gp_Vec(anA))) > Precision::Angular())
+    {
+      return false;
+    }
+    // the circle crosses the plane where d(C0) + R (cos u X.n + sin u Y.n) = 0; the first from F
+    const gp_Pln aPlane(BRepAdaptor_Surface(aNext).Plane());
+    const double aD0    = gp_Vec(aPlane.Location(), aC0).Dot(gp_Vec(aNextOut));
+    const double aXn    = gp_Vec(aFrame.XDirection()).Dot(gp_Vec(aNextOut));
+    const double aYn    = gp_Vec(aFrame.YDirection()).Dot(gp_Vec(aNextOut));
+    const double anAmp  = std::hypot(aXn, aYn);
+    double       aCross = RealLast();
+    if (anAmp * aR >= std::abs(aD0))
+    {
+      const double aPhi   = std::atan2(aYn, aXn);
+      const double anAcos = std::acos(-aD0 / (aR * anAmp));
+      for (const double aU0 : {aPhi + anAcos, aPhi - anAcos})
+      {
+        double aU = aU0;
+        while (aU < 0.0)
+        {
+          aU += 2.0 * M_PI;
+        }
+        while (aU >= 2.0 * M_PI)
+        {
+          aU -= 2.0 * M_PI;
+        }
+        if (aU > Precision::Angular() && aU < aUT - Precision::Angular())
+        {
+          aCross = std::min(aCross, aU);
+        }
+      }
+    }
+    if (aCross != RealLast())
+    {
+      const gp_Pnt anAt = ElSLib::CylinderValue(aCross, 0.0, aFrame, aR);
+      const gp_Pnt anAtMid =
+        anAt.Translated(gp_Vec(anA) * gp_Vec(anAt, aSpineMid).Dot(gp_Vec(anA)));
+      if (BRepClass_FaceClassifier(aNext, anAtMid, Precision::Confusion()).State() != TopAbs_OUT)
+      {
+        aB       = aNext;
+        aBOut    = aNextOut;
+        aCrossAt = anAt;
+        break;
+      }
+    }
+    // not crossed inside it: that face is eaten too, the walk goes on over its other edge along the
+    // spine
+    TopoDS_Edge anOther;
+    int         aCount = 0;
+    for (TopExp_Explorer anExp(aNext, TopAbs_EDGE); anExp.More(); anExp.Next())
+    {
+      const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+      if (anEdge.IsSame(aCurE))
+      {
+        continue;
+      }
+      BRepAdaptor_Curve aCurve(anEdge);
+      if (aCurve.GetType() == GeomAbs_Line
+          && aCurve.Line().Direction().IsParallel(anA, Precision::Angular()))
+      {
+        anOther = anEdge;
+        ++aCount;
+      }
+    }
+    if (aCount != 1)
+    {
+      return false;
+    }
+    aCur  = aNext;
+    aCurE = anOther;
+  }
+  if (aB.IsNull())
+  {
+    return false;
+  }
+  // the arc from F to the crossing stays behind the plane of F, of T and of the face beyond E
+  std::vector<ChFi3d_Bound> aBounds = {ChFi3d_Bound{aContacts[1], anOuts[1]},
+                                       ChFi3d_Bound{aContacts[2], anOuts[2]}};
+  // the material keeps the side of B its face T runs from: B's own outward normal turned to it
+  gp_Dir aBKeep = aBOut;
+  if (gp_Vec(aCrossAt, aContacts[aF]).Dot(gp_Vec(aBKeep)) > 0.0)
+  {
+    aBKeep.Reverse();
+  }
+  aBounds.push_back(ChFi3d_Bound{aCrossAt, aBKeep});
+  // KPart frame: side 1 at u = 0, side 2 at u in (0, pi)
+  const gp_Pnt aSide1At = aT == 1 ? aCrossAt : aContacts[aF];
+  const gp_Pnt aSide2At = aT == 1 ? aContacts[aF] : aCrossAt;
+  gp_Ax3       aNew(aC0, anA, gp_Dir(gp_Vec(aC0, aSide1At)));
+  double       aU2 = 0.0, aV2 = 0.0;
+  ElSLib::CylinderParameters(aNew, aR, aSide2At, aU2, aV2);
+  if (aU2 > M_PI)
+  {
+    aNew.YReverse();
+    ElSLib::CylinderParameters(aNew, aR, aSide2At, aU2, aV2);
+  }
+  if (!ChFi3d_ArcWithin(aNew, aR, aU2, aBounds))
+  {
+    return false;
+  }
+  const double aUOf[3] = {0.0, 0.0, aU2};
+  ChFi3d_LayRoll(theDS, theSD, aCyl, aUs[1], new Geom_CylindricalSurface(aNew, aR), 0.0);
+  ChFi3d_LaySideOnLine(theDS, theSD, aF, aFaces[aF], aContacts[aF], anA, aUOf[aF]);
+  ChFi3d_LaySideOnLine(theDS, theSD, aT, aB, aCrossAt, anA, aUOf[aT]);
+  // the transition on B: the part of B kept lies away from the material taken off, which is on the
+  // side of the crossing away from the axis
+  ChFiDS_FaceInterference& anFI = theSD->ChangeInterference(aT);
+  anFI.SetTransition(ChFi3d_KeptTransition(aB,
+                                           theDS.Curve(anFI.LineIndex()).Curve(),
+                                           anFI.PCurveOnFace(),
+                                           0.0,
+                                           gp_Vec(aC0, aCrossAt)));
+  if (aT == 1)
+  {
+    theSD->ChangeIndexOfS1(theDS.AddShape(aB));
+    theSD->SetIndexOfC1(0);
+  }
+  else
+  {
+    theSD->ChangeIndexOfS2(theDS.AddShape(aB));
+    theSD->SetIndexOfC2(0);
+  }
+  theSide   = aT;
+  theBeyond = aB;
+  return true;
 }

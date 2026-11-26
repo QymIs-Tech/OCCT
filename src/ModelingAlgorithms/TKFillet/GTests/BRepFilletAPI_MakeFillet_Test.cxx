@@ -3348,7 +3348,7 @@ TEST(BRepFilletAPI_MakeFilletTest, FilletKeptOnItsEdgeWiderThanItsFaceRollsOnThe
       EXPECT_EQ(anEdges, 4) << aRow.name;
     }
   }
-  // kept on its surface the wall's edge R2.02 has no face to run on past its top: refused
+  // kept on its surface the wall's edge R2.02 is cut by the back face, beyond the top it eats
   const TopoDS_Shape aWall = BRepPrimAPI_MakeBox(20.0, 2.0, 10.0).Shape();
   for (TopExp_Explorer anExp(aWall, TopAbs_EDGE); anExp.More(); anExp.Next())
   {
@@ -3360,7 +3360,12 @@ TEST(BRepFilletAPI_MakeFilletTest, FilletKeptOnItsEdgeWiderThanItsFaceRollsOnThe
       aFillet.SetOverflow(ChFi3d_KeepSurface);
       aFillet.Add(2.02, TopoDS::Edge(anExp.Current()));
       aFillet.Build();
-      EXPECT_FALSE(aFillet.IsDone()) << "kept on its surface, the wall's edge R2.02";
+      ASSERT_TRUE(aFillet.IsDone()) << "kept on its surface, the wall's edge R2.02";
+      EXPECT_TRUE(BRepCheck_Analyzer(aFillet.Shape()).IsValid());
+      GProp_GProps aProps;
+      BRepGProp::VolumeProperties(aFillet.Shape(), aProps);
+      EXPECT_NEAR(aProps.Mass(), 382.486786520, 1.e-6)
+        << "kept on its surface, the wall's edge R2.02";
     }
   }
 }
@@ -3820,4 +3825,84 @@ TEST(BRepFilletAPI_MakeFilletTest, AFaceBeyondAFaceARoundingEatsWholeIsTheImageO
     isInResult = isInResult || anExp.Current().IsSame(anImages.First());
   }
   EXPECT_TRUE(isInResult);
+}
+
+// A fillet kept on its surface wider than its face is cut by the face beyond: the ball stays
+// tangent to both planes, the face it is wider than is eaten whole, and the cylinder is cut by the
+// face beyond that face's far edge. A ledge 20 long (an L of a plate 9 thick with a lip 2 deep and
+// 1 high) rounded R3 at the top edge of the lip's front keeps 1840 - 20 (6 - (P(3) - P(1))), P(u) =
+// u sqrt(9 - u^2) / 2 + 4.5 asin(u / 3): the back of the lip cut at z = 7 + sqrt 8. A wall 20 x 2 x
+// 10 at R2.02 keeps 382.486786520. Each on the body and turned 0.7 rad.
+TEST(BRepFilletAPI_MakeFilletTest, AFilletKeptOnItsSurfaceWiderThanItsFaceIsCutByTheFaceBeyond)
+{
+  const auto aPrimitive = [](const double theU) {
+    return 0.5 * theU * std::sqrt(9.0 - theU * theU) + 4.5 * std::asin(theU / 3.0);
+  };
+  BRepBuilderAPI_MakePolygon anL;
+  for (const gp_Pnt& aCorner : {gp_Pnt(0, 0, 0),
+                                gp_Pnt(10, 0, 0),
+                                gp_Pnt(10, 9, 0),
+                                gp_Pnt(2, 9, 0),
+                                gp_Pnt(2, 10, 0),
+                                gp_Pnt(0, 10, 0)})
+  {
+    anL.Add(aCorner);
+  }
+  anL.Close();
+  const TopoDS_Shape aLedge =
+    BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(anL.Wire()).Face(), gp_Vec(0, 0, 20)).Shape();
+
+  struct Row
+  {
+    const char*  name;
+    TopoDS_Shape body;
+    gp_Pnt       middle;
+    double       radius;
+    double       kept;
+  };
+
+  const Row aRows[] = {
+    {"the ledge R3",
+     aLedge,
+     gp_Pnt(0, 10, 10),
+     3.0,
+     1840.0 - 20.0 * (6.0 - (aPrimitive(3.0) - aPrimitive(1.0)))},
+    {"the wall R2.02",
+     BRepPrimAPI_MakeBox(20.0, 2.0, 10.0).Shape(),
+     gp_Pnt(10, 0, 10),
+     2.02,
+     382.486786520},
+  };
+  gp_Trsf aTurn;
+  aTurn.SetRotation(gp_Ax1(gp::Origin(), gp_Dir(1.0, 2.0, 3.0)), 0.7);
+  for (const Row& aRow : aRows)
+  {
+    for (const bool isTurned : {false, true})
+    {
+      const TopoDS_Shape aBody =
+        BRepBuilderAPI_Transform(aRow.body, isTurned ? aTurn : gp_Trsf(), true).Shape();
+      const gp_Pnt      aThere = aRow.middle.Transformed(isTurned ? aTurn : gp_Trsf());
+      const std::string aCase  = std::string(aRow.name) + (isTurned ? ", turned" : "");
+      TopoDS_Edge       anEdge;
+      for (TopExp_Explorer anExp(aBody, TopAbs_EDGE); anExp.More() && anEdge.IsNull(); anExp.Next())
+      {
+        BRepAdaptor_Curve aCurve(TopoDS::Edge(anExp.Current()));
+        if (aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter())).Distance(aThere)
+            < 1.e-7)
+        {
+          anEdge = TopoDS::Edge(anExp.Current());
+        }
+      }
+      ASSERT_FALSE(anEdge.IsNull()) << aCase;
+      BRepFilletAPI_MakeFillet aFillet(aBody);
+      aFillet.SetOverflow(ChFi3d_KeepSurface);
+      aFillet.Add(aRow.radius, anEdge);
+      aFillet.Build();
+      ASSERT_TRUE(aFillet.IsDone()) << aCase;
+      EXPECT_TRUE(BRepCheck_Analyzer(aFillet.Shape()).IsValid()) << aCase;
+      GProp_GProps aProps;
+      BRepGProp::VolumeProperties(aFillet.Shape(), aProps);
+      EXPECT_NEAR(aProps.Mass(), aRow.kept, 1.e-6) << aCase;
+    }
+  }
 }
