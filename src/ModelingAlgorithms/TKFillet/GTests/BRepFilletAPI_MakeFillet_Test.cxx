@@ -3847,10 +3847,22 @@ TEST(BRepFilletAPI_MakeFilletTest, AFaceBeyondAFaceARoundingEatsWholeIsTheImageO
 // u sqrt(9 - u^2) / 2 + 4.5 asin(u / 3): the back of the lip cut at y = 7 + sqrt 8. A wall 20 x 2 x
 // 10 at R2.02 keeps 382.486786520. Wider than both its faces, each side is cut by the face beyond
 // its own far edge: a block of 10 rounded R12 at its top front edge keeps 693.204929892, a plate 40
-// x 30 x 10 at R31 5908.986715037 - the body inside the cylinder, the common of the two. Each on
-// the body, turned 0.7 rad and mirrored.
+// x 30 x 10 at R31 5908.986715037 - the body inside the cylinder, the common of the two. A concave
+// edge fills from the air likewise: the bottom of a slot cut 2 wide and 3 deep from x = 8 in a
+// block 20 x 10 x 10, rounded R2.5 past the bottom, is cut by the opposite wall and keeps
+// 1953.328774169, a slot 3 x 5 at R3.5 1876.229017617 - the body with the rectangle between the
+// wall, the bottom and the opposite wall less the disc of the ball. Each on the body, turned 0.7
+// rad and mirrored.
 TEST(BRepFilletAPI_MakeFilletTest, AFilletKeptOnItsSurfaceWiderThanItsFaceIsCutByTheFaceBeyond)
 {
+  // a block 20 x 10 x 10 with a slot theWidth wide and theDepth deep cut from x = 8 along y
+  const auto slotted = [](const double theWidth, const double theDepth) {
+    return BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(20.0, 10.0, 10.0).Shape(),
+                           BRepPrimAPI_MakeBox(gp_Pnt(8.0, -1.0, 10.0 - theDepth),
+                                               gp_Pnt(8.0 + theWidth, 11.0, 11.0))
+                             .Shape())
+      .Shape();
+  };
   const auto aPrimitive = [](const double theU) {
     return 0.5 * theU * std::sqrt(9.0 - theU * theU) + 4.5 * std::asin(theU / 3.0);
   };
@@ -3893,6 +3905,16 @@ TEST(BRepFilletAPI_MakeFilletTest, AFilletKeptOnItsSurfaceWiderThanItsFaceIsCutB
      gp_Pnt(5, 0, 10),
      12.0,
      693.204929892},
+    {"the slot 2 x 3 R2.5, past its bottom",
+     slotted(2.0, 3.0),
+     gp_Pnt(8, 5, 7),
+     2.5,
+     1953.328774169},
+    {"the slot 3 x 5 R3.5, past its bottom",
+     slotted(3.0, 5.0),
+     gp_Pnt(8, 5, 5),
+     3.5,
+     1876.229017617},
     {"the plate R31, past both far edges",
      BRepPrimAPI_MakeBox(40.0, 30.0, 10.0).Shape(),
      gp_Pnt(20, 0, 10),

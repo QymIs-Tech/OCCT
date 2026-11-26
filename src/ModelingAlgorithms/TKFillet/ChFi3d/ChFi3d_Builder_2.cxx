@@ -3282,10 +3282,12 @@ struct ChFi3d_CutSides
 //! laid on the face B beyond the straight far edge E of T along the line the cylinder crosses B at;
 //! T is eaten whole. Wider than both faces, each side is so cut by the face beyond its own far edge
 //! and both faces are eaten: a block of 10 rounded R12 at its top front edge keeps 693.204929892,
-//! the block inside the cylinder, cut by its bottom and its back. theCut tells the faces beyond;
-//! false, theSD untouched, where the faces are not planes, the edge not straight or not convex, no
-//! contact lies off along the whole spine or one lies off in part, a face beyond is no plane along
-//! the spine, or a crossing lies off it.
+//! the block inside the cylinder, cut by its bottom and its back. A concave edge fills from the air
+//! likewise, the bounds of its faces turned, and eats no face: the bottom of a slot 2 x 3 rounded
+//! R2.5 past it is cut by the opposite wall. theCut tells the faces beyond; false, theSD untouched,
+//! where the faces are not planes, the edge not straight or leaning both ways, no contact lies off
+//! along the whole spine or one lies off in part, a face beyond is no plane along the spine, or a
+//! crossing lies off it (a concave fill would have that face grow over the slot).
 static bool ChFi3d_CutOnFaceBeyond(TopOpeBRepDS_DataStructure&         theDS,
                                    const ChFiDS_Map&                   theEFMap,
                                    const occ::handle<ChFiDS_SurfData>& theSD,
@@ -6877,11 +6879,26 @@ static bool ChFi3d_CutOnFaceBeyond(TopOpeBRepDS_DataStructure&         theDS,
     }
     aUs[aS]       = aLine->Lin2d().Location().X();
     aContacts[aS] = ElSLib::CylinderValue(aUs[aS], 0.0, anOld, aR);
-    // convex only: the axis behind both faces
-    if (gp_Vec(aContacts[aS], aC0).Dot(gp_Vec(anOuts[aS])) >= 0.0)
-    {
-      return false;
-    }
+  }
+  // a convex edge: the axis inside the body, behind both faces; a concave one: the axis in the air,
+  // in front of both, the arc then kept in front of both, so their bounds are turned; a mixed lean
+  // is no such cut
+  int aBehind = 0, anAhead = 0;
+  for (const int aS : {1, 2})
+  {
+    const double aLean = gp_Vec(aContacts[aS], aC0).Dot(gp_Vec(anOuts[aS]));
+    aBehind += aLean < 0.0 ? 1 : 0;
+    anAhead += aLean > 0.0 ? 1 : 0;
+  }
+  const bool isConcave = anAhead == 2;
+  if (isConcave)
+  {
+    anOuts[1].Reverse();
+    anOuts[2].Reverse();
+  }
+  else if (aBehind != 2)
+  {
+    return false;
   }
   // the side whose contact line lies off its face at the start, the middle and the end of the spine
   const auto anOffs = [&](const int theS) {
@@ -6995,7 +7012,12 @@ static bool ChFi3d_CutOnFaceBeyond(TopOpeBRepDS_DataStructure&         theDS,
         }
       }
       // not crossed inside it: that face is eaten too, the walk goes on over its other edge along
-      // the spine
+      // the spine; a fill of a concave edge eats no face, it adds material: crossed outside, it is
+      // no cut
+      if (isConcave)
+      {
+        return aFound;
+      }
       TopoDS_Edge anOther;
       int         aCount = 0;
       for (TopExp_Explorer anExp(aNext, TopAbs_EDGE); anExp.More(); anExp.Next())
