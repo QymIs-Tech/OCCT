@@ -3297,18 +3297,22 @@ TEST(BRepFilletAPI_MakeFilletTest, FilletKeptOnItsEdgeWiderThanItsFaceRollsOnThe
   {
     for (int aCopy = 0; aCopy < 4; ++aCopy)
     {
-      const bool   isTurned = aCopy != 0;
+      const bool   isCopied = aCopy != 0;
       TopoDS_Shape aBox    = BRepPrimAPI_MakeBox(aRow.dx, aRow.dy, aRow.dz).Shape();
       gp_Dir       anAlong = aRow.along;
-      if (isTurned)
+      if (isCopied)
       {
         aBox    = BRepBuilderAPI_Transform(aBox, aCopies[aCopy], true).Shape();
         anAlong = anAlong.Transformed(aCopies[aCopy]);
       }
       int anEdges = 0;
-      for (TopExp_Explorer anExp(aBox, TopAbs_EDGE); anExp.More(); anExp.Next())
+      // each edge once: an explorer of a solid meets an edge on each of its two faces
+      NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aBoxEdges;
+      TopExp::MapShapes(aBox, TopAbs_EDGE, aBoxEdges);
+      for (int anIndex = 1; anIndex <= aBoxEdges.Extent(); ++anIndex)
       {
-        BRepAdaptor_Curve aCurve(TopoDS::Edge(anExp.Current()));
+        const TopoDS_Edge& anEdgeOf = TopoDS::Edge(aBoxEdges(anIndex));
+        BRepAdaptor_Curve  aCurve(anEdgeOf);
         if (!aCurve.Line().Direction().IsParallel(anAlong, 1.e-9))
         {
           continue;
@@ -3318,7 +3322,7 @@ TEST(BRepFilletAPI_MakeFilletTest, FilletKeptOnItsEdgeWiderThanItsFaceRollsOnThe
           std::string(aRow.name) + aCopyNames[aCopy] + ", edge " + std::to_string(anEdges);
         BRepFilletAPI_MakeFillet aFillet(aBox);
         aFillet.SetOverflow(ChFi3d_KeepEdge);
-        aFillet.Add(aRow.radius, TopoDS::Edge(anExp.Current()));
+        aFillet.Add(aRow.radius, anEdgeOf);
         aFillet.Build();
         ASSERT_TRUE(aFillet.IsDone()) << aCase;
         const TopoDS_Shape& aMade = aFillet.Shape();
@@ -3395,6 +3399,13 @@ TEST(BRepFilletAPI_MakeFilletTest,
      Edge::Bottom,
      3.0,
      1899.314165,
+     10},
+    {"4x3, a bottom edge, R3.01, just past the wall",
+     4.0,
+     3.0,
+     Edge::Bottom,
+     3.01,
+     1899.442642,
      10},
     {"4x3, a bottom edge, R3.5", 4.0, 3.0, Edge::Bottom, 3.5, 1905.152066, 10},
     {"4x3, a bottom edge, R4.01", 4.0, 3.0, Edge::Bottom, 4.01, 1910.197446, 10},
@@ -3473,5 +3484,41 @@ TEST(BRepFilletAPI_MakeFilletTest,
         EXPECT_EQ(aCylinders, 1) << aCase;
       }
     }
+  }
+  // both bottom edges of the slot 4 x 3 together: at R2 the two fillets meet on the middle of the
+  // bottom; at R2.01, past half the bottom, they meet in a ridge 2.4876e-5 over it
+  const TopoDS_Shape aSlot =
+    BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(20.0, 10.0, 10.0).Shape(),
+                    BRepPrimAPI_MakeBox(gp_Pnt(8.0, -1.0, 7.0), gp_Pnt(12.0, 11.0, 11.0)).Shape())
+      .Shape();
+
+  struct Both
+  {
+    double radius;
+    double kept;
+  };
+
+  for (const Both& aBoth : {Both{2.0, 1897.168147}, Both{2.01, 1897.340256}})
+  {
+    BRepFilletAPI_MakeFillet aFillet(aSlot);
+    aFillet.SetOverflow(ChFi3d_KeepEdge);
+    for (TopExp_Explorer anExp(aSlot, TopAbs_EDGE); anExp.More(); anExp.Next())
+    {
+      BRepAdaptor_Curve aCurve(TopoDS::Edge(anExp.Current()));
+      const gp_Pnt aMid = aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()));
+      if (std::abs(aMid.Z() - 7.0) < 1.e-9 && std::abs(aMid.Y() - 5.0) < 1.e-9
+          && (std::abs(aMid.X() - 8.0) < 1.e-9 || std::abs(aMid.X() - 12.0) < 1.e-9))
+      {
+        aFillet.Add(aBoth.radius, TopoDS::Edge(anExp.Current()));
+      }
+    }
+    ASSERT_EQ(aFillet.NbContours(), 2) << "both bottom edges, R" << aBoth.radius;
+    aFillet.Build();
+    ASSERT_TRUE(aFillet.IsDone()) << "both bottom edges, R" << aBoth.radius;
+    EXPECT_TRUE(BRepCheck_Analyzer(aFillet.Shape()).IsValid())
+      << "both bottom edges, R" << aBoth.radius;
+    GProp_GProps aProps;
+    BRepGProp::VolumeProperties(aFillet.Shape(), aProps);
+    EXPECT_NEAR(aProps.Mass(), aBoth.kept, 1.e-6) << "both bottom edges, R" << aBoth.radius;
   }
 }
