@@ -766,19 +766,22 @@ void ChFi3d_Builder::PerformOneCorner(const int Index, const bool thePrepareOnSa
   }
   bool        onsame = (stat == ChFiDS_OnSame);
   // An end on the same side whose two points already lie on edges of one face other than the
-  // stripe's own, only one of those edges at the vertex, is an end on that face: the walk ended on
-  // its edges beyond the edge the OnSame path extends. Taken OnSame, the closing piece laid along
-  // the extended edge runs back through it and into the next edge, and the wires of both faces
-  // beside it double back (an edge of a plate R2 between two bosses whose feet are rounded R1
-  // before: the plate's side and the boss walls self-intersecting at 11545.319 mm^3). Ended on the
-  // face, the edge is cut at the point and the body is sound at the same volume.
+  // stripe's own, one of those edges or both at the vertex, is an end on that face: the walk ended
+  // on its edges beyond the edge the OnSame path extends (both at the vertex where a short edge of
+  // a plate R0.5 between feet of bosses R1.5 to R3 ends on the boss wall, its upper and lower edges
+  // both reaching the vertex: refused as an intersection not found before). Taken OnSame, the
+  // closing piece laid along the extended edge runs back through it and into the next edge, and the
+  // wires of both faces beside it double back (an edge of a plate R2 between two bosses whose feet
+  // are rounded R1 before: the plate's side and the boss walls self-intersecting at 11545.319
+  // mm^3). Ended on the face, the edge is cut at the point and the body is sound at the same
+  // volume.
   if (onsame && CV1.IsOnArc() && CV2.IsOnArc())
   {
     const auto atVertex = [&Vtx](const TopoDS_Edge& theArc) {
       return TopExp::FirstVertex(theArc).IsSame(Vtx) || TopExp::LastVertex(theArc).IsSame(Vtx);
     };
     TopoDS_Face anEndFace;
-    if (atVertex(CV1.Arc()) != atVertex(CV2.Arc()) && FindFace(Vtx, CV1, CV2, anEndFace)
+    if ((atVertex(CV1.Arc()) || atVertex(CV2.Arc())) && FindFace(Vtx, CV1, CV2, anEndFace)
         && !anEndFace.IsSame(DStr.Shape(Fd->IndexOfS1()))
         && !anEndFace.IsSame(DStr.Shape(Fd->IndexOfS2())))
     {
@@ -4025,6 +4028,26 @@ void ChFi3d_Builder::PerformMoreSurfdata(const int Index)
   occ::handle<ChFiDS_SurfData> aSurfData;
   ChFiDS_CommonPoint           aCP1;
   ChFiDS_CommonPoint           aCP2;
+  // the surplus at the end is removed, as MoreSurfdata passed over it
+  if (isFirst)
+  {
+    while (anInd < aSeqSurfData.Length()
+           && (aSeqSurfData.Value(anInd)->IndexOfS1() == 0
+               || aSeqSurfData.Value(anInd)->IndexOfS2() == 0))
+    {
+      aSeqSurfData.Remove(anInd);
+    }
+  }
+  else
+  {
+    while (anInd > 1
+           && (aSeqSurfData.Value(anInd)->IndexOfS1() == 0
+               || aSeqSurfData.Value(anInd)->IndexOfS2() == 0))
+    {
+      aSeqSurfData.Remove(anInd);
+      anInd--;
+    }
+  }
 
   aSurfData = aSeqSurfData.Value(anInd);
 
@@ -4845,30 +4868,31 @@ bool ChFi3d_Builder::MoreSurfdata(const int Index) const
   int                           sens    = 0;
   int                           num     = ChFi3d_IndexOfSurfData(Vtx, stripe, sens);
   bool                          isfirst = (sens == 1);
+  const int                     nbsurf  = stripe->SetOfSurfData()->Length();
+  // the end is the first piece with a face on both sides: the pieces before it with none on a side
+  // are the surplus ChFi3d_Purge leaves where the walk ran on past the spine end, which every
+  // corner removes; read as the end, such a piece climbing a wall makes the previous one seem to
+  // end on that wall's edges (an edge of a plate R0.5 between feet R1.5 of two bosses)
+  const int aStep = isfirst ? 1 : -1;
+  while (num + aStep >= 1 && num + aStep <= nbsurf
+         && (SeqFil.Value(num)->IndexOfS1() == 0 || SeqFil.Value(num)->IndexOfS2() == 0))
+  {
+    num += aStep;
+  }
   occ::handle<ChFiDS_SurfData>& Fd      = SeqFil.ChangeValue(num);
   ChFiDS_CommonPoint&           CV1     = Fd->ChangeVertex(isfirst, 1);
   ChFiDS_CommonPoint&           CV2     = Fd->ChangeVertex(isfirst, 2);
 
-  int         num1, num2, nbsurf;
+  int         num2;
   TopoDS_Face Fv;
   bool        inters, oksurf;
-  nbsurf = stripe->SetOfSurfData()->Length();
   // Fv is the face at end
   inters = FindFace(Vtx, CV1, CV2, Fv);
-  if (sens == 1)
-  {
-    num1 = 1;
-    num2 = num1 + 1;
-  }
-  else
-  {
-    num1 = nbsurf;
-    num2 = num1 - 1;
-  }
+  num2   = num + aStep;
 
   oksurf = false;
 
-  if (nbsurf != 1 && inters)
+  if (num2 >= 1 && num2 <= nbsurf && inters)
   {
 
     // determination of arc1 and arc2 intersection of the fillet and the face at end
