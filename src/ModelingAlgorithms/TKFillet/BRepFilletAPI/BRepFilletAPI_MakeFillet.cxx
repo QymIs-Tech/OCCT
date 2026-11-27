@@ -799,7 +799,14 @@ int BRepFilletAPI_MakeFillet::NbSurfaces() const
 
 const NCollection_List<TopoDS_Shape>& BRepFilletAPI_MakeFillet::NewFaces(const int I)
 {
-  return (*(NCollection_List<TopoDS_Shape>*)&(myBuilder.Builder()->NewFaces(I)));
+  // the faces as the result holds them: a flat face laid on its plane is given as laid
+  myNewFaces.Clear();
+  for (NCollection_List<TopoDS_Shape>::Iterator anIt(myBuilder.Builder()->NewFaces(I)); anIt.More();
+       anIt.Next())
+  {
+    myNewFaces.Append(myBuilder.AsLaid(anIt.Value()));
+  }
+  return myNewFaces;
 }
 
 //=================================================================================================
@@ -863,14 +870,14 @@ const NCollection_List<TopoDS_Shape>& BRepFilletAPI_MakeFillet::Modified(const T
          It.Next())
     {
       const TopoDS_Shape* aRebuilt = myBuilder.Builder()->RebuiltFace(It.Value());
-      myGenerated.Append(aRebuilt != nullptr ? *aRebuilt : It.Value());
+      myGenerated.Append(myBuilder.AsLaid(aRebuilt != nullptr ? *aRebuilt : It.Value()));
     }
   }
   if (myGenerated.IsEmpty())
   {
     if (const TopoDS_Shape* aRebuilt = myBuilder.Builder()->RebuiltFace(F))
     {
-      myGenerated.Append(*aRebuilt);
+      myGenerated.Append(myBuilder.AsLaid(*aRebuilt));
     }
   }
   return myGenerated;

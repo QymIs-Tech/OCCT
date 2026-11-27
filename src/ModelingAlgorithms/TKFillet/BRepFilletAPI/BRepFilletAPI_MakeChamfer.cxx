@@ -406,14 +406,14 @@ const NCollection_List<TopoDS_Shape>& BRepFilletAPI_MakeChamfer::Modified(const 
          It.Next())
     {
       const TopoDS_Shape* aRebuilt = myBuilder.Builder()->RebuiltFace(It.Value());
-      myGenerated.Append(aRebuilt != nullptr ? *aRebuilt : It.Value());
+      myGenerated.Append(myBuilder.AsLaid(aRebuilt != nullptr ? *aRebuilt : It.Value()));
     }
   }
   if (myGenerated.IsEmpty())
   {
     if (const TopoDS_Shape* aRebuilt = myBuilder.Builder()->RebuiltFace(F))
     {
-      myGenerated.Append(*aRebuilt);
+      myGenerated.Append(myBuilder.AsLaid(*aRebuilt));
     }
   }
   return myGenerated;

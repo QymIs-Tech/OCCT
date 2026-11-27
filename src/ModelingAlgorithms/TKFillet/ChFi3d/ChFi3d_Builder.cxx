@@ -479,10 +479,12 @@ static TopoDS_Shape ChFi3d_FlatOnPlanes(const TopoDS_Shape&                   th
                                         const TopoDS_Shape&                   theResult,
                                         const occ::handle<BRepTools_ReShape>& theReShape)
 {
+  // the surfaces of the body as their faces hold them, not copies placed by a location
   NCollection_Map<occ::handle<Standard_Transient>> anOwn;
   for (TopExp_Explorer anEx(theBody, TopAbs_FACE); anEx.More(); anEx.Next())
   {
-    anOwn.Add(BRep_Tool::Surface(TopoDS::Face(anEx.Current())));
+    TopLoc_Location aLoc;
+    anOwn.Add(BRep_Tool::Surface(TopoDS::Face(anEx.Current()), aLoc));
   }
   bool                                                   anyLaid = false;
   NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aSeen;
@@ -546,8 +548,10 @@ static TopoDS_Shape ChFi3d_FlatOnPlanes(const TopoDS_Shape&                   th
         aBuilder.Add(aLaid, anEdge.Value());
         anEdges.Append(anEdge.Value());
       }
+      // the edges took the wire's orientation as they were read: the loop laid runs the way the
+      // face's did
       aLaid.Closed(true);
-      aBuilder.Add(aNew, aLaid.Oriented(aWire.Value().Orientation()));
+      aBuilder.Add(aNew, aLaid);
     }
     BRepLib::BuildPCurveForEdgesOnPlane(anEdges, aNew);
     theReShape->Replace(aFace.Oriented(TopAbs_FORWARD), aNew);
@@ -1056,6 +1060,13 @@ void ChFi3d_Builder::Compute(const Message_ProgressRange& theRange)
           }
         }
       }
+      // the flat faces laid on their planes before the result is judged and its regularities coded:
+      // both read the surfaces of its faces
+      myFlat = new BRepTools_ReShape();
+      if (!hasresult)
+      {
+        myShapeResult = ChFi3d_FlatOnPlanes(myShape, myShapeResult, myFlat);
+      }
       // a result merged from blends that meet across a face eaten whole is built, but may come out
       // with a plane face turned inside out, a loop of edges of no length or a hole in its shell:
       // such a result is refused, not given
@@ -1135,11 +1146,6 @@ void ChFi3d_Builder::Compute(const Message_ProgressRange& theRange)
 
       // Regularities are coded after cutting.
       SetRegul();
-      myFlat = new BRepTools_ReShape();
-      if (done)
-      {
-        myShapeResult = ChFi3d_FlatOnPlanes(myShape, myShapeResult, myFlat);
-      }
 
 #ifdef OCCT_DEBUG // perf
       ChFi3d_ResultChron(cl_setregul, t_setregul);
@@ -1530,6 +1536,13 @@ void ChFi3d_Builder::Reset()
 
 //=================================================================================================
 
+TopoDS_Shape ChFi3d_Builder::AsLaid(const TopoDS_Shape& theFace) const
+{
+  return myFlat.IsNull() || !myFlat->IsRecorded(theFace) ? theFace : myFlat->Value(theFace);
+}
+
+//=================================================================================================
+
 const NCollection_List<TopoDS_Shape>& ChFi3d_Builder::Generated(const TopoDS_Shape& EouV)
 {
   myGenerated.Clear();
@@ -1553,9 +1566,7 @@ const NCollection_List<TopoDS_Shape>& ChFi3d_Builder::Generated(const TopoDS_Sha
       for (ILS.Initialize(LS); ILS.More(); ILS.Next())
       {
         // a flat face laid on its plane is given as laid (ChFi3d_FlatOnPlanes)
-        myGenerated.Append(myFlat.IsNull() || !myFlat->IsRecorded(ILS.Value())
-                             ? ILS.Value()
-                             : myFlat->Value(ILS.Value()));
+        myGenerated.Append(AsLaid(ILS.Value()));
       }
     }
   }

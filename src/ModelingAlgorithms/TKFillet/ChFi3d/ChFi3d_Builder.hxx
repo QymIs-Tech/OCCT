@@ -950,6 +950,11 @@ private:
   //! The flat faces of the blends laid on their planes after the build: what each face made as a
   //! B-spline became (ChFi3d_FlatOnPlanes), read by Generated.
   occ::handle<BRepTools_ReShape> myFlat;
+
+public:
+  //! The face `theFace` of the build as the result holds it: laid on its plane where it was a flat
+  //! B-spline (ChFi3d_FlatOnPlanes), else itself.
+  Standard_EXPORT TopoDS_Shape AsLaid(const TopoDS_Shape& theFace) const;
 };
 
 #endif // _ChFi3d_Builder_HeaderFile

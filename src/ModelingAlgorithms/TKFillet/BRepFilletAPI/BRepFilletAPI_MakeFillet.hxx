@@ -451,6 +451,8 @@ private:
   bool ComposeAcrossTheCrossing();
 
   ChFi3d_FilBuilder                                              myBuilder;
+  //! The new faces of a contour as the result holds them, answered by NewFaces.
+  NCollection_List<TopoDS_Shape> myNewFaces;
   //! The body the fillet is built on.
   TopoDS_Shape myBody;
 
