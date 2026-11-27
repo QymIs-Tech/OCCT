@@ -44,6 +44,22 @@
 #include <TopOpeBRepDS_HDataStructure.hxx>
 
 #include <cmath>
+#include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepClass_FaceClassifier.hxx>
+#include <BRepGProp.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepTools_ReShape.hxx>
+#include <BRep_Tool.hxx>
+#include <ElCLib.hxx>
+#include <ElSLib.hxx>
+#include <GProp_GProps.hxx>
+#include <TopoDS_Face.hxx>
+#include <gp_Circ.hxx>
+#include <gp_Pln.hxx>
+#include <vector>
 
 //=================================================================================================
 
@@ -483,6 +499,442 @@ double BRepFilletAPI_MakeFillet::OneRadiusOnEveryEdge()
 }
 
 //=================================================================================================
+// A CONCAVE EDGE KEPT ON ITS SURFACE PAST ITS FACES WHERE THE FACE BEYOND GROWS: a straight concave
+// edge between two planes rounded R, a contact of the ball off its face along the whole spine, the
+// fill the walk refuses (the face beyond the far edge, convex to that face, must grow over the slot
+// to where the cylinder crosses its plane; or both contacts off). The fill is laid directly: the
+// section from the corner along each face to its contact, or to its far edge and on along the face
+// beyond to the crossing, closed by the arc of the ball, swept along the spine and fused to the
+// body; coplanar faces merged. A slot 4 x 3 from x = 8 in a block 20 x 10 x 10, its bottom edge
+// R3.5 kept on its surface: the top grows to x = 8 + R - sqrt(R^2 - (R - h)^2) = 8.035898,
+// 1906.229017617 mm^3, the closed form; R4.01, past the wall and the bottom, the opposite wall cut:
+// 1914.075797835.
+
+namespace
+{
+//! The outward normal of a plane face; false for a face that is no plane.
+bool FillPlaneOut(const TopoDS_Face& theFace, gp_Dir& theOut, gp_Pln& thePlane)
+{
+  BRepAdaptor_Surface aS(theFace, false);
+  if (aS.GetType() != GeomAbs_Plane)
+  {
+    return false;
+  }
+  thePlane = aS.Plane();
+  theOut   = thePlane.Axis().Direction();
+  if (!thePlane.Direct())
+  {
+    theOut.Reverse();
+  }
+  if (theFace.Orientation() == TopAbs_REVERSED)
+  {
+    theOut.Reverse();
+  }
+  return true;
+}
+
+//! At how many of three stations of the spine, a tenth in from either end and its middle, theAt
+//! carried along it lies off theFace: inside the ends, so a point on the edge of a face that ends
+//! with the spine (the rim of a pocket) is told by the face, not by its edge.
+int FillOffAt(const TopoDS_Face& theFace, const gp_Pnt& theAt, const gp_Vec& theAlong)
+{
+  int anOff = 0;
+  for (const double aShare : {0.1, 0.5, 0.9})
+  {
+    const gp_Pnt aThere = theAt.Translated(theAlong * aShare);
+    gp_Pln       aPln   = BRepAdaptor_Surface(theFace, false).Plane();
+    double       aU = 0.0, aV = 0.0;
+    ElSLib::Parameters(aPln, aThere, aU, aV);
+    BRepClass_FaceClassifier aCl(theFace, gp_Pnt2d(aU, aV), Precision::Confusion());
+    if (aCl.State() == TopAbs_OUT)
+    {
+      ++anOff;
+    }
+  }
+  return anOff;
+}
+
+double FillVolume(const TopoDS_Shape& theShape)
+{
+  GProp_GProps aG;
+  BRepGProp::VolumeProperties(theShape, aG);
+  return aG.Mass();
+}
+} // namespace
+
+static bool LayConcaveFillPastItsFaces(const TopoDS_Shape&      theBody,
+                                       const TopoDS_Edge&       theSpine,
+                                       const double             theR,
+                                       BRepFilletAPI_LaidShape& theLaid)
+{
+  BRepAdaptor_Curve aSp(theSpine);
+  if (aSp.GetType() != GeomAbs_Line || theR <= Precision::Confusion())
+  {
+    return false;
+  }
+  NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>
+    anE2F, aV2F;
+  TopExp::MapShapesAndUniqueAncestors(theBody, TopAbs_EDGE, TopAbs_FACE, anE2F);
+  TopExp::MapShapesAndUniqueAncestors(theBody, TopAbs_VERTEX, TopAbs_FACE, aV2F);
+  if (!anE2F.Contains(theSpine) || anE2F.FindFromKey(theSpine).Extent() != 2)
+  {
+    return false;
+  }
+  TopoDS_Face aF[3] = {TopoDS_Face(),
+                       TopoDS::Face(anE2F.FindFromKey(theSpine).First()),
+                       TopoDS::Face(anE2F.FindFromKey(theSpine).Last())};
+  gp_Dir      aN[3];
+  gp_Pln      aPl[3];
+  if (!FillPlaneOut(aF[1], aN[1], aPl[1]) || !FillPlaneOut(aF[2], aN[2], aPl[2])
+      || ChFi3d::DefineConnectType(theSpine, aF[1], aF[2], Precision::Confusion(), false)
+           != ChFiDS_Concave)
+  {
+    return false;
+  }
+  const gp_Pnt aP0 = aSp.Value(aSp.FirstParameter());
+  const gp_Pnt aP1 = aSp.Value(aSp.LastParameter());
+  const gp_Vec anAlong(aP0, aP1);
+  const gp_Dir anA(anAlong);
+  // the axis in the air, R in front of both planes; the contacts in the section through the start
+  const double aC  = gp_Vec(aN[1]).Dot(gp_Vec(aN[2]));
+  const gp_Pnt aC0 = aP0.Translated((gp_Vec(aN[1]) + gp_Vec(aN[2])) * (theR / (1.0 + aC)));
+  gp_Pnt       aT[3];
+  for (const int s : {1, 2})
+  {
+    aT[s] = aC0.Translated(gp_Vec(aN[s]) * -theR);
+  }
+  // the arc from the contact on face 1 (u = 0) to the contact on face 2 (u = theTo in (0, pi))
+  gp_Ax2 aFrame(aC0, anA, gp_Dir(gp_Vec(aC0, aT[1])));
+  double aTo = ElCLib::Parameter(gp_Circ(aFrame, theR), aT[2]);
+  if (aTo > M_PI)
+  {
+    aFrame = gp_Ax2(aC0, anA.Reversed(), gp_Dir(gp_Vec(aC0, aT[1])));
+    aTo    = ElCLib::Parameter(gp_Circ(aFrame, theR), aT[2]);
+  }
+  const gp_Circ aCirc(aFrame, theR);
+  // each side: on its face, or off it along the whole spine, cut or grown by the face beyond
+  bool   isOff[3] = {false, false, false};
+  gp_Pnt anE0[3], aX[3];
+  double aU[3]     = {0.0, 0.0, aTo};
+  bool   isGrown   = false;
+  bool   aGrows[3] = {false, false, false};
+  for (const int s : {1, 2})
+  {
+    const int anOff = FillOffAt(aF[s], aT[s], anAlong);
+    if (anOff != 0 && anOff != 3)
+    {
+      return false;
+    }
+    isOff[s] = anOff == 3;
+    if (!isOff[s])
+    {
+      continue;
+    }
+    // the far edge: straight, along the spine, nearest the contact and nearer the spine than it
+    TopoDS_Edge anE;
+    double      aBest = RealLast();
+    for (TopExp_Explorer anExp(aF[s], TopAbs_EDGE); anExp.More(); anExp.Next())
+    {
+      const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+      BRepAdaptor_Curve  aCurve(anEdge);
+      if (anEdge.IsSame(theSpine) || aCurve.GetType() != GeomAbs_Line
+          || !aCurve.Line().Direction().IsParallel(anA, Precision::Angular()))
+      {
+        continue;
+      }
+      const double aD = aCurve.Line().Distance(aT[s]);
+      if (aD < aBest)
+      {
+        aBest   = aD;
+        anE     = anEdge;
+        anE0[s] = ElCLib::Value(ElCLib::Parameter(aCurve.Line(), aP0), aCurve.Line());
+      }
+    }
+    if (anE.IsNull()
+        || aSp.Line().Distance(anE0[s]) >= aSp.Line().Distance(aT[s]) - Precision::Confusion()
+        || anE2F.FindFromKey(anE).Extent() != 2)
+    {
+      return false;
+    }
+    const TopoDS_Face aB =
+      TopoDS::Face(anE2F.FindFromKey(anE).First().IsSame(aF[s]) ? anE2F.FindFromKey(anE).Last()
+                                                                : anE2F.FindFromKey(anE).First());
+    gp_Dir aBN;
+    gp_Pln aBPl;
+    if (!FillPlaneOut(aB, aBN, aBPl)
+        || std::abs(gp_Vec(aBN).Dot(gp_Vec(anA))) > Precision::Angular())
+    {
+      return false;
+    }
+    // the one crossing of the arc with the plane beyond
+    const double aD0   = gp_Vec(aBPl.Location(), aC0).Dot(gp_Vec(aBN));
+    const double aXn   = gp_Vec(aFrame.XDirection()).Dot(gp_Vec(aBN));
+    const double aYn   = gp_Vec(aFrame.YDirection()).Dot(gp_Vec(aBN));
+    const double anAmp = std::hypot(aXn, aYn);
+    if (anAmp * theR < std::abs(aD0))
+    {
+      return false;
+    }
+    int    aRoots = 0;
+    double aRoot  = 0.0;
+    for (const double aSign : {1.0, -1.0})
+    {
+      double aV = std::atan2(aYn, aXn) + aSign * std::acos(-aD0 / (theR * anAmp));
+      while (aV < 0.0)
+      {
+        aV += 2.0 * M_PI;
+      }
+      while (aV >= 2.0 * M_PI)
+      {
+        aV -= 2.0 * M_PI;
+      }
+      if (aV > Precision::Angular() && aV < aTo - Precision::Angular())
+      {
+        ++aRoots;
+        aRoot = aV;
+      }
+    }
+    if (aRoots != 1)
+    {
+      return false;
+    }
+    aU[s] = aRoot;
+    aX[s] = ElCLib::Value(aRoot, aCirc);
+    // convex to its face, the face beyond grows to the crossing past the far edge; concave, the
+    // crossing is on it
+    const ChFiDS_TypeOfConcavity aBeyond =
+      ChFi3d::DefineConnectType(anE, aF[s], aB, Precision::Confusion(), false);
+    const gp_Pnt aHalf(0.5 * (aX[s].XYZ() + anE0[s].XYZ()));
+    if (aBeyond == ChFiDS_Convex)
+    {
+      if (FillOffAt(aB, aX[s], anAlong) != 3 || FillOffAt(aB, aHalf, anAlong) != 3
+          || aX[s].Distance(anE0[s]) <= Precision::Confusion())
+      {
+        return false;
+      }
+      isGrown   = true;
+      aGrows[s] = true;
+    }
+    else if (aBeyond != ChFiDS_Concave || FillOffAt(aB, aX[s], anAlong) != 0)
+    {
+      return false;
+    }
+  }
+  // only what the walk refuses: a face beyond that grows (one side, or both off)
+  if (!isOff[1] && !isOff[2])
+  {
+    return false;
+  }
+  if (!isGrown && !(isOff[1] && isOff[2]))
+  {
+    return false;
+  }
+  if (aU[1] >= aU[2] - Precision::Angular())
+  {
+    return false;
+  }
+  // the end faces: planes across the spine at both its vertices
+  for (const TopoDS_Vertex& aV : {TopExp::FirstVertex(theSpine), TopExp::LastVertex(theSpine)})
+  {
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(aV2F.FindFromKey(aV)); anIt.More();
+         anIt.Next())
+    {
+      const TopoDS_Face& anEnd = TopoDS::Face(anIt.Value());
+      if (anEnd.IsSame(aF[1]) || anEnd.IsSame(aF[2]))
+      {
+        continue;
+      }
+      gp_Dir anEN;
+      gp_Pln anEPl;
+      if (!FillPlaneOut(anEnd, anEN, anEPl) || !anEN.IsParallel(anA, Precision::Angular()))
+      {
+        return false;
+      }
+    }
+  }
+  // the section: the corner, along face 1, the arc, along face 2 back to the corner
+  std::vector<gp_Pnt> aPath;
+  aPath.push_back(aP0);
+  if (isOff[1])
+  {
+    aPath.push_back(anE0[1]);
+  }
+  aPath.push_back(isOff[1] ? aX[1] : aT[1]);
+  const size_t anArcAt = aPath.size() - 1;
+  aPath.push_back(isOff[2] ? aX[2] : aT[2]);
+  if (isOff[2])
+  {
+    aPath.push_back(anE0[2]);
+  }
+  BRepBuilderAPI_MakeWire aWire;
+  for (size_t i = 0; i < aPath.size(); ++i)
+  {
+    const gp_Pnt& aFrom = aPath[i];
+    const gp_Pnt& aTo2  = aPath[(i + 1) % aPath.size()];
+    if (aFrom.Distance(aTo2) <= Precision::Confusion())
+    {
+      return false;
+    }
+    if (i == anArcAt)
+    {
+      aWire.Add(BRepBuilderAPI_MakeEdge(aCirc, aU[1], aU[2]).Edge());
+    }
+    else
+    {
+      aWire.Add(BRepBuilderAPI_MakeEdge(aFrom, aTo2).Edge());
+    }
+  }
+  if (!aWire.IsDone())
+  {
+    return false;
+  }
+  BRepBuilderAPI_MakeFace aSection(aWire.Wire(), true);
+  if (!aSection.IsDone())
+  {
+    return false;
+  }
+  BRepPrimAPI_MakePrism aFill(aSection.Face(), anAlong);
+  if (!aFill.IsDone())
+  {
+    return false;
+  }
+  const double aFillVolume = std::abs(FillVolume(aFill.Shape()));
+  // the fill lies in the air: it meets the body only on faces
+  BRepAlgoAPI_Common aMeet(theBody, aFill.Shape());
+  if (!aMeet.IsDone() || aMeet.HasErrors()
+      || std::abs(FillVolume(aMeet.Shape())) > 1.e-9 * aFillVolume)
+  {
+    return false;
+  }
+  BRepAlgoAPI_Fuse aFuse(theBody, aFill.Shape());
+  if (!aFuse.IsDone() || aFuse.HasErrors())
+  {
+    return false;
+  }
+  // the coplanar faces merged; then, at each vertex of a far edge a grown face runs past, the two
+  // edges along the line of the face beyond and the face at the end made one: only the faces
+  // holding them are laid again, so a face the fill does not touch stays as it was
+  ShapeUpgrade_UnifySameDomain aFaces(aFuse.Shape(), false, true, true);
+  aFaces.Build();
+  BRepTools_ReShape aJoin;
+  {
+    NCollection_IndexedDataMap<TopoDS_Shape,
+                               NCollection_List<TopoDS_Shape>,
+                               TopTools_ShapeMapHasher>
+      aV2E;
+    TopExp::MapShapesAndUniqueAncestors(aFaces.Shape(), TopAbs_VERTEX, TopAbs_EDGE, aV2E);
+    for (int i = 1; i <= aV2E.Extent(); ++i)
+    {
+      const TopoDS_Vertex& aV     = TopoDS::Vertex(aV2E.FindKey(i));
+      const gp_Pnt         aPV    = BRep_Tool::Pnt(aV);
+      bool                 isPast = false;
+      for (const int s : {1, 2})
+      {
+        isPast =
+          isPast || (aGrows[s] && gp_Lin(anE0[s], anA).Distance(aPV) <= Precision::Confusion());
+      }
+      if (!isPast || aV2E(i).Extent() != 2)
+      {
+        continue;
+      }
+      const TopoDS_Edge anE1 = TopoDS::Edge(aV2E(i).First().Oriented(TopAbs_FORWARD));
+      const TopoDS_Edge anE2 = TopoDS::Edge(aV2E(i).Last().Oriented(TopAbs_FORWARD));
+      BRepAdaptor_Curve aC1(anE1), aC2(anE2);
+      if (aC1.GetType() != GeomAbs_Line || aC2.GetType() != GeomAbs_Line
+          || !aC1.Line().Direction().IsParallel(aC2.Line().Direction(), Precision::Angular()))
+      {
+        continue;
+      }
+      const TopoDS_Vertex aFrom =
+        TopExp::FirstVertex(anE1).IsSame(aV) ? TopExp::LastVertex(anE1) : TopExp::FirstVertex(anE1);
+      const TopoDS_Vertex aTo =
+        TopExp::FirstVertex(anE2).IsSame(aV) ? TopExp::LastVertex(anE2) : TopExp::FirstVertex(anE2);
+      // the one edge runs as the first did
+      const bool  isAlong = TopExp::LastVertex(anE1).IsSame(aV);
+      TopoDS_Edge aOne    = isAlong ? BRepBuilderAPI_MakeEdge(aFrom, aTo).Edge()
+                                    : BRepBuilderAPI_MakeEdge(aTo, aFrom).Edge();
+      aJoin.Replace(anE1, aOne);
+      aJoin.Remove(anE2);
+    }
+  }
+  const TopoDS_Shape  aJoined = aJoin.Apply(aFaces.Shape());
+  const TopoDS_Shape& aShape  = aJoined;
+  int                 aSolids = 0;
+  for (TopExp_Explorer anExp(aShape, TopAbs_SOLID); anExp.More(); anExp.Next())
+  {
+    ++aSolids;
+  }
+  if (aSolids != 1 || !BRepCheck_Analyzer(aShape).IsValid())
+  {
+    return false;
+  }
+  // the history: each face of the body through the fuse and the merge; the spine generates the
+  // faces made of the cylinder of the fill
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aResult;
+  TopExp::MapShapes(aShape, TopAbs_FACE, aResult);
+  occ::handle<BRepTools_History> aMerged = new BRepTools_History(*aFaces.History());
+  aMerged->Merge(aJoin.History());
+  const auto imagesOf = [&](const TopoDS_Shape& theOf) {
+    NCollection_List<TopoDS_Shape> aFused, anImages;
+    if (!aFuse.IsDeleted(theOf))
+    {
+      aFused = aFuse.Modified(theOf);
+      if (aFused.IsEmpty())
+      {
+        aFused.Append(theOf);
+      }
+    }
+    NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aSeen;
+    for (NCollection_List<TopoDS_Shape>::Iterator aM(aFused); aM.More(); aM.Next())
+    {
+      NCollection_List<TopoDS_Shape> aFinal;
+      if (!aMerged->IsRemoved(aM.Value()))
+      {
+        aFinal = aMerged->Modified(aM.Value());
+        if (aFinal.IsEmpty())
+        {
+          aFinal.Append(aM.Value());
+        }
+      }
+      for (NCollection_List<TopoDS_Shape>::Iterator aF2(aFinal); aF2.More(); aF2.Next())
+      {
+        if (aResult.Contains(aF2.Value()) && aSeen.Add(aF2.Value()))
+        {
+          anImages.Append(aF2.Value());
+        }
+      }
+    }
+    return anImages;
+  };
+  theLaid.Lay(aShape);
+  for (TopExp_Explorer anExp(theBody, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    if (!theLaid.IsBound(anExp.Current()))
+    {
+      theLaid.Bind(anExp.Current(), imagesOf(anExp.Current()));
+    }
+  }
+  NCollection_List<TopoDS_Shape> aRound;
+  for (TopExp_Explorer anExp(aFill.Shape(), TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    if (BRepAdaptor_Surface(TopoDS::Face(anExp.Current()), false).GetType() == GeomAbs_Cylinder)
+    {
+      const NCollection_List<TopoDS_Shape> anImages = imagesOf(anExp.Current());
+      for (NCollection_List<TopoDS_Shape>::Iterator anI(anImages); anI.More(); anI.Next())
+      {
+        aRound.Append(anI.Value());
+      }
+    }
+  }
+  if (aRound.IsEmpty())
+  {
+    return false;
+  }
+  theLaid.Bind(theSpine, aRound);
+  return true;
+}
+
+//=================================================================================================
 
 bool BRepFilletAPI_MakeFillet::ComposeAcrossTheCrossing()
 {
@@ -751,8 +1203,14 @@ void BRepFilletAPI_MakeFillet::Build(const Message_ProgressRange& theRange)
     // on its own and the first cuts that stripe past its other end) are the common of the fillet
     // without each of them: 982.481443909 against the rule of the three rounded half-spaces
     // 982.481444021
-    if ((aRadius > 0.0
-         && BRepFilletAPI_RoundedBox::Lay(myBody, aRadius, Precision::Confusion(), myLaid))
+    // A CONCAVE EDGE KEPT ON ITS SURFACE WHOSE FACE BEYOND GROWS (or past both its faces): the
+    // fill laid directly
+    const bool isConcaveFill = NbContours() == 1 && NbEdges(1) == 1 && IsConstant(1)
+                               && myBuilder.OverflowOf(myBuilder.Value(1)) == ChFi3d_KeepSurface
+                               && LayConcaveFillPastItsFaces(myBody, Edge(1, 1), Radius(1), myLaid);
+    if (isConcaveFill
+        || (aRadius > 0.0
+            && BRepFilletAPI_RoundedBox::Lay(myBody, aRadius, Precision::Confusion(), myLaid))
         || ComposeAcrossTheCrossing())
     {
       Done();
