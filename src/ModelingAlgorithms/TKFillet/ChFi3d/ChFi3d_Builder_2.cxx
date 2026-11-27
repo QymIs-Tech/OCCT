@@ -989,29 +989,28 @@ static gp_Pnt2d ChFi3d_InPeriodOf(const TopoDS_Face& theFace, const gp_Pnt2d& th
   double       aU   = theUV.X();
   double       aV   = theUV.Y();
   const double aTol = Precision::PConfusion();
+  // the fewest whole periods that bring theX into [theLo, theHi], or theX where none does
+  const auto anInto =
+    [aTol](const double theX, const double theLo, const double theHi, const double theT) {
+      if (theX < theLo - aTol)
+      {
+        const double aShifted = theX + theT * std::ceil((theLo - aTol - theX) / theT);
+        return aShifted <= theHi + aTol ? aShifted : theX;
+      }
+      if (theX > theHi + aTol)
+      {
+        const double aShifted = theX - theT * std::ceil((theX - theHi - aTol) / theT);
+        return aShifted >= theLo - aTol ? aShifted : theX;
+      }
+      return theX;
+    };
   if (aSurface->IsUPeriodic())
   {
-    const double aT = aSurface->UPeriod();
-    while (aU < aU1 - aTol && aU + aT <= aU2 + aTol)
-    {
-      aU += aT;
-    }
-    while (aU > aU2 + aTol && aU - aT >= aU1 - aTol)
-    {
-      aU -= aT;
-    }
+    aU = anInto(aU, aU1, aU2, aSurface->UPeriod());
   }
   if (aSurface->IsVPeriodic())
   {
-    const double aT = aSurface->VPeriod();
-    while (aV < aV1 - aTol && aV + aT <= aV2 + aTol)
-    {
-      aV += aT;
-    }
-    while (aV > aV2 + aTol && aV - aT >= aV1 - aTol)
-    {
-      aV -= aT;
-    }
+    aV = anInto(aV, aV1, aV2, aSurface->VPeriod());
   }
   return gp_Pnt2d(aU, aV);
 }
@@ -2594,6 +2593,15 @@ static void ChFi3d_TrimEndAt(const occ::handle<ChFiDS_SurfData>& theSD,
       theSD->ChangeVertex(theIsFirst, aS) = aPlain;
     }
   }
+  // the spine parameters of the end follow, as the cut at the meet of two faces beyond sets them
+  if (theIsFirst)
+  {
+    theSD->FirstSpineParam(theW);
+  }
+  else
+  {
+    theSD->LastSpineParam(theW);
+  }
 }
 
 //=================================================================================================
@@ -3337,8 +3345,11 @@ void ChFi3d_Builder::PerformSetOfSurfOnElSpine(const occ::handle<ChFiDS_ElSpine>
     {
       fini =
         ((wl - Last) <= 10. * tolesp || (intl && !(obstacleon1 || obstacleon2))); // General case
-      // the walk on past an obstacle is the last piece at its end; an end walk stopped short of the
-      // spine end where a side runs into an obstacle it is kept on its surface past walks on
+      // the walk on past an obstacle is the last piece at its end; a walk stopped short of the
+      // spine end on its last edge (intl is set as soon as the walk is on that edge: from the first
+      // piece of a spine of one edge) where a side of the piece last laid stands on an arc into an
+      // obstacle it is kept on its surface past walks on once, so a second obstacle on that edge is
+      // not walked
       if (aWalkedOnL > 0)
       {
         fini = true;
@@ -5189,14 +5200,14 @@ enum class ChFi3d_Crossing
   OnItsSurface
 };
 
-//! Where the section of theSD at its first (theIsFirst) or last end crosses theBeyond, as theWhere
-//! takes it: the point, its parameters on the surface of the blend and on theBeyond. False where it
-//! does not cross the face so.
 //! How far the end of a section may stand off the surface of a face beyond and still cross it at
 //! that end, in 3D tolerances of the stripe: taken at ten, the end of a side laid on the face
 //! standing off it by its approximation's sag.
 constexpr double THE_END_ON_FACE = 10.0;
 
+//! Where the section of theSD at its first (theIsFirst) or last end crosses theBeyond, as theWhere
+//! takes it: the point, its parameters on the surface of the blend and on theBeyond. False where it
+//! does not cross the face so.
 bool ChFi3d_SectionMeets(const occ::handle<ChFiDS_SurfData>& theSD,
                          const bool                          theIsFirst,
                          const occ::handle<Geom_Surface>&    theBlend,
@@ -5258,6 +5269,8 @@ bool ChFi3d_SectionMeets(const occ::handle<ChFiDS_SurfData>& theSD,
   // between feet R1)
   if (aFound == 0)
   {
+    // either end of the section: which of them stands on the face beyond is not told by the side
+    // laid (feet R0.5 and R2 under the plate edge R3 take one and the other)
     for (const double anAt : {aFrom, aTo})
     {
       const gp_Pnt               anEnd = aSection->Value(anAt);
@@ -5922,9 +5935,10 @@ static void ChFi3d_CutAtMeetOfBeyond(NCollection_Sequence<occ::handle<ChFiDS_Sur
     return;
   }
   // the walk parameters of the inner end (where the section crosses the obstacle's face beyond at
-  // the point its side ran into it) and of the outer end
-  const double anInner = theAtFirst ? aFI1.LastParameter() : aFI1.FirstParameter();
-  const double anOuter = theAtFirst ? aFI1.FirstParameter() : aFI1.LastParameter();
+  // the point its side ran into it) and of the outer end, on the side A that ran into it
+  const ChFiDS_FaceInterference& aFIA = aSD->Interference(anOver1->RunOff.IsOnArc() ? 2 : 1);
+  const double anInner                = theAtFirst ? aFIA.LastParameter() : aFIA.FirstParameter();
+  const double anOuter                = theAtFirst ? aFIA.FirstParameter() : aFIA.LastParameter();
   gp_Pnt       aCross;
   if (ChFi3d_SectionInside(aSD, anOuter, aBlend, anObstacle.Beyond, theTol3d, theTol2d, aCross))
   {
@@ -5954,7 +5968,6 @@ static void ChFi3d_CutAtMeetOfBeyond(NCollection_Sequence<occ::handle<ChFiDS_Sur
   // which part of the edge the blend takes off: the part its normal toward the material taken off
   // points along, that normal turned as it is turned at the contact of side A on the face it ran
   // into (the face's outer normal there)
-  const ChFiDS_FaceInterference& aFIA = aSD->Interference(anOver1->RunOff.IsOnArc() ? 2 : 1);
   gp_Pnt                         aPt;
   gp_Vec                         aDU, aDV, aFU, aFV;
   const gp_Pnt2d                 anAtContact = aFIA.PCurveOnSurf()->Value(anInner);
