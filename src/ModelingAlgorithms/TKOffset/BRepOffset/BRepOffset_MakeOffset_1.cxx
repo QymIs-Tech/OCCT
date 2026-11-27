@@ -7083,7 +7083,7 @@ void BRepOffset_BuildOffsetFaces::ProcessCommonEdges(
         const TopoDS_Shape& aEC = aItLE.Value();
         // check if all images of the origin of this edge
         // are not connected to any invalidity
-        const TopoDS_Shape&                      aEInt = myETrimEInf->Find(aEC);
+        const TopoDS_Shape&                      aEInt = UntrimmedOf(aEC);
         const NCollection_List<TopoDS_Shape>&    aLVE  = theMEInfETrim.Find(aEInt);
         NCollection_List<TopoDS_Shape>::Iterator aItLVE(aLVE);
         for (; aItLVE.More(); aItLVE.Next())
@@ -7117,7 +7117,7 @@ void BRepOffset_BuildOffsetFaces::ProcessCommonEdges(
   {
     const TopoDS_Shape& aEC = aItLE.Value();
     //
-    const TopoDS_Shape& aEInt = myETrimEInf->Find(aEC);
+    const TopoDS_Shape& aEInt = UntrimmedOf(aEC);
     if (!bUseOnlyInf)
     {
       // find the edges of the same original edge

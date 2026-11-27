@@ -441,8 +441,13 @@ void BOPDS_DS::InitPaveBlocks(const int theEdgeIndex)
   const TopoDS_Edge anEdge     = TopoDS::Edge(anEdgeInfo.Shape());
 
   const NCollection_List<int>& aVertexIndices = anEdgeInfo.SubShapes();
+  // an edge of no vertex has no pave block, and a list of none of its own: with no reference
+  // ChangePaveBlocks would read the pool at -1 (an edge of the offset of a plate with bosses whose
+  // feet are rounded R1, walled 2 inward)
   if (aVertexIndices.IsEmpty())
   {
+    myPaveBlocksPool.Appended();
+    anEdgeInfo.SetReference(myPaveBlocksPool.Length() - 1);
     return;
   }
 

@@ -28,6 +28,7 @@
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <BRepOffset_MakeOffset.hxx>
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <GProp_GProps.hxx>
@@ -327,13 +328,15 @@ TEST(BRepOffsetAPI_MakeThickSolidTest, ACapAtTheBottomOfAPocketIsOpenedFromItsOw
   EXPECT_EQ(aOverBottom.State(), TopAbs_OUT) << "the bottom of the pocket closed by the wall";
 }
 
-// A face held at its place beside a wall of the whole offset inward: the bosses R8 standing on a
-// plate 60 x 40 x 10, their feet rounded R1, opened at the top of the plate and walled 2 inward.
-// The edges between a face of its own offset (the opened top, 0) and one of the whole (-2) are
-// offset by the larger size, 2, read unsigned; read signed it is max(0, -2) = 0, and the prism of
-// no length the analysis builds of them throws. The wall comes out sound, hollowing the body.
-TEST(BRepOffsetAPI_MakeThickSolidTest,
-     AWallInwardBesideAFaceHeldOpenOffsetsTheEdgesBetweenThemByItsSize)
+//! A plate 60 x 40 x 10 with bosses R8, 20 high, on two corners and the middle of its back edge,
+//! their feet rounded R1, and its top, the face to hold open.
+struct PlateWithRoundedFeet
+{
+  TopoDS_Shape Body;
+  TopoDS_Face  Top;
+};
+
+static PlateWithRoundedFeet PlateWithRoundedBossFeet()
 {
   TopoDS_Shape aBody = BRepPrimAPI_MakeBox(60.0, 40.0, 10.0).Shape();
   for (const gp_Pnt& aCorner :
@@ -342,7 +345,7 @@ TEST(BRepOffsetAPI_MakeThickSolidTest,
     const TopoDS_Shape aBoss =
       BRepPrimAPI_MakeCylinder(gp_Ax2(aCorner, gp::DZ()), 8.0, 20.0).Shape();
     BRepAlgoAPI_Fuse aFuse(aBody, aBoss);
-    ASSERT_TRUE(aFuse.IsDone());
+    EXPECT_TRUE(aFuse.IsDone());
     aBody = aFuse.Shape();
   }
   // the feet: the arcs on the top of the plate
@@ -356,9 +359,9 @@ TEST(BRepOffsetAPI_MakeThickSolidTest,
       aFeet.Add(1.0, TopoDS::Edge(anExp.Current()));
     }
   }
-  ASSERT_EQ(aFeet.NbContours(), 3);
+  EXPECT_EQ(aFeet.NbContours(), 3);
   aFeet.Build();
-  ASSERT_TRUE(aFeet.IsDone());
+  EXPECT_TRUE(aFeet.IsDone());
   NCollection_List<TopoDS_Shape> anOpen;
   for (TopExp_Explorer anExp(aFeet.Shape(), TopAbs_FACE); anExp.More(); anExp.Next())
   {
@@ -370,17 +373,54 @@ TEST(BRepOffsetAPI_MakeThickSolidTest,
       anOpen.Append(anExp.Current());
     }
   }
-  ASSERT_EQ(anOpen.Extent(), 1);
+  EXPECT_EQ(anOpen.Extent(), 1) << "the faces of the top of the plate";
+  return PlateWithRoundedFeet{aFeet.Shape(),
+                              anOpen.IsEmpty() ? TopoDS_Face() : TopoDS::Face(anOpen.First())};
+}
+
+// A face held at its place beside a wall of the whole offset inward: the bosses R8 standing on a
+// plate 60 x 40 x 10, their feet rounded R1, opened at the top of the plate and walled 2 inward.
+// The edges between a face of its own offset (the opened top, 0) and one of the whole (-2) are
+// offset by the larger size, 2, read unsigned; read signed it is max(0, -2) = 0, and the prism of
+// no length the analysis builds of them throws. The wall comes out sound, hollowing the body.
+TEST(BRepOffsetAPI_MakeThickSolidTest,
+     AWallInwardBesideAFaceHeldOpenOffsetsTheEdgesBetweenThemByItsSize)
+{
+  const PlateWithRoundedFeet aPlate = PlateWithRoundedBossFeet();
+  ASSERT_FALSE(aPlate.Top.IsNull());
+  NCollection_List<TopoDS_Shape> anOpen;
+  anOpen.Append(aPlate.Top);
   BRepOffsetAPI_MakeThickSolid aMaker;
   ASSERT_NO_THROW({
-    aMaker.MakeThickSolidByJoin(aFeet.Shape(), anOpen, -2.0, 1.e-3);
+    aMaker.MakeThickSolidByJoin(aPlate.Body, anOpen, -2.0, 1.e-3);
     aMaker.Build();
   });
   ASSERT_TRUE(aMaker.IsDone()) << "error " << aMaker.MakeOffset().Error();
   EXPECT_TRUE(BRepCheck_Analyzer(aMaker.Shape()).IsValid());
   GProp_GProps aBefore, anAfter;
-  BRepGProp::VolumeProperties(aFeet.Shape(), aBefore);
+  BRepGProp::VolumeProperties(aPlate.Body, aBefore);
   BRepGProp::VolumeProperties(aMaker.Shape(), anAfter);
   EXPECT_GT(anAfter.Mass(), 0.0);
   EXPECT_LT(anAfter.Mass(), aBefore.Mass()) << "the wall hollowed nothing";
+}
+
+// The plate with rounded boss feet offset as a wall offsets it - intersected, in the
+// full mode on curved faces, its opened top held at its place - answers without an exception and
+// without a crash: an edge of no vertex among its offset edges has a list of no pave block of its
+// own, not the pool at -1 the pave filler would read, and a common edge of no trimmed edge known
+// is its own untrimmed edge.
+TEST(BRepOffsetAPI_MakeThickSolidTest,
+     AnOffsetOfAPlateWithRoundedBossFeetHeldOpenAtItsTopAnswersWithoutACrash)
+{
+  const PlateWithRoundedFeet aPlate = PlateWithRoundedBossFeet();
+  ASSERT_FALSE(aPlate.Top.IsNull());
+  BRepOffset_MakeOffset anOffset;
+  anOffset.Initialize(aPlate.Body, -2.0, 1.e-3, BRepOffset_Skin, true, false, GeomAbs_Intersection);
+  anOffset.SetCompleteOnCurved(true);
+  anOffset.SetOffsetOnFace(aPlate.Top, 0.0);
+  ASSERT_NO_THROW(anOffset.MakeOffsetShape());
+  if (anOffset.IsDone() && !anOffset.Shape().IsNull())
+  {
+    EXPECT_TRUE(BRepCheck_Analyzer(anOffset.Shape()).IsValid());
+  }
 }
