@@ -1423,19 +1423,20 @@ void BRepFilletAPI_MakeFillet::LayG2Corners()
   {
     return;
   }
+  // the faces of the stripes, those of sections continuous in curvature apart, and the faces of the
+  // body as they stand in the result
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aStripes, aCurvatureStripes, aKept,
+    aResult;
+  for (TopExp_Explorer anExp(myShape, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    aResult.Add(anExp.Current());
+  }
   for (int anIC = 1; anIC <= NbContours(); ++anIC)
   {
     const occ::handle<ChFiDS_FilSpine> aSpine =
       occ::down_cast<ChFiDS_FilSpine>(myBuilder.Value(anIC));
-    if (aSpine.IsNull() || aSpine->Section().IsCircle())
-    {
-      return;
-    }
-  }
-  // the faces of the stripes, and the faces of the body as they stand in the result
-  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aStripes, aKept;
-  for (int anIC = 1; anIC <= NbContours(); ++anIC)
-  {
+    const bool isG2 =
+      !aSpine.IsNull() && aSpine->Section().Kind == BlendFunc_CurvatureContinuousSection;
     for (int anIE = 1; anIE <= NbEdges(anIC); ++anIE)
     {
       for (NCollection_List<TopoDS_Shape>::Iterator anIt(myBuilder.Generated(Edge(anIC, anIE)));
@@ -1443,8 +1444,16 @@ void BRepFilletAPI_MakeFillet::LayG2Corners()
            anIt.Next())
       {
         aStripes.Add(anIt.Value());
+        if (isG2)
+        {
+          aCurvatureStripes.Add(anIt.Value());
+        }
       }
     }
+  }
+  if (aCurvatureStripes.IsEmpty())
+  {
+    return;
   }
   for (TopExp_Explorer anExp(myBody, TopAbs_FACE); anExp.More(); anExp.Next())
   {
@@ -1455,13 +1464,39 @@ void BRepFilletAPI_MakeFillet::LayG2Corners()
     }
     aKept.Add(anExp.Current());
   }
-  // a corner: a face of the result neither of a stripe nor of the body, curved
+  // a corner: a face of the result neither of a stripe nor of the body, curved, every stripe beside
+  // it of a section continuous in curvature (a corner a circular or a conic rounding meets stays as
+  // the walk laid it; the other corners are laid all the same)
+  NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>
+    anEF;
+  TopExp::MapShapesAndAncestors(myShape, TopAbs_EDGE, TopAbs_FACE, anEF);
   NCollection_List<TopoDS_Shape> aCorners;
   for (TopExp_Explorer anExp(myShape, TopAbs_FACE); anExp.More(); anExp.Next())
   {
     const TopoDS_Face& aFace = TopoDS::Face(anExp.Current());
-    if (!aStripes.Contains(aFace) && !aKept.Contains(aFace)
-        && BRepAdaptor_Surface(aFace, false).GetType() != GeomAbs_Plane)
+    if (aStripes.Contains(aFace) || aKept.Contains(aFace)
+        || BRepAdaptor_Surface(aFace, false).GetType() == GeomAbs_Plane)
+    {
+      continue;
+    }
+    bool isOfCurvature = true;
+    for (TopExp_Explorer anEdge(aFace, TopAbs_EDGE); anEdge.More() && isOfCurvature; anEdge.Next())
+    {
+      if (!anEF.Contains(anEdge.Current()))
+      {
+        continue;
+      }
+      for (NCollection_List<TopoDS_Shape>::Iterator anIt(anEF.FindFromKey(anEdge.Current()));
+           anIt.More();
+           anIt.Next())
+      {
+        if (aStripes.Contains(anIt.Value()) && !aCurvatureStripes.Contains(anIt.Value()))
+        {
+          isOfCurvature = false;
+        }
+      }
+    }
+    if (isOfCurvature)
     {
       aCorners.Append(aFace);
     }
@@ -1495,8 +1530,10 @@ void BRepFilletAPI_MakeFillet::LayG2Corners()
   aLaid.Lay(aLaidShape);
   for (TopExp_Explorer anExp(myBody, TopAbs_FACE); anExp.More(); anExp.Next())
   {
+    // a face standing in the result as it was is its own image (the walk's IsDeleted reads the map
+    // of the result's faces, filled after this)
     NCollection_List<TopoDS_Shape> anImages = Modified(anExp.Current());
-    if (anImages.IsEmpty() && !IsDeleted(anExp.Current()))
+    if (anImages.IsEmpty() && aResult.Contains(anExp.Current()))
     {
       anImages.Append(anExp.Current());
     }

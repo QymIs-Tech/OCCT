@@ -22,7 +22,10 @@
 #include <BRep_Tool.hxx>
 #include <BSplCLib.hxx>
 #include <GProp_GProps.hxx>
+#include <BRepBndLib.hxx>
+#include <Bnd_Box.hxx>
 #include <GeomAPI_ProjectPointOnSurf.hxx>
+#include <GeomLProp_SLProps.hxx>
 #include <GeomAdaptor_Surface.hxx>
 #include <GeomPlate_BuildPlateSurface.hxx>
 #include <GeomPlate_CurveConstraint.hxx>
@@ -43,7 +46,7 @@
 #include <TopoDS_Shell.hxx>
 #include <TopoDS_Solid.hxx>
 #include <TopoDS_Wire.hxx>
-#include <math_Gauss.hxx>
+#include <math_Crout.hxx>
 #include <math_Matrix.hxx>
 #include <math_Vector.hxx>
 
@@ -78,9 +81,20 @@ constexpr double THE_CROSS_SKIP = 0.05;
 constexpr int THE_ARC_STEPS = 4000;
 //! the points a curve of a half border on a piece is laid through
 constexpr int THE_PCURVE_POINTS = 33;
-//! how far a seam may stand apart from the pieces it joins and a border from its piece, mm; a fit
-//! past it is no lay
+//! the largest tolerance an edge or a vertex of the pieces may be given past what the walk left at
+//! the corner, mm: the ceiling of a body the program holds; a fit whose seams or borders stand
+//! apart by more is no lay (radii 2, 3, 1.5 on the three edges of a corner left 2.4e-3). The walk
+//! itself leaves more at a corner set back 3 (R2: edges 1.02e-3, vertices 2.56e-3; R3: 1.87e-3),
+//! and the borders the pieces share with the neighbours keep it
 constexpr double THE_HELD_GAP = 1.0e-3;
+//! how far a piece may stand off the face the walk filled the corner with, as a share of the
+//! diagonal of that face's box: measured 0.094 mm on a box R2 (a share of 0.021), 0.186 on an L;
+//! a pyramid's apex of four edges R1.5 went 0.77 mm off (0.11), a dented wavy corner
+constexpr double THE_FACE_SHARE = 0.06;
+//! how much more a piece may bend than the faces around it at its borders: the pyramid's pieces
+//! bent 4.97 mm^-1 against 0.72 of the stripes (6.9 times); the twelve corners of a box bend 1.15
+//! to 2.18 times their stripes (R1.5 set back 3 the most)
+constexpr double THE_BEND_RATIO = 3.0;
 //! how far a piece may stand off the plate it is fitted to, mm (measured 2.2e-4 at most over twelve
 //! corners): the pieces replace the face the blend filled the corner with, a G1 patch of another
 //! shape (a corner of three roundings R2 of g2 sections: 0.297 mm^3 more under the pieces), so the
@@ -134,6 +148,18 @@ bool NormalCurvature(const Jet& theJet, const gp_Vec& theDir, const gp_Vec& theR
   theK = (theJet.Suu * (anA * anA) + theJet.Suv * (2.0 * anA * aB) + theJet.Svv * (aB * aB)).Dot(aN) / aTT;
   theN = aN;
   return true;
+}
+
+//! The larger of the two principal curvatures of a surface at (u, v), in size; 0 where it is not
+//! defined there.
+double BendAt(const occ::handle<Geom_Surface>& theSurface, const double theU, const double theV)
+{
+  GeomLProp_SLProps aProps(theSurface, theU, theV, 2, Precision::Confusion());
+  if (!aProps.IsCurvatureDefined())
+  {
+    return 0.0;
+  }
+  return std::max(std::abs(aProps.MaxCurvature()), std::abs(aProps.MinCurvature()));
 }
 
 //! A border of the corner, run in the direction of its loop (sigma 0 -> 1, the share of its arc
@@ -350,12 +376,20 @@ public:
 
   bool Solve(math_Vector& theX) const
   {
-    math_Gauss aGauss(myA);
-    if (!aGauss.IsDone())
+    // the normal equations are symmetric: solved by LDL^T, which reads half the matrix
+    math_Crout aCrout(myA);
+    if (!aCrout.IsDone())
     {
       return false;
     }
-    aGauss.Solve(myB, theX);
+    aCrout.Solve(myB, theX);
+    for (int i = theX.Lower(); i <= theX.Upper(); ++i)
+    {
+      if (!std::isfinite(theX(i)))
+      {
+        return false;
+      }
+    }
     return true;
   }
 
@@ -455,7 +489,10 @@ std::vector<occ::handle<Geom_BSplineSurface>> FittedPieces(const occ::handle<Geo
         const gp_Pnt2d anUV  = aB.OnTheNeighbour(aSigma);
         double         aKn   = 0.0;
         gp_Vec         aNn;
-        NormalCurvature(JetOf(aB.Surface, anUV.X(), anUV.Y()), aW, aN, aKn, aNn);
+        if (!NormalCurvature(JetOf(aB.Surface, anUV.X(), anUV.Y()), aW, aN, aKn, aNn))
+        {
+          return {};
+        }
         const double anII = aKn * aW.SquareMagnitude();
         for (int c = 0; c < 3; ++c)
         {
@@ -785,6 +822,15 @@ occ::handle<Geom2d_Curve> HalfOnPiece(const Border&   theBorder,
   return aCurve;
 }
 
+//! theEdge's curves made one parameter and its tolerance the distance they keep: the flag a new
+//! edge is born with is taken off first, or nothing is computed (a seam of a corner of legs 0.3
+//! kept 1e-7 while the iso of the piece beyond it stood farther off: the body refused)
+void HeldSameParameter(const TopoDS_Edge& theEdge)
+{
+  BRep_Builder().SameParameter(theEdge, false);
+  BRepLib::SameParameter(theEdge, THE_HELD_GAP);
+}
+
 //! The faces of one corner laid as pieces: the pieces, each border's cut, and the faces of the
 //! neighbours as they stand after the cuts (theCurrent, from the original face).
 bool LayOneCorner(const TopoDS_Face&                               theCorner,
@@ -840,9 +886,49 @@ bool LayOneCorner(const TopoDS_Face&                               theCorner,
       {
         const double aS = double(a) / THE_PLATE_CHECKS, aT = double(b) / THE_PLATE_CHECKS;
         const gp_Pnt aOnPlate = PlateThrough(aPlateSurface, aPieces[size_t(i)], aS, aT).P;
-        if (aSurfaces[size_t(i)]->Value(aS, aT).Distance(aOnPlate) > THE_PLATE_GAP)
+        if (!(aSurfaces[size_t(i)]->Value(aS, aT).Distance(aOnPlate) <= THE_PLATE_GAP))
         {
           return false;
+        }
+      }
+    }
+  }
+  // the pieces stand near the face they replace and bend no more than the faces around them: a
+  // plate of a contour it does not suit (the apex of a pyramid of four edges) goes wavy and off
+  {
+    Bnd_Box aBox;
+    BRepBndLib::Add(theCorner, aBox);
+    const double                    aReach  = THE_FACE_SHARE * std::sqrt(aBox.SquareExtent());
+    const occ::handle<Geom_Surface> aWalked = BRep_Tool::Surface(theCorner);
+    double                          aAround = 0.0;
+    for (const Border& aBd : aBorders)
+    {
+      for (int k = 0; k <= THE_PLATE_CHECKS; ++k)
+      {
+        const gp_Pnt2d anUV = aBd.OnTheNeighbour(double(k) / THE_PLATE_CHECKS);
+        aAround             = std::max(aAround, BendAt(aBd.Surface, anUV.X(), anUV.Y()));
+      }
+    }
+    for (int i = 0; i < aN; ++i)
+    {
+      for (int a = 0; a <= THE_PLATE_CHECKS; ++a)
+      {
+        for (int b = 0; b <= THE_PLATE_CHECKS; ++b)
+        {
+          const double aS = double(a) / THE_PLATE_CHECKS, aT = double(b) / THE_PLATE_CHECKS;
+          if (!(BendAt(aSurfaces[size_t(i)], aS, aT) <= THE_BEND_RATIO * aAround))
+          {
+            return false;
+          }
+          if (a % 4 != 0 || b % 4 != 0)
+          {
+            continue;
+          }
+          GeomAPI_ProjectPointOnSurf anOn(aSurfaces[size_t(i)]->Value(aS, aT), aWalked);
+          if (anOn.NbPoints() == 0 || !(anOn.LowerDistance() <= aReach))
+          {
+            return false;
+          }
         }
       }
     }
@@ -869,14 +955,14 @@ bool LayOneCorner(const TopoDS_Face&                               theCorner,
     aMean += aS->Value(1.0, 1.0).XYZ();
   }
   TopoDS_Vertex aCentreVertex;
-  aB.MakeVertex(aCentreVertex, gp_Pnt(aMean / aN), THE_HELD_GAP);
+  aB.MakeVertex(aCentreVertex, gp_Pnt(aMean / aN), Precision::Confusion());
   std::vector<TopoDS_Edge> aSeams(static_cast<size_t>(aN));
   for (int k = 0; k < aN; ++k)
   {
     // seam k runs from the middle of border k: s = 1 of piece k - 1, t = 1 of piece k
     const occ::handle<Geom_BSplineSurface>& aOn = aSurfaces[size_t((k + aN - 1) % aN)];
     TopoDS_Edge                             aSeam;
-    aB.MakeEdge(aSeam, aOn->UIso(1.0), THE_HELD_GAP);
+    aB.MakeEdge(aSeam, aOn->UIso(1.0), Precision::Confusion());
     aB.Range(aSeam, 0.0, 1.0);
     aB.Add(aSeam, aCuts[size_t(k)].Middle.Oriented(TopAbs_FORWARD));
     aB.Add(aSeam, aCentreVertex.Oriented(TopAbs_REVERSED));
@@ -891,7 +977,7 @@ bool LayOneCorner(const TopoDS_Face&                               theCorner,
     const Border& aBefore = aBorders[size_t(i)];
     const Border& anAfter = aBorders[size_t(j)];
     TopoDS_Face   aFace;
-    aB.MakeFace(aFace, aSurfaces[size_t(i)], THE_HELD_GAP);
+    aB.MakeFace(aFace, aSurfaces[size_t(i)], Precision::Confusion());
     const occ::handle<Geom2d_Curve> aBottom =
       HalfOnPiece(anAfter, 0.0, 0.5, gp_Pnt2d(0.0, 0.0), gp_Pnt2d(1.0, 0.0));
     const occ::handle<Geom2d_Curve> aLeft =
@@ -900,10 +986,16 @@ bool LayOneCorner(const TopoDS_Face&                               theCorner,
     {
       return false;
     }
-    aB.UpdateEdge(aLoopFirst[size_t(j)], aBottom, aFace, THE_HELD_GAP);
-    aB.UpdateEdge(aLoopSecond[size_t(i)], aLeft, aFace, THE_HELD_GAP);
-    aB.UpdateEdge(aSeams[size_t(j)], new Geom2d_Line(gp_Pnt2d(1.0, 0.0), gp_Dir2d(0.0, 1.0)), aFace, THE_HELD_GAP);
-    aB.UpdateEdge(aSeams[size_t(i)], new Geom2d_Line(gp_Pnt2d(0.0, 1.0), gp_Dir2d(1.0, 0.0)), aFace, THE_HELD_GAP);
+    aB.UpdateEdge(aLoopFirst[size_t(j)], aBottom, aFace, Precision::Confusion());
+    aB.UpdateEdge(aLoopSecond[size_t(i)], aLeft, aFace, Precision::Confusion());
+    aB.UpdateEdge(aSeams[size_t(j)],
+                  new Geom2d_Line(gp_Pnt2d(1.0, 0.0), gp_Dir2d(0.0, 1.0)),
+                  aFace,
+                  Precision::Confusion());
+    aB.UpdateEdge(aSeams[size_t(i)],
+                  new Geom2d_Line(gp_Pnt2d(0.0, 1.0), gp_Dir2d(1.0, 0.0)),
+                  aFace,
+                  Precision::Confusion());
     TopoDS_Wire aWire;
     aB.MakeWire(aWire);
     aB.Add(aWire, aLoopFirst[size_t(j)]);
@@ -955,12 +1047,12 @@ bool LayOneCorner(const TopoDS_Face&                               theCorner,
   }
   for (const TopoDS_Edge& anEdge : aSeams)
   {
-    BRepLib::SameParameter(anEdge, THE_HELD_GAP);
+    HeldSameParameter(anEdge);
   }
   for (int i = 0; i < aN; ++i)
   {
-    BRepLib::SameParameter(aCuts[size_t(i)].First, THE_HELD_GAP);
-    BRepLib::SameParameter(aCuts[size_t(i)].Second, THE_HELD_GAP);
+    HeldSameParameter(aCuts[size_t(i)].First);
+    HeldSameParameter(aCuts[size_t(i)].Second);
   }
   return true;
 }
@@ -970,6 +1062,21 @@ double VolumeOf(const TopoDS_Shape& theShape)
   GProp_GProps aProps;
   BRepGProp::VolumeProperties(theShape, aProps);
   return aProps.Mass();
+}
+
+//! The largest tolerance of an edge or a vertex of theShape.
+double LoosestOf(const TopoDS_Shape& theShape)
+{
+  double aLoosest = 0.0;
+  for (TopExp_Explorer anE(theShape, TopAbs_EDGE); anE.More(); anE.Next())
+  {
+    aLoosest = std::max(aLoosest, BRep_Tool::Tolerance(TopoDS::Edge(anE.Current())));
+  }
+  for (TopExp_Explorer aV(theShape, TopAbs_VERTEX); aV.More(); aV.Next())
+  {
+    aLoosest = std::max(aLoosest, BRep_Tool::Tolerance(TopoDS::Vertex(aV.Current())));
+  }
+  return aLoosest;
 }
 
 } // namespace
@@ -989,6 +1096,12 @@ bool BRepFilletAPI_G2Corner::Lay(const TopoDS_Shape&                   theShape,
     EdgeFaces anEdgeFaces;
     TopExp::MapShapesAndAncestors(theShape, TopAbs_EDGE, TopAbs_FACE, anEdgeFaces);
     Images aNeighbours, aCorners;
+    // what the walk left at each corner, read before the tolerances of the shared vertices grow
+    NCollection_DataMap<TopoDS_Shape, double, TopTools_ShapeMapHasher> aCeilings;
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(theCorners); anIt.More(); anIt.Next())
+    {
+      aCeilings.Bind(anIt.Value(), std::max(THE_HELD_GAP, LoosestOf(anIt.Value())));
+    }
     for (NCollection_List<TopoDS_Shape>::Iterator anIt(theCorners); anIt.More(); anIt.Next())
     {
       NCollection_List<TopoDS_Shape> aPieces;
@@ -1045,6 +1158,19 @@ bool BRepFilletAPI_G2Corner::Lay(const TopoDS_Shape&                   theShape,
     if (!BRepCheck_Analyzer(anOnly).IsValid())
     {
       return false;
+    }
+    // no edge or vertex of the pieces looser than the ceiling of a body held or than what the walk
+    // left at the corner they replace
+    for (Images::Iterator anIt(aCorners); anIt.More(); anIt.Next())
+    {
+      const double aCeiling = aCeilings.Find(anIt.Key());
+      for (NCollection_List<TopoDS_Shape>::Iterator aP(anIt.Value()); aP.More(); aP.Next())
+      {
+        if (!(LoosestOf(aP.Value()) <= aCeiling))
+        {
+          return false;
+        }
+      }
     }
     // a solid of positive volume: the pieces face as the corner did
     if (VolumeOf(anOnly) <= 0.0)
