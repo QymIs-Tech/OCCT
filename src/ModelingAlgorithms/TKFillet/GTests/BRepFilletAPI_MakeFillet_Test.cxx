@@ -3038,7 +3038,8 @@ TEST(BRepFilletAPI_MakeFilletTest, FilletKeptOnItsEdgePastTheStepOfALipRollsOnAl
 // edge R3 after feet R0.5 to R3 is built too, its end over the wall and the plate's side at 60 deg:
 // 0.011 to 0.013 mm^3 over the swept sections, which roll the ball on the side extended into the
 // boss to the end of the foot, where the stripe rolls it onto the boss wall past their concave
-// edge.
+// edge. Asked rolled on its edge, an edge R3 closes its end on no face there: it is built kept on
+// its surface, the same body, and IsLaidOnSurface says so.
 TEST(BRepFilletAPI_MakeFilletTest,
      AnEdgeBetweenTheRoundedFeetOfTwoBossesRoundedAfterThemIsBuiltSound)
 {
@@ -3177,11 +3178,9 @@ TEST(BRepFilletAPI_MakeFilletTest,
   };
   for (const ChFi3d_Overflow aMode : {ChFi3d_KeepEdge, ChFi3d_KeepSurface})
   {
+    // rolled on the edge an edge R3 closes its end on no face there: built kept on its surface
     std::vector<Row> aModeRows(std::begin(aRows), std::end(aRows));
-    if (aMode == ChFi3d_KeepSurface)
-    {
-      aModeRows.insert(aModeRows.end(), std::begin(aKeptRows), std::end(aKeptRows));
-    }
+    aModeRows.insert(aModeRows.end(), std::begin(aKeptRows), std::end(aKeptRows));
     for (const Row& aRow : aModeRows)
     {
       std::ostringstream aLabel;
@@ -3220,7 +3219,74 @@ TEST(BRepFilletAPI_MakeFilletTest,
       BRepGProp::VolumeProperties(anEdgeFillet.Shape(), aProps, 1.e-9);
       EXPECT_NEAR(aProps.Mass(), aRow.mySwept, aRow.myGap) << aCase;
       EXPECT_LE(anOffEnvelope(anEdgeFillet.Shape(), aRow.myEdge), 1.e-4) << aCase;
+      EXPECT_EQ(anEdgeFillet.IsLaidOnSurface(1), aMode == ChFi3d_KeepEdge && aRow.myEdge > 2.5)
+        << aCase;
+      // the history names faces of the result: what the edge generated, the faces of the body
+      // modified or kept
+      NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aResultFaces;
+      TopExp::MapShapes(anEdgeFillet.Shape(), TopAbs_FACE, aResultFaces);
+      const NCollection_List<TopoDS_Shape> aGenerated =
+        anEdgeFillet.Generated(anEdgeFillet.Edge(1, 1));
+      EXPECT_FALSE(aGenerated.IsEmpty()) << aCase;
+      for (NCollection_List<TopoDS_Shape>::Iterator anIt(aGenerated); anIt.More(); anIt.Next())
+      {
+        EXPECT_TRUE(aResultFaces.Contains(anIt.Value())) << aCase;
+      }
+      for (TopExp_Explorer anExp(aFeet.Shape(), TopAbs_FACE); anExp.More(); anExp.Next())
+      {
+        if (anEdgeFillet.IsDeleted(anExp.Current()))
+        {
+          continue;
+        }
+        const NCollection_List<TopoDS_Shape> anImages = anEdgeFillet.Modified(anExp.Current());
+        if (anImages.IsEmpty())
+        {
+          EXPECT_TRUE(aResultFaces.Contains(anExp.Current())) << aCase;
+        }
+        for (NCollection_List<TopoDS_Shape>::Iterator anIt(anImages); anIt.More(); anIt.Next())
+        {
+          EXPECT_TRUE(aResultFaces.Contains(anIt.Value())) << aCase;
+        }
+      }
     }
+  }
+  // a contour of a radius that varies beside it: the edge R3 rolled on its edge is not built
+  // again kept on its surface (every contour is built again at its one radius), and refused
+  {
+    BRepFilletAPI_MakeFillet aFeet(aBody);
+    for (TopExp_Explorer anExp(aBody, TopAbs_EDGE); anExp.More(); anExp.Next())
+    {
+      const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+      if (BRepAdaptor_Curve(anEdge).GetType() == GeomAbs_Circle
+          && std::abs(aMiddle(anEdge).Z() - aThick) < 1.e-6)
+      {
+        aFeet.Add(1.0, anEdge);
+      }
+    }
+    aFeet.Build();
+    ASSERT_TRUE(aFeet.IsDone());
+    BRepFilletAPI_MakeFillet aBoth(aFeet.Shape());
+    for (TopExp_Explorer anExp(aFeet.Shape(), TopAbs_EDGE); anExp.More(); anExp.Next())
+    {
+      const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+      const gp_Pnt       aMid   = aMiddle(anEdge);
+      if (BRepAdaptor_Curve(anEdge).GetType() != GeomAbs_Line || std::abs(aMid.Y()) > 1.e-6)
+      {
+        continue;
+      }
+      if (std::abs(aMid.Z() - aThick) < 1.e-6)
+      {
+        aBoth.Add(3.0, anEdge);
+      }
+      else if (std::abs(aMid.Z()) < 1.e-6)
+      {
+        aBoth.Add(0.5, 1.0, anEdge);
+      }
+    }
+    ASSERT_EQ(aBoth.NbContours(), 2);
+    EXPECT_NO_THROW(aBoth.Build());
+    EXPECT_FALSE(aBoth.IsLaidOnSurface(1));
+    EXPECT_FALSE(aBoth.IsLaidOnSurface(2));
   }
 }
 

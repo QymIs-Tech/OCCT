@@ -389,8 +389,14 @@ public:
   //! over the mode set for every contour.
   Standard_EXPORT void SetOverflow(const TopoDS_Edge& theEdge, const ChFi3d_Overflow theOverflow);
 
+  //! Whether contour IC, asked rolled along its edge (ChFi3d_KeepEdge), was built kept on the
+  //! surface of its face instead by the last Build: its end closes on no face there otherwise (an
+  //! edge R3 between the rounded feet of two bosses, whose end holds only with the ball on the
+  //! plate's side extended into the boss).
+  Standard_EXPORT bool IsLaidOnSurface(const int IC) const;
+
   //! Whether the last Build was stopped through its range.
-  bool IsStopped() const { return myBuilder.IsStopped(); }
+  bool IsStopped() const { return myBuilder.IsStopped() || myStoppedLaying; }
 
   //! The work the rounding did since it was made: the pairs of stripes looked at, the curves
   //! hatched, the faces read.
@@ -462,6 +468,19 @@ private:
   //! between them leaves one the check refuses, the result and its history laid otherwise.
   void JoinTwinPieces();
 
+  //! THE CONTOURS ROLLED ALONG THEIR EDGES WHOSE ENDS CLOSE ON NO FACE (the contours refused, or
+  //! every one where only a vertex is), every contour of a constant radius, built afresh through
+  //! theRange kept on their surfaces, after every other way of laying the refusal: the result and
+  //! its history laid from that build and the contours recorded (IsLaidOnSurface); false where
+  //! that is refused too or a contour is of a radius that varies.
+  bool LayOnSurfaceWhereTheEdgeCannot(const Message_ProgressRange& theRange);
+
+  //! thePart given the settings and the contours of this fillet, but contour theLeft (0: none),
+  //! the contours of theOnSurface kept on their surfaces.
+  void CopyInto(BRepFilletAPI_MakeFillet&   thePart,
+                const int                   theLeft,
+                const NCollection_Map<int>& theOnSurface);
+
   //! theShape laid as the result, its history the history so far carried through theSplits (a face
   //! of the result replaced stands for the faces it became); theResult the faces of the result
   //! before.
@@ -520,6 +539,10 @@ private:
   //! The fillet laid otherwise where the walk of the blends refuses it: every edge of a box at half
   //! its least side, a corner of two mitres composed.
   BRepFilletAPI_LaidShape                                           myLaid;
+  //! the contours asked rolled along their edges and built kept on their surfaces
+  NCollection_Map<int> myLaidOnSurface;
+  //! whether the build kept on the surface was stopped through its range
+  bool                                                              myStoppedLaying = false;
   NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>         myMap;
   NCollection_DataMap<TopoDS_Shape, gp_XY, TopTools_ShapeMapHasher> myAskedRadii;
 };

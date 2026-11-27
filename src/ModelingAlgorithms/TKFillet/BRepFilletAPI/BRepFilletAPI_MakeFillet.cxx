@@ -19,6 +19,7 @@
 #include <BRepFilletAPI_MadeAFace.hxx>
 #include <BRepFilletAPI_G2Corner.hxx>
 #include <BRepFilletAPI_TwinPieces.hxx>
+#include <Message_ProgressScope.hxx>
 #include <BRepFilletAPI_LipKeptOnItsEdge.hxx>
 #include <Standard_ErrorHandler.hxx>
 
@@ -1177,51 +1178,7 @@ bool BRepFilletAPI_MakeFillet::ComposeAcrossTheCrossing()
   {
     const int aLeft = aPart == &aWithout1 ? aFirst : aSecond;
     aPart->myLaysOtherwise = LaysOtherwise::No;
-    aPart->SetTangentPropagation(myBuilder.TangentPropagation());
-    aPart->SetOverflow(myBuilder.Overflow());
-    if (myParams.has_value() && myParams->When == ParamsGiven::BeforeEdges)
-    {
-      aPart->SetParams(myParams->Tang,
-                       myParams->Tesp,
-                       myParams->T2d,
-                       myParams->TApp3d,
-                       myParams->TolApp2d,
-                       myParams->Fleche);
-    }
-    if (myContinuity.has_value())
-    {
-      aPart->SetContinuity(myContinuity->Internal, myContinuity->AngleTol);
-    }
-    for (int IC = 1; IC <= NbContours(); ++IC)
-    {
-      if (IC == aLeft)
-      {
-        continue;
-      }
-      const ChFi3d_Overflow anOverflow = myBuilder.OverflowOf(myBuilder.Value(IC));
-      for (int J = 1; J <= NbEdges(IC); ++J)
-      {
-        aPart->Add(Radius(IC), Edge(IC, J));
-        aPart->SetOverflow(Edge(IC, J), anOverflow);
-      }
-      // the section of the contour, a conic or of curvature continuous, as asked
-      const occ::handle<ChFiDS_FilSpine> aSpine =
-        occ::down_cast<ChFiDS_FilSpine>(myBuilder.Value(IC));
-      const int aPartIC = aPart->Contour(Edge(IC, 1));
-      if (!aSpine.IsNull() && aPartIC > 0)
-      {
-        aPart->SetSection(aSpine->Section(), aPartIC);
-      }
-    }
-    if (myParams.has_value() && myParams->When == ParamsGiven::AfterEdges)
-    {
-      aPart->SetParams(myParams->Tang,
-                       myParams->Tesp,
-                       myParams->T2d,
-                       myParams->TApp3d,
-                       myParams->TolApp2d,
-                       myParams->Fleche);
-    }
+    CopyInto(*aPart, aLeft, NCollection_Map<int>());
     aPart->Build();
     if (!aPart->IsDone())
     {
@@ -1346,6 +1303,8 @@ static bool LaidAsALip(const TopoDS_Shape&      theBody,
 void BRepFilletAPI_MakeFillet::Build(const Message_ProgressRange& theRange)
 {
   myLaid.Clear();
+  myLaidOnSurface.Clear();
+  myStoppedLaying = false;
   // A ROUNDING KEPT ON ITS EDGE PAST THE STEP OF A LIP rolls on along the lip's edge: the walk
   // keeps it on the surface of the lip's top past its edge (1831.936873 for a lip 2 wide at R3,
   // the volume kept on the surface) where the union of the balls rolled on the edge is 1835.2188;
@@ -1363,7 +1322,9 @@ void BRepFilletAPI_MakeFillet::Build(const Message_ProgressRange& theRange)
     }
     return;
   }
-  myBuilder.Compute(theRange);
+  // the walk, and the build kept on the surface where it is refused rolled on the edge
+  Message_ProgressScope aWork(theRange, "Fillet", 2);
+  myBuilder.Compute(aWork.Next());
   // done with no face made is not done (BRepFilletAPI_MadeAFace)
   const bool isDone = myBuilder.IsDone() && BRepFilletAPI_MadeAFace(myBuilder, myBody);
   // EVERY EDGE OF A BOX AT HALF ITS LEAST SIDE, refused by the walk where a face is eaten to a
@@ -1398,6 +1359,17 @@ void BRepFilletAPI_MakeFillet::Build(const Message_ProgressRange& theRange)
       return;
     }
   }
+  if (!isDone && !IsStopped() && myLaysOtherwise == LaysOtherwise::Yes
+      && LayOnSurfaceWhereTheEdgeCannot(aWork.Next()))
+  {
+    Done();
+    myShape = myLaid.Shape();
+    for (TopExp_Explorer ex(myShape, TopAbs_FACE); ex.More(); ex.Next())
+    {
+      myMap.Add(ex.Current());
+    }
+    return;
+  }
   if (isDone)
   {
     Done();
@@ -1415,6 +1387,162 @@ void BRepFilletAPI_MakeFillet::Build(const Message_ProgressRange& theRange)
       myMap.Add(ex.Current());
     }
   }
+}
+
+//=================================================================================================
+
+bool BRepFilletAPI_MakeFillet::LayOnSurfaceWhereTheEdgeCannot(const Message_ProgressRange& theRange)
+{
+  // every contour is built again, at its one radius
+  for (int anIC = 1; anIC <= NbContours(); ++anIC)
+  {
+    if (!IsConstant(anIC))
+    {
+      return false;
+    }
+  }
+  // the contours refused (all where only a vertex is) of a constant radius rolled on the edge
+  NCollection_Map<int> anAsked;
+  for (int k = 1; k <= myBuilder.NbFaultyContours(); ++k)
+  {
+    anAsked.Add(myBuilder.FaultyContour(k));
+  }
+  if (anAsked.IsEmpty())
+  {
+    for (int anIC = 1; anIC <= NbContours(); ++anIC)
+    {
+      anAsked.Add(anIC);
+    }
+  }
+  NCollection_Map<int> anOnSurface;
+  for (NCollection_Map<int>::Iterator anIt(anAsked); anIt.More(); anIt.Next())
+  {
+    const int anIC = anIt.Key();
+    if (anIC >= 1 && anIC <= NbContours()
+        && myBuilder.OverflowOf(myBuilder.Value(anIC)) == ChFi3d_KeepEdge)
+    {
+      anOnSurface.Add(anIC);
+    }
+  }
+  if (anOnSurface.IsEmpty())
+  {
+    return false;
+  }
+  // built afresh: a builder computed once and refused does not compute the same contours again
+  // to the same end (an edge R3 between the rounded feet of two bosses, feet R0.5: refused again
+  // kept on its surface after it was refused rolled on its edge, built from the start)
+  BRepFilletAPI_MakeFillet aPart(myBody, GetFilletShape());
+  CopyInto(aPart, 0, anOnSurface);
+  aPart.Build(theRange);
+  if (aPart.IsStopped())
+  {
+    myStoppedLaying = true;
+  }
+  if (!aPart.IsDone())
+  {
+    return false;
+  }
+  BRepFilletAPI_LaidShape aLaid;
+  aLaid.Lay(aPart.Shape());
+  for (TopExp_Explorer anExp(myBody, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    NCollection_List<TopoDS_Shape> anImages = aPart.Modified(anExp.Current());
+    if (anImages.IsEmpty() && !aPart.IsDeleted(anExp.Current()))
+    {
+      anImages.Append(anExp.Current());
+    }
+    aLaid.Bind(anExp.Current(), anImages);
+  }
+  for (const TopAbs_ShapeEnum aKind : {TopAbs_EDGE, TopAbs_VERTEX})
+  {
+    NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aSeen;
+    for (TopExp_Explorer anExp(myBody, aKind); anExp.More(); anExp.Next())
+    {
+      if (!aSeen.Add(anExp.Current()))
+      {
+        continue;
+      }
+      const NCollection_List<TopoDS_Shape> aGenerated = aPart.Generated(anExp.Current());
+      if (!aGenerated.IsEmpty())
+      {
+        aLaid.Bind(anExp.Current(), aGenerated);
+      }
+    }
+  }
+  myLaid = aLaid;
+  for (int anIC = 1; anIC <= NbContours(); ++anIC)
+  {
+    if (anOnSurface.Contains(anIC) || aPart.IsLaidOnSurface(aPart.Contour(Edge(anIC, 1))))
+    {
+      myLaidOnSurface.Add(anIC);
+    }
+  }
+  return true;
+}
+
+//=================================================================================================
+
+void BRepFilletAPI_MakeFillet::CopyInto(BRepFilletAPI_MakeFillet&   thePart,
+                                        const int                   theLeft,
+                                        const NCollection_Map<int>& theOnSurface)
+{
+  thePart.SetTangentPropagation(myBuilder.TangentPropagation());
+  thePart.SetOverflow(myBuilder.Overflow());
+  if (myBuilder.CornerSetback() > 0.0)
+  {
+    thePart.SetCornerSetback(myBuilder.CornerSetback());
+  }
+  if (myParams.has_value() && myParams->When == ParamsGiven::BeforeEdges)
+  {
+    thePart.SetParams(myParams->Tang,
+                      myParams->Tesp,
+                      myParams->T2d,
+                      myParams->TApp3d,
+                      myParams->TolApp2d,
+                      myParams->Fleche);
+  }
+  if (myContinuity.has_value())
+  {
+    thePart.SetContinuity(myContinuity->Internal, myContinuity->AngleTol);
+  }
+  for (int IC = 1; IC <= NbContours(); ++IC)
+  {
+    if (IC == theLeft)
+    {
+      continue;
+    }
+    const ChFi3d_Overflow anOverflow =
+      theOnSurface.Contains(IC) ? ChFi3d_KeepSurface : myBuilder.OverflowOf(myBuilder.Value(IC));
+    for (int J = 1; J <= NbEdges(IC); ++J)
+    {
+      thePart.Add(Radius(IC), Edge(IC, J));
+      thePart.SetOverflow(Edge(IC, J), anOverflow);
+    }
+    // the section of the contour, a conic or of curvature continuous, as asked
+    const occ::handle<ChFiDS_FilSpine> aSpine =
+      occ::down_cast<ChFiDS_FilSpine>(myBuilder.Value(IC));
+    const int aPartIC = thePart.Contour(Edge(IC, 1));
+    if (!aSpine.IsNull() && aPartIC > 0)
+    {
+      thePart.SetSection(aSpine->Section(), aPartIC);
+    }
+  }
+  if (myParams.has_value() && myParams->When == ParamsGiven::AfterEdges)
+  {
+    thePart.SetParams(myParams->Tang,
+                      myParams->Tesp,
+                      myParams->T2d,
+                      myParams->TApp3d,
+                      myParams->TolApp2d,
+                      myParams->Fleche);
+  }
+}
+
+//=================================================================================================
+
+bool BRepFilletAPI_MakeFillet::IsLaidOnSurface(const int IC) const
+{
+  return myLaidOnSurface.Contains(IC);
 }
 
 //=================================================================================================
@@ -1680,6 +1808,8 @@ void BRepFilletAPI_MakeFillet::Reset()
 {
   NotDone();
   myLaid.Clear();
+  myLaidOnSurface.Clear();
+  myStoppedLaying = false;
   myBuilder.Reset();
   myMap.Clear();
 }
