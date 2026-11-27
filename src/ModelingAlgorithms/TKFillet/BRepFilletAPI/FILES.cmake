@@ -18,4 +18,6 @@ set(OCCT_BRepFilletAPI_FILES
   BRepFilletAPI_MakeFillet2d.lxx
   BRepFilletAPI_RoundedBox.cxx
   BRepFilletAPI_RoundedBox.hxx
+  BRepFilletAPI_TwinPieces.cxx
+  BRepFilletAPI_TwinPieces.hxx
 )

@@ -18,6 +18,7 @@
 
 #include <BRepFilletAPI_MadeAFace.hxx>
 #include <BRepFilletAPI_G2Corner.hxx>
+#include <BRepFilletAPI_TwinPieces.hxx>
 #include <BRepFilletAPI_LipKeptOnItsEdge.hxx>
 #include <Standard_ErrorHandler.hxx>
 
@@ -1403,6 +1404,7 @@ void BRepFilletAPI_MakeFillet::Build(const Message_ProgressRange& theRange)
     myShape = myBuilder.Shape();
     if (myLaysOtherwise == LaysOtherwise::Yes)
     {
+      JoinTwinPieces();
       LayG2Corners();
     }
 
@@ -1413,6 +1415,44 @@ void BRepFilletAPI_MakeFillet::Build(const Message_ProgressRange& theRange)
       myMap.Add(ex.Current());
     }
   }
+}
+
+//=================================================================================================
+
+void BRepFilletAPI_MakeFillet::JoinTwinPieces()
+{
+  // the faces of the blends: those of the result no face of the body stands for (the piece a cut
+  // puts after its surface datum is no image of the edge it rounds)
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aKept;
+  for (TopExp_Explorer anExp(myBody, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    const NCollection_List<TopoDS_Shape> anImages = Modified(anExp.Current());
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(anImages); anIt.More(); anIt.Next())
+    {
+      aKept.Add(anIt.Value());
+    }
+    aKept.Add(anExp.Current());
+  }
+  NCollection_List<TopoDS_Shape> aStripes;
+  for (TopExp_Explorer anExp(myShape, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    if (!aKept.Contains(anExp.Current()))
+    {
+      aStripes.Append(anExp.Current());
+    }
+  }
+  TopoDS_Shape                   aJoined;
+  BRepFilletAPI_G2Corner::Images aSplits;
+  if (aStripes.IsEmpty() || !BRepFilletAPI_TwinPieces::Join(myShape, aStripes, aJoined, aSplits))
+  {
+    return;
+  }
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aResult;
+  for (TopExp_Explorer anExp(myShape, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    aResult.Add(anExp.Current());
+  }
+  LayAgain(aJoined, aSplits, aResult);
 }
 
 //=================================================================================================
@@ -1439,9 +1479,8 @@ void BRepFilletAPI_MakeFillet::LayG2Corners()
       !aSpine.IsNull() && aSpine->Section().Kind == BlendFunc_CurvatureContinuousSection;
     for (int anIE = 1; anIE <= NbEdges(anIC); ++anIE)
     {
-      for (NCollection_List<TopoDS_Shape>::Iterator anIt(myBuilder.Generated(Edge(anIC, anIE)));
-           anIt.More();
-           anIt.Next())
+      const NCollection_List<TopoDS_Shape> aGenerated = Generated(Edge(anIC, anIE));
+      for (NCollection_List<TopoDS_Shape>::Iterator anIt(aGenerated); anIt.More(); anIt.Next())
       {
         aStripes.Add(anIt.Value());
         if (isG2)
@@ -1566,33 +1605,50 @@ void BRepFilletAPI_MakeFillet::LayG2Corners()
   {
     return;
   }
+  LayAgain(aLaidShape, aSplits, aResult);
+}
+
+//=================================================================================================
+
+void BRepFilletAPI_MakeFillet::LayAgain(
+  const TopoDS_Shape&                                           theShape,
+  const BRepFilletAPI_G2Corner::Images&                         theSplits,
+  const NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>& theResult)
+{
   // the history of the walk carried through the pieces: a face of the result replaced stands for
-  // the faces it became
-  const auto aThrough = [&aSplits](const NCollection_List<TopoDS_Shape>& theImages) {
-    NCollection_List<TopoDS_Shape> aMapped;
+  // the faces it became, each once (two halves joined into one face are one image)
+  const auto aThrough = [&theSplits](const NCollection_List<TopoDS_Shape>& theImages) {
+    NCollection_List<TopoDS_Shape>                         aMapped;
+    NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aSeen;
+    const auto anAppend = [&](const TopoDS_Shape& theShape) {
+      if (aSeen.Add(theShape))
+      {
+        aMapped.Append(theShape);
+      }
+    };
     for (NCollection_List<TopoDS_Shape>::Iterator anIt(theImages); anIt.More(); anIt.Next())
     {
-      const NCollection_List<TopoDS_Shape>* aSplit = aSplits.Seek(anIt.Value());
+      const NCollection_List<TopoDS_Shape>* aSplit = theSplits.Seek(anIt.Value());
       if (aSplit == nullptr)
       {
-        aMapped.Append(anIt.Value());
+        anAppend(anIt.Value());
         continue;
       }
       for (NCollection_List<TopoDS_Shape>::Iterator anS(*aSplit); anS.More(); anS.Next())
       {
-        aMapped.Append(anS.Value());
+        anAppend(anS.Value());
       }
     }
     return aMapped;
   };
   BRepFilletAPI_LaidShape aLaid;
-  aLaid.Lay(aLaidShape);
+  aLaid.Lay(theShape);
   for (TopExp_Explorer anExp(myBody, TopAbs_FACE); anExp.More(); anExp.Next())
   {
     // a face standing in the result as it was is its own image (the walk's IsDeleted reads the map
     // of the result's faces, filled after this)
     NCollection_List<TopoDS_Shape> anImages = Modified(anExp.Current());
-    if (anImages.IsEmpty() && aResult.Contains(anExp.Current()))
+    if (anImages.IsEmpty() && theResult.Contains(anExp.Current()))
     {
       anImages.Append(anExp.Current());
     }
@@ -1607,7 +1663,7 @@ void BRepFilletAPI_MakeFillet::LayG2Corners()
       {
         continue;
       }
-      const NCollection_List<TopoDS_Shape> aGenerated = myBuilder.Generated(anExp.Current());
+      const NCollection_List<TopoDS_Shape> aGenerated = Generated(anExp.Current());
       if (!aGenerated.IsEmpty())
       {
         aLaid.Bind(anExp.Current(), aThrough(aGenerated));
@@ -1615,7 +1671,7 @@ void BRepFilletAPI_MakeFillet::LayG2Corners()
     }
   }
   myLaid  = aLaid;
-  myShape = aLaidShape;
+  myShape = theShape;
 }
 
 //=================================================================================================

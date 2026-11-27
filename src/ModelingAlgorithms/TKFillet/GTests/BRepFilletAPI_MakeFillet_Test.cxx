@@ -44,6 +44,9 @@
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepGProp.hxx>
 #include <BRepTools.hxx>
+#include <GeomAPI_ProjectPointOnSurf.hxx>
+#include <BRepLProp_SLProps.hxx>
+#include <BRepClass_FaceClassifier.hxx>
 #include <ChFi3d_FilletShape.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
@@ -3026,44 +3029,132 @@ TEST(BRepFilletAPI_MakeFilletTest, FilletKeptOnItsEdgePastTheStepOfALipRollsOnAl
 // same side extends; laid as such, the closing piece ran back through that edge and the wires of
 // the plate's side and of the boss wall doubled back. At feet R0.5 and edge R2 the side on the
 // plate passes the boss wall before the side on top reaches the torus of the foot: the end is cut
-// by the wall over two surface data. Built sound without healing, at the volumes measured, rolling
-// on the edge and kept on the surface alike, and within 0.035 mm^3 of the volume of the sections
-// swept numerically (the largest gap 0.0296 at feet R1, edge R2: the stripe's surface extended to
-// be cut by the wall). Kept on the surface, an edge R3 after feet R0.5 to R2 is built too, its end
-// over the wall and the plate's side at 60 deg (the largest gap 0.0331 at feet R2).
+// by the wall over two surface data. Built sound without healing, rolling on the edge and kept on
+// the surface alike, the volume (integrated to 1e-9) within 1e-3 mm^3 of the sections of the ball
+// swept numerically (the largest gap 6e-4 at feet R3, edge R2), every face of the stripe on the
+// envelope of the ball within 1e-4 mm: a point p of it, its centre p - R n stands R off two
+// surfaces of the body (measured 1.9e-5 at most; a section in the plane of the guide
+// stands 1.25e-2 off at feet R2, edge R2, and 0.42 at feet R2, edge R3). Kept on the surface, an
+// edge R3 after feet R0.5 to R3 is built too, its end over the wall and the plate's side at 60 deg:
+// 0.011 to 0.013 mm^3 over the swept sections, which roll the ball on the side extended into the
+// boss to the end of the foot, where the stripe rolls it onto the boss wall past their concave
+// edge.
 TEST(BRepFilletAPI_MakeFilletTest,
      AnEdgeBetweenTheRoundedFeetOfTwoBossesRoundedAfterThemIsBuiltSound)
 {
+  // the volume of the sections of the ball swept numerically, converged in their polar grid
   struct Row
   {
     double myFeet;
     double myEdge;
-    double myVolume;
     double mySwept;
+    double myGap;
   };
 
-  const Row aRows[] = {{0.5, 0.5, 11581.429, 11581.4287},
-                       {0.5, 1.0, 11573.659, 11573.6586},
-                       {0.5, 2.0, 11542.566, 11542.5638},
-                       {1.0, 0.5, 11584.571, 11584.5706},
-                       {1.0, 1.0, 11576.727, 11576.7265},
-                       {1.0, 2.0, 11545.319, 11545.2894},
-                       {1.5, 1.0, 11582.028, 11582.0284},
-                       {1.5, 2.0, 11550.189, 11550.1619},
-                       {2.0, 1.0, 11589.684, 11589.6838},
-                       {2.0, 2.0, 11557.353, 11557.3405},
-                       {3.0, 2.0, 11579.158, 11579.1450},
+  const Row aRows[] = {{0.5, 0.5, 11581.4286, 1.e-3},
+                       {0.5, 1.0, 11573.6582, 1.e-3},
+                       {0.5, 2.0, 11542.5625, 1.e-3},
+                       {1.0, 0.5, 11584.5705, 1.e-3},
+                       {1.0, 1.0, 11576.7261, 1.e-3},
+                       {1.0, 2.0, 11545.2881, 1.e-3},
+                       {1.5, 1.0, 11582.0280, 1.e-3},
+                       {1.5, 2.0, 11550.1606, 1.e-3},
+                       {2.0, 1.0, 11589.6835, 1.e-3},
+                       {2.0, 2.0, 11557.3393, 1.e-3},
+                       {3.0, 2.0, 11579.1437, 1.e-3},
                        // a short edge between large feet: the end on the boss wall
-                       {1.5, 0.5, 11589.958, 11589.9583},
-                       {2.0, 0.5, 11597.706, 11597.7061},
-                       {3.0, 0.5, 11620.735, 11620.7352},
-                       {3.0, 1.0, 11612.518, 11612.5177}};
+                       {1.5, 0.5, 11589.9582, 1.e-3},
+                       {2.0, 0.5, 11597.7060, 1.e-3},
+                       {3.0, 0.5, 11620.7351, 1.e-3},
+                       {3.0, 1.0, 11612.5174, 1.e-3}};
   // kept on the surface an edge R3 meets the side of the plate at 60 deg before the wall of the
-  // boss: the end runs over the wall and that side through their concave edge
-  const Row         aKeptRows[] = {{0.5, 3.0, 11490.668, 11490.6688},
-                                   {1.0, 3.0, 11492.804, 11492.7961},
-                                   {1.5, 3.0, 11496.777, 11496.7794},
-                                   {2.0, 3.0, 11502.855, 11502.8881}};
+  // boss: the end runs over the wall and that side through their concave edge, the ball rolled
+  // onto the wall where the swept sections keep it on the side extended
+  const Row aKeptRows[] = {{0.5, 3.0, 11490.6658, 0.015},
+                           {1.0, 3.0, 11492.7931, 0.015},
+                           {1.5, 3.0, 11496.7765, 0.015},
+                           {2.0, 3.0, 11502.8852, 0.015},
+                           {3.0, 3.0, 11522.2351, 0.015}};
+  // how far the faces of the stripe (the B-splines of the result) stand off the envelope of the
+  // ball: at points of a grid inside each, the centre p - R n against every surface of the body
+  // (a side kept on its surface past an edge is touched where its face is cut away), the second
+  // nearest of R over the surfaces of distinct feet
+  const auto anOffEnvelope = [](const TopoDS_Shape& theResult, const double theRadius) {
+    std::vector<occ::handle<Geom_Surface>> aSupports;
+    for (TopExp_Explorer anExp(theResult, TopAbs_FACE); anExp.More(); anExp.Next())
+    {
+      if (BRepAdaptor_Surface(TopoDS::Face(anExp.Current())).GetType() != GeomAbs_BSplineSurface)
+      {
+        aSupports.push_back(BRep_Tool::Surface(TopoDS::Face(anExp.Current())));
+      }
+    }
+    double aWorst = 0.0;
+    for (TopExp_Explorer anExp(theResult, TopAbs_FACE); anExp.More(); anExp.Next())
+    {
+      const TopoDS_Face&  aFace = TopoDS::Face(anExp.Current());
+      BRepAdaptor_Surface aSurface(aFace);
+      if (aSurface.GetType() != GeomAbs_BSplineSurface)
+      {
+        continue;
+      }
+      double aU0 = 0.0, aU1 = 0.0, aV0 = 0.0, aV1 = 0.0;
+      BRepTools::UVBounds(aFace, aU0, aU1, aV0, aV1);
+      for (int i = 1; i < 20; ++i)
+      {
+        for (int j = 1; j < 20; ++j)
+        {
+          const double aU = aU0 + (aU1 - aU0) * i / 20.0, aV = aV0 + (aV1 - aV0) * j / 20.0;
+          if (BRepClass_FaceClassifier(aFace, gp_Pnt2d(aU, aV), 1.e-7).State() != TopAbs_IN)
+          {
+            continue;
+          }
+          BRepLProp_SLProps aProps(aSurface, aU, aV, 1, 1.e-9);
+          if (!aProps.IsNormalDefined())
+          {
+            continue;
+          }
+          gp_Vec aNormal(aProps.Normal());
+          if (aFace.Orientation() == TopAbs_REVERSED)
+          {
+            aNormal.Reverse();
+          }
+          const gp_Pnt aCentre = aProps.Value().Translated(aNormal * -theRadius);
+          // a surface several faces of the body lie on counts once: one foot of the centre on it
+          struct Foot
+          {
+            double Off;
+            gp_Pnt Point;
+          };
+          std::vector<Foot> aFeet;
+          for (const occ::handle<Geom_Surface>& aSupport : aSupports)
+          {
+            GeomAPI_ProjectPointOnSurf aProject(aCentre, aSupport);
+            if (aProject.NbPoints() == 0)
+            {
+              continue;
+            }
+            const Foot aFoot{std::abs(aProject.LowerDistance() - theRadius),
+                             aProject.NearestPoint()};
+            if (std::none_of(aFeet.begin(), aFeet.end(), [&aFoot](const Foot& theOther) {
+                  return theOther.Point.Distance(aFoot.Point) < 1.e-7;
+                }))
+            {
+              aFeet.push_back(aFoot);
+            }
+          }
+          if (aFeet.size() < 2)
+          {
+            return 1.e9;
+          }
+          std::sort(aFeet.begin(), aFeet.end(), [](const Foot& theA, const Foot& theB) {
+            return theA.Off < theB.Off;
+          });
+          aWorst = std::max(aWorst, aFeet[1].Off);
+        }
+      }
+    }
+    return aWorst;
+  };
   const double      aThick      = 5.0;
   const gp_Pnt      aCorners[3] = {gp_Pnt(0.0, 0.0, 0.0),
                                    gp_Pnt(60.0, 0.0, 0.0),
@@ -3126,9 +3217,9 @@ TEST(BRepFilletAPI_MakeFilletTest,
       ASSERT_TRUE(anEdgeFillet.IsDone()) << aCase;
       EXPECT_TRUE(BRepCheck_Analyzer(anEdgeFillet.Shape()).IsValid()) << aCase;
       GProp_GProps aProps;
-      BRepGProp::VolumeProperties(anEdgeFillet.Shape(), aProps);
-      EXPECT_NEAR(aProps.Mass(), aRow.myVolume, 1.e-3) << aCase;
-      EXPECT_NEAR(aProps.Mass(), aRow.mySwept, 0.035) << aCase;
+      BRepGProp::VolumeProperties(anEdgeFillet.Shape(), aProps, 1.e-9);
+      EXPECT_NEAR(aProps.Mass(), aRow.mySwept, aRow.myGap) << aCase;
+      EXPECT_LE(anOffEnvelope(anEdgeFillet.Shape(), aRow.myEdge), 1.e-4) << aCase;
     }
   }
 }

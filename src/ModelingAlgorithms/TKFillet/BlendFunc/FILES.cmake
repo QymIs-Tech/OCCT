@@ -20,6 +20,7 @@ set(OCCT_BlendFunc_FILES
   BlendFunc_ConstRad.hxx
   BlendFunc_ConstRadInv.cxx
   BlendFunc_ConstRadInv.hxx
+  BlendFunc_NormalJet.hxx
   BlendFunc_Corde.cxx
   BlendFunc_Corde.hxx
   BlendFunc_CSCircular.cxx

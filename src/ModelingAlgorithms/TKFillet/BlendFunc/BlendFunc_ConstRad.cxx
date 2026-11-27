@@ -22,6 +22,7 @@
 #include <Blend_Point.hxx>
 #include <BlendFunc.hxx>
 #include <BlendFunc_ConstRad.hxx>
+#include <BlendFunc_NormalJet.hxx>
 #include <ElCLib.hxx>
 #include <GeomFill.hxx>
 #include <gp.hxx>
@@ -39,6 +40,74 @@
 #include <Standard_TypeDef.hxx>
 
 #define Eps 1.e-15
+
+namespace
+{
+using BlendFunc_NormalJet::NormalJet;
+using BlendFunc_NormalJet::UnitNormalOf;
+
+//! Rows 2 to 4 of column theCol of theD set to theV.
+void SetColumn(math_Matrix& theD, const int theCol, const gp_Vec& theV)
+{
+  theD(2, theCol) = theV.X();
+  theD(3, theCol) = theV.Y();
+  theD(4, theCol) = theV.Z();
+}
+
+//! Rows 2 to 4 of theD at (theI, theJ) and (theJ, theI) set to theV.
+void SetCell(BlendFunc_Tensor& theD, const int theI, const int theJ, const gp_Vec& theV)
+{
+  theD(2, theI, theJ) = theD(2, theJ, theI) = theV.X();
+  theD(3, theI, theJ) = theD(3, theJ, theI) = theV.Y();
+  theD(4, theI, theJ) = theD(4, theJ, theI) = theV.Z();
+}
+
+//! The plane of the circle of the ball through the contacts, from the directions theTo1 and theTo2
+//! from its centre to them: their cross product made unit and turned to the side of theFallback.N
+//! (the plane of the guide oriented as the choice of sides orients it, so that an arc turning past
+//! pi is still the arc from the first contact to the second about it), with its derivatives in the
+//! parameter of the walk from theD (the first derivatives of theTo1 and theTo2) and theDD (the
+//! second; each array of two, or null); theFallback where the two directions are parallel.
+struct CirclePlane
+{
+  gp_Vec N, DN, D2N;
+};
+
+CirclePlane CirclePlaneOf(const gp_Vec&      theTo1,
+                          const gp_Vec&      theTo2,
+                          const gp_Vec*      theD,
+                          const gp_Vec*      theDD,
+                          const CirclePlane& theFallback)
+{
+  const gp_Vec aM = theTo1.Crossed(theTo2);
+  const double aR = aM.Magnitude();
+  // parallel within 1e-9: an end of tangent faces, where the walk takes the plane of the guide
+  if (aR < 1.e-9)
+  {
+    return theFallback;
+  }
+  // turned with the plane of the guide: the cross product points the other way past pi
+  const double aSign = aM.Dot(theFallback.N) < 0. ? -1. : 1.;
+  CirclePlane  aP;
+  aP.N = aM * (aSign / aR);
+  if (theD == nullptr)
+  {
+    return aP;
+  }
+  const gp_Vec aDM = (theD[0].Crossed(theTo2) + theTo1.Crossed(theD[1])) * aSign;
+  const double aDR = aP.N.Dot(aDM);
+  aP.DN            = (aDM - aP.N * aDR) / aR;
+  if (theDD == nullptr)
+  {
+    return aP;
+  }
+  const gp_Vec aD2M =
+    (theDD[0].Crossed(theTo2) + 2. * theD[0].Crossed(theD[1]) + theTo1.Crossed(theDD[1])) * aSign;
+  const double aD2R = aP.DN.Dot(aDM) + aP.N.Dot(aD2M);
+  aP.D2N            = (aD2M - aP.DN * aDR * 2. - aP.N * aD2R) / aR;
+  return aP;
+}
+} // namespace
 
 //=================================================================================================
 
@@ -287,56 +356,18 @@ bool BlendFunc_ConstRad::ComputeValues(const math_Vector& X,
   }
 
   // -------------------- Positioning of order 0 ---------------------
-  double invnorm1, invnorm2, ndotns1, ndotns2, theD;
-  gp_Vec ncrossns1, ncrossns2, resul, temp;
+  // E(1): the middle of the contacts in the plane normal to the guide; E(2..4): the ball of radius
+  // R touching both surfaces, its centre P1 + R n1 = P2 + R n2 with the unit normals of the
+  // surfaces at the contacts: a circle in that plane touching the traces of the surfaces in it cuts
+  // into the faces where the normals lean along a curved guide, by up to 0.12 mm at R3
+  const double theD = -(nplan.XYZ().Dot(ptgui.XYZ()));
+  E(1)              = nplan.XYZ().Dot(pts1.XYZ() + pts2.XYZ()) / 2 + theD;
 
-  theD = -(nplan.XYZ().Dot(ptgui.XYZ()));
-
-  E(1) = (nplan.X() * (pts1.X() + pts2.X()) + nplan.Y() * (pts1.Y() + pts2.Y())
-          + nplan.Z() * (pts1.Z() + pts2.Z()))
-           / 2
-         + theD;
-
-  ncrossns1 = nplan.Crossed(nsurf1);
-  ncrossns2 = nplan.Crossed(nsurf2);
-
-  invnorm1 = ncrossns1.Magnitude();
-  invnorm2 = ncrossns2.Magnitude();
-
-  if (invnorm1 > Eps)
-  {
-    invnorm1 = ((double)1) / invnorm1;
-  }
-  else
-  {
-    invnorm1 = 1; // Unsatisfactory, but it is not necessary to crash
-#ifdef OCCT_DEBUG
-    std::cout << " ConstRad : Surface singuliere " << std::endl;
-#endif
-  }
-  if (invnorm2 > Eps)
-  {
-    invnorm2 = ((double)1) / invnorm2;
-  }
-  else
-  {
-    invnorm2 = 1; //  Unsatisfactory, but it is not necessary to crash
-#ifdef OCCT_DEBUG
-    std::cout << " ConstRad : Surface singuliere " << std::endl;
-#endif
-  }
-
-  ndotns1 = nplan.Dot(nsurf1);
-  ndotns2 = nplan.Dot(nsurf2);
-
-  temp.SetLinearForm(ndotns1, nplan, -1., nsurf1);
-  temp.Multiply(invnorm1);
-
-  resul.SetLinearForm(ray1, temp, gp_Vec(pts2, pts1));
-  temp.SetLinearForm(ndotns2, nplan, -1., nsurf2);
-  temp.Multiply(invnorm2);
-  resul.Subtract(ray2 * temp);
-
+  const NormalJet aN1 = UnitNormalOf(nsurf1);
+  const NormalJet aN2 = UnitNormalOf(nsurf2);
+  gp_Vec          resul;
+  resul.SetLinearForm(ray1, aN1.Normal, gp_Vec(pts2, pts1));
+  resul.Subtract(ray2 * aN2.Normal);
   E(2) = resul.X();
   E(3) = resul.Y();
   E(4) = resul.Z();
@@ -344,105 +375,32 @@ bool BlendFunc_ConstRad::ComputeValues(const math_Vector& X,
   // -------------------- Positioning of order 1 ---------------------
   if (Order >= 1)
   {
-    double grosterme, cube, carre;
-
     DEDX(1, 1) = nplan.Dot(d1u1) / 2;
     DEDX(1, 2) = nplan.Dot(d1v1) / 2;
     DEDX(1, 3) = nplan.Dot(d1u2) / 2;
     DEDX(1, 4) = nplan.Dot(d1v2) / 2;
 
-    cube = invnorm1 * invnorm1 * invnorm1;
-    // Derived in relation to u1
-    grosterme = -ncrossns1.Dot(nplan.Crossed(dns1u1)) * cube;
-    dndu1.SetLinearForm(grosterme * ndotns1 + invnorm1 * nplan.Dot(dns1u1),
-                        nplan,
-                        -grosterme,
-                        nsurf1,
-                        -invnorm1,
-                        dns1u1);
-
-    resul.SetLinearForm(ray1, dndu1, d1u1);
-    DEDX(2, 1) = resul.X();
-    DEDX(3, 1) = resul.Y();
-    DEDX(4, 1) = resul.Z();
-
-    // Derived in relation to v1
-
-    grosterme = -ncrossns1.Dot(nplan.Crossed(dns1v1)) * cube;
-    dndv1.SetLinearForm(grosterme * ndotns1 + invnorm1 * nplan.Dot(dns1v1),
-                        nplan,
-                        -grosterme,
-                        nsurf1,
-                        -invnorm1,
-                        dns1v1);
-
-    resul.SetLinearForm(ray1, dndv1, d1v1);
-    DEDX(2, 2) = resul.X();
-    DEDX(3, 2) = resul.Y();
-    DEDX(4, 2) = resul.Z();
-
-    cube = invnorm2 * invnorm2 * invnorm2;
-    // Derived in relation to u2
-    grosterme = -ncrossns2.Dot(nplan.Crossed(dns1u2)) * cube;
-    dndu2.SetLinearForm(grosterme * ndotns2 + invnorm2 * nplan.Dot(dns1u2),
-                        nplan,
-                        -grosterme,
-                        nsurf2,
-                        -invnorm2,
-                        dns1u2);
-
-    resul.SetLinearForm(-ray2, dndu2, -1, d1u2);
-    DEDX(2, 3) = resul.X();
-    DEDX(3, 3) = resul.Y();
-    DEDX(4, 3) = resul.Z();
-
-    // Derived in relation to v2
-    grosterme = -ncrossns2.Dot(nplan.Crossed(dns1v2)) * cube;
-    dndv2.SetLinearForm(grosterme * ndotns2 + invnorm2 * nplan.Dot(dns1v2),
-                        nplan,
-                        -grosterme,
-                        nsurf2,
-                        -invnorm2,
-                        dns1v2);
-
-    resul.SetLinearForm(-ray2, dndv2, -1, d1v2);
-    DEDX(2, 4) = resul.X();
-    DEDX(3, 4) = resul.Y();
-    DEDX(4, 4) = resul.Z();
+    dndu1 = aN1.Along(dns1u1);
+    dndv1 = aN1.Along(dns1v1);
+    dndu2 = aN2.Along(dns1u2);
+    dndv2 = aN2.Along(dns1v2);
+    SetColumn(DEDX, 1, ray1 * dndu1 + d1u1);
+    SetColumn(DEDX, 2, ray1 * dndv1 + d1v1);
+    SetColumn(DEDX, 3, -ray2 * dndu2 - d1u2);
+    SetColumn(DEDX, 4, -ray2 * dndv2 - d1v2);
 
     if (byParam)
     {
-      temp.SetXYZ((pts1.XYZ() + pts2.XYZ()) / 2 - ptgui.XYZ());
-      // Derived from n1 in relation to w
-      grosterme = ncrossns1.Dot(dnplan.Crossed(nsurf1)) * invnorm1 * invnorm1;
-      dn1w.SetLinearForm((dnplan.Dot(nsurf1) - grosterme * ndotns1) * invnorm1,
-                         nplan,
-                         ndotns1 * invnorm1,
-                         dnplan,
-                         grosterme * invnorm1,
-                         nsurf1);
-
-      // Derivee from n2 in relation to w
-      grosterme = ncrossns2.Dot(dnplan.Crossed(nsurf2)) * invnorm2 * invnorm2;
-      dn2w.SetLinearForm((dnplan.Dot(nsurf2) - grosterme * ndotns2) * invnorm2,
-                         nplan,
-                         ndotns2 * invnorm2,
-                         dnplan,
-                         grosterme * invnorm2,
-                         nsurf2);
-
-      DEDT(1) = dnplan.Dot(temp) - 1. / invnormtg;
-      DEDT(2) = ray1 * dn1w.X() - ray2 * dn2w.X();
-      DEDT(3) = ray1 * dn1w.Y() - ray2 * dn2w.Y();
-      DEDT(4) = ray1 * dn1w.Z() - ray2 * dn2w.Z();
+      // the normals do not depend on the guide
+      dn1w.SetCoord(0., 0., 0.);
+      dn2w.SetCoord(0., 0., 0.);
+      const gp_Vec aMid((pts1.XYZ() + pts2.XYZ()) / 2 - ptgui.XYZ());
+      DEDT(1) = dnplan.Dot(aMid) - 1. / invnormtg;
+      DEDT(2) = DEDT(3) = DEDT(4) = 0.;
     }
     // ------   Positioning of order 2  -----------------------------
     if (Order == 2)
     {
-      //     gp_Vec d2ndu1,  d2ndu2, d2ndv1, d2ndv2, d2nduv1, d2nduv2;
-      gp_Vec d2ns1u1, d2ns1u2, d2ns1v1, d2ns1v2, d2ns1uv1, d2ns1uv2;
-      double uterm, vterm, smallterm, p1, p2, p12;
-      double DPrim, DSecn;
       D2EDX2.Init(0);
 
       D2EDX2(1, 1, 1) = nplan.Dot(d2u1) / 2;
@@ -452,329 +410,48 @@ bool BlendFunc_ConstRad::ComputeValues(const math_Vector& X,
       D2EDX2(1, 3, 3) = nplan.Dot(d2u2) / 2;
       D2EDX2(1, 4, 3) = D2EDX2(1, 3, 4) = nplan.Dot(d2uv2) / 2;
       D2EDX2(1, 4, 4)                   = nplan.Dot(d2v2) / 2;
-      // ================
-      // ==  Surface 1 ==
-      // ================
-      carre = invnorm1 * invnorm1;
-      cube  = carre * invnorm1;
-      // Derived double compared to u1
-      // Derived from the norm
-      d2ns1u1.SetLinearForm(1, d3u1.Crossed(d1v1), 2, d2u1.Crossed(d2uv1), 1, d1u1.Crossed(d3uuv1));
-      DPrim     = ncrossns1.Dot(nplan.Crossed(dns1u1));
-      smallterm = -2 * DPrim * cube;
-      DSecn     = ncrossns1.Dot(nplan.Crossed(d2ns1u1)) + (nplan.Crossed(dns1u1)).SquareMagnitude();
-      grosterme = (3 * DPrim * DPrim * carre - DSecn) * cube;
 
-      temp.SetLinearForm(grosterme * ndotns1, nplan, -grosterme, nsurf1);
-      p1 = nplan.Dot(dns1u1);
-      p2 = nplan.Dot(d2ns1u1);
-      d2ndu1.SetLinearForm(invnorm1 * p2 + smallterm * p1,
-                           nplan,
-                           -smallterm,
-                           dns1u1,
-                           -invnorm1,
-                           d2ns1u1);
-      d2ndu1 += temp;
-      resul.SetLinearForm(ray1, d2ndu1, d2u1);
-      D2EDX2(2, 1, 1) = resul.X();
-      D2EDX2(3, 1, 1) = resul.Y();
-      D2EDX2(4, 1, 1) = resul.Z();
+      // the second derivatives of the cross products of the first ones
+      const gp_Vec d2ns1u1  = d3u1.Crossed(d1v1) + 2. * d2u1.Crossed(d2uv1) + d1u1.Crossed(d3uuv1);
+      const gp_Vec d2ns1uv1 = d3uuv1.Crossed(d1v1) + d2u1.Crossed(d2v1) + d1u1.Crossed(d3uvv1);
+      const gp_Vec d2ns1v1  = d1u1.Crossed(d3v1) + 2. * d2uv1.Crossed(d2v1) + d3uvv1.Crossed(d1v1);
+      const gp_Vec d2ns1u2  = d3u2.Crossed(d1v2) + 2. * d2u2.Crossed(d2uv2) + d1u2.Crossed(d3uuv2);
+      const gp_Vec d2ns1uv2 = d3uuv2.Crossed(d1v2) + d2u2.Crossed(d2v2) + d1u2.Crossed(d3uvv2);
+      const gp_Vec d2ns1v2  = d1u2.Crossed(d3v2) + 2. * d2uv2.Crossed(d2v2) + d3uvv2.Crossed(d1v2);
 
-      // Derived double compared to u1, v1
-      // Derived from the norm
-      d2ns1uv1 = (d3uuv1.Crossed(d1v1)) + (d2u1.Crossed(d2v1)) + (d1u1.Crossed(d3uvv1));
-      uterm    = ncrossns1.Dot(nplan.Crossed(dns1u1));
-      vterm    = ncrossns1.Dot(nplan.Crossed(dns1v1));
-      DSecn =
-        (nplan.Crossed(dns1v1)).Dot(nplan.Crossed(dns1u1)) + ncrossns1.Dot(nplan.Crossed(d2ns1uv1));
-      grosterme = (3 * uterm * vterm * carre - DSecn) * cube;
-      uterm *= -cube; // and only now
-      vterm *= -cube;
+      d2ndu1  = aN1.Across(dns1u1, dns1u1, d2ns1u1);
+      d2nduv1 = aN1.Across(dns1u1, dns1v1, d2ns1uv1);
+      d2ndv1  = aN1.Across(dns1v1, dns1v1, d2ns1v1);
+      d2ndu2  = aN2.Across(dns1u2, dns1u2, d2ns1u2);
+      d2nduv2 = aN2.Across(dns1u2, dns1v2, d2ns1uv2);
+      d2ndv2  = aN2.Across(dns1v2, dns1v2, d2ns1v2);
 
-      p1 = nplan.Dot(dns1u1);
-      p2 = nplan.Dot(dns1v1);
-      temp.SetLinearForm(grosterme * ndotns1, nplan, -grosterme, nsurf1, -invnorm1, d2ns1uv1);
-      d2nduv1.SetLinearForm(invnorm1 * nplan.Dot(d2ns1uv1) + uterm * p2 + vterm * p1,
-                            nplan,
-                            -uterm,
-                            dns1v1,
-                            -vterm,
-                            dns1u1);
-
-      d2nduv1 += temp;
-      resul.SetLinearForm(ray1, d2nduv1, d2uv1);
-
-      D2EDX2(2, 2, 1) = D2EDX2(2, 1, 2) = resul.X();
-      D2EDX2(3, 2, 1) = D2EDX2(3, 1, 2) = resul.Y();
-      D2EDX2(4, 2, 1) = D2EDX2(4, 1, 2) = resul.Z();
-
-      // Derived double compared to v1
-      // Derived from the norm
-      d2ns1v1.SetLinearForm(1, d1u1.Crossed(d3v1), 2, d2uv1.Crossed(d2v1), 1, d3uvv1.Crossed(d1v1));
-      DPrim     = ncrossns1.Dot(nplan.Crossed(dns1v1));
-      smallterm = -2 * DPrim * cube;
-      DSecn     = ncrossns1.Dot(nplan.Crossed(d2ns1v1)) + (nplan.Crossed(dns1v1)).SquareMagnitude();
-      grosterme = (3 * DPrim * DPrim * carre - DSecn) * cube;
-
-      p1 = nplan.Dot(dns1v1);
-      p2 = nplan.Dot(d2ns1v1);
-      temp.SetLinearForm(grosterme * ndotns1, nplan, -grosterme, nsurf1);
-      d2ndv1.SetLinearForm(invnorm1 * p2 + smallterm * p1,
-                           nplan,
-                           -smallterm,
-                           dns1v1,
-                           -invnorm1,
-                           d2ns1v1);
-      d2ndv1 += temp;
-      resul.SetLinearForm(ray1, d2ndv1, d2v1);
-
-      D2EDX2(2, 2, 2) = resul.X();
-      D2EDX2(3, 2, 2) = resul.Y();
-      D2EDX2(4, 2, 2) = resul.Z();
-      // ================
-      // ==  Surface 2 ==
-      // ================
-      carre = invnorm2 * invnorm2;
-      cube  = carre * invnorm2;
-      // Derived double compared to u2
-      // Derived from the norm
-      d2ns1u2.SetLinearForm(1, d3u2.Crossed(d1v2), 2, d2u2.Crossed(d2uv2), 1, d1u2.Crossed(d3uuv2));
-      DPrim     = ncrossns2.Dot(nplan.Crossed(dns1u2));
-      smallterm = -2 * DPrim * cube;
-      DSecn     = ncrossns2.Dot(nplan.Crossed(d2ns1u2)) + (nplan.Crossed(dns1u2)).SquareMagnitude();
-      grosterme = (3 * DPrim * DPrim * carre - DSecn) * cube;
-
-      temp.SetLinearForm(grosterme * ndotns2, nplan, -grosterme, nsurf2);
-      p1 = nplan.Dot(dns1u2);
-      p2 = nplan.Dot(d2ns1u2);
-      d2ndu2.SetLinearForm(invnorm2 * p2 + smallterm * p1,
-                           nplan,
-                           -smallterm,
-                           dns1u2,
-                           -invnorm2,
-                           d2ns1u2);
-      d2ndu2 += temp;
-      resul.SetLinearForm(-ray2, d2ndu2, -1, d2u2);
-      D2EDX2(2, 3, 3) = resul.X();
-      D2EDX2(3, 3, 3) = resul.Y();
-      D2EDX2(4, 3, 3) = resul.Z();
-
-      // Derived double compared to u2, v2
-      // Derived from the norm
-      d2ns1uv2 = (d3uuv2.Crossed(d1v2)) + (d2u2.Crossed(d2v2)) + (d1u2.Crossed(d3uvv2));
-      uterm    = ncrossns2.Dot(nplan.Crossed(dns1u2));
-      vterm    = ncrossns2.Dot(nplan.Crossed(dns1v2));
-      DSecn =
-        (nplan.Crossed(dns1v2)).Dot(nplan.Crossed(dns1u2)) + ncrossns2.Dot(nplan.Crossed(d2ns1uv2));
-      grosterme = (3 * uterm * vterm * carre - DSecn) * cube;
-      uterm *= -cube; // and only now
-      vterm *= -cube;
-
-      p1 = nplan.Dot(dns1u2);
-      p2 = nplan.Dot(dns1v2);
-      temp.SetLinearForm(grosterme * ndotns2, nplan, -grosterme, nsurf2, -invnorm2, d2ns1uv2);
-      d2nduv2.SetLinearForm(invnorm2 * nplan.Dot(d2ns1uv2) + uterm * p2 + vterm * p1,
-                            nplan,
-                            -uterm,
-                            dns1v2,
-                            -vterm,
-                            dns1u2);
-
-      d2nduv2 += temp;
-      resul.SetLinearForm(-ray2, d2nduv2, -1, d2uv2);
-
-      D2EDX2(2, 4, 3) = D2EDX2(2, 3, 4) = resul.X();
-      D2EDX2(3, 4, 3) = D2EDX2(3, 3, 4) = resul.Y();
-      D2EDX2(4, 4, 3) = D2EDX2(4, 3, 4) = resul.Z();
-
-      // Derived double compared to v2
-      // Derived from the norm
-      d2ns1v2.SetLinearForm(1, d1u2.Crossed(d3v2), 2, d2uv2.Crossed(d2v2), 1, d3uvv2.Crossed(d1v2));
-      DPrim     = ncrossns2.Dot(nplan.Crossed(dns1v2));
-      smallterm = -2 * DPrim * cube;
-      DSecn     = ncrossns2.Dot(nplan.Crossed(d2ns1v2)) + (nplan.Crossed(dns1v2)).SquareMagnitude();
-      grosterme = (3 * DPrim * DPrim * carre - DSecn) * cube;
-
-      p1 = nplan.Dot(dns1v2);
-      p2 = nplan.Dot(d2ns1v2);
-      temp.SetLinearForm(grosterme * ndotns2, nplan, -grosterme, nsurf2);
-      d2ndv2.SetLinearForm(invnorm2 * p2 + smallterm * p1,
-                           nplan,
-                           -smallterm,
-                           dns1v2,
-                           -invnorm2,
-                           d2ns1v2);
-      d2ndv2 += temp;
-      resul.SetLinearForm(-ray2, d2ndv2, -1, d2v2);
-
-      D2EDX2(2, 4, 4) = resul.X();
-      D2EDX2(3, 4, 4) = resul.Y();
-      D2EDX2(4, 4, 4) = resul.Z();
+      SetCell(D2EDX2, 1, 1, ray1 * d2ndu1 + d2u1);
+      SetCell(D2EDX2, 1, 2, ray1 * d2nduv1 + d2uv1);
+      SetCell(D2EDX2, 2, 2, ray1 * d2ndv1 + d2v1);
+      SetCell(D2EDX2, 3, 3, -ray2 * d2ndu2 - d2u2);
+      SetCell(D2EDX2, 3, 4, -ray2 * d2nduv2 - d2uv2);
+      SetCell(D2EDX2, 4, 4, -ray2 * d2ndv2 - d2v2);
 
       if (byParam)
       {
-        double tterm;
-        //  ---------- Derivation double in t, X --------------------------
+        //  ---------- Derivation double in t, X: only the plane of E(1) moves --------------
+        D2EDXDT.Init(0);
         D2EDXDT(1, 1) = dnplan.Dot(d1u1) / 2;
         D2EDXDT(1, 2) = dnplan.Dot(d1v1) / 2;
         D2EDXDT(1, 3) = dnplan.Dot(d1u2) / 2;
         D2EDXDT(1, 4) = dnplan.Dot(d1v2) / 2;
-
-        carre = invnorm1 * invnorm1;
-        cube  = carre * invnorm1;
-        //--> Derived compared to u1 and t
-        tterm     = ncrossns1.Dot(dnplan.Crossed(nsurf1));
-        smallterm = -tterm * cube;
-        // Derived from the norm
-        uterm = ncrossns1.Dot(nplan.Crossed(dns1u1));
-        DSecn = (nplan.Crossed(dns1u1)).Dot(dnplan.Crossed(nsurf1))
-                + ncrossns1.Dot(dnplan.Crossed(dns1u1));
-        grosterme = (3 * uterm * tterm * carre - DSecn) * cube;
-        uterm *= -cube;
-
-        p1  = dnplan.Dot(nsurf1);
-        p2  = nplan.Dot(dns1u1);
-        p12 = dnplan.Dot(dns1u1);
-
-        d2ndtu1.SetLinearForm(invnorm1 * p12 + smallterm * p2 + uterm * p1 + grosterme * ndotns1,
-                              nplan,
-                              invnorm1 * p2 + uterm * ndotns1,
-                              dnplan,
-                              -smallterm,
-                              dns1u1);
-        d2ndtu1 -= grosterme * nsurf1;
-
-        resul         = ray1 * d2ndtu1;
-        D2EDXDT(2, 1) = resul.X();
-        D2EDXDT(3, 1) = resul.Y();
-        D2EDXDT(4, 1) = resul.Z();
-
-        //--> Derived compared to v1 and t
-        // Derived from the norm
-        uterm = ncrossns1.Dot(nplan.Crossed(dns1v1));
-        DSecn = (nplan.Crossed(dns1v1)).Dot(dnplan.Crossed(nsurf1))
-                + ncrossns1.Dot(dnplan.Crossed(dns1v1));
-        grosterme = (3 * uterm * tterm * carre - DSecn) * cube;
-        uterm *= -cube;
-
-        p1  = dnplan.Dot(nsurf1);
-        p2  = nplan.Dot(dns1v1);
-        p12 = dnplan.Dot(dns1v1);
-        d2ndtv1.SetLinearForm(invnorm1 * p12 + uterm * p1 + smallterm * p2 + grosterme * ndotns1,
-                              nplan,
-                              invnorm1 * p2 + uterm * ndotns1,
-                              dnplan,
-                              -smallterm,
-                              dns1v1);
-        d2ndtv1 -= grosterme * nsurf1;
-
-        resul         = ray1 * d2ndtv1;
-        D2EDXDT(2, 2) = resul.X();
-        D2EDXDT(3, 2) = resul.Y();
-        D2EDXDT(4, 2) = resul.Z();
-
-        carre = invnorm2 * invnorm2;
-        cube  = carre * invnorm2;
-        //--> Derived compared to u2 and t
-        tterm     = ncrossns2.Dot(dnplan.Crossed(nsurf2));
-        smallterm = -tterm * cube;
-        // Derived from the norm
-        uterm = ncrossns2.Dot(nplan.Crossed(dns1u2));
-        DSecn = (nplan.Crossed(dns1u2)).Dot(dnplan.Crossed(nsurf2))
-                + ncrossns2.Dot(dnplan.Crossed(dns1u2));
-        grosterme = (3 * uterm * tterm * carre - DSecn) * cube;
-        uterm *= -cube;
-
-        p1  = dnplan.Dot(nsurf2);
-        p2  = nplan.Dot(dns1u2);
-        p12 = dnplan.Dot(dns1u2);
-
-        d2ndtu2.SetLinearForm(invnorm2 * p12 + smallterm * p2 + uterm * p1 + grosterme * ndotns2,
-                              nplan,
-                              invnorm2 * p2 + uterm * ndotns2,
-                              dnplan,
-                              -smallterm,
-                              dns1u2);
-        d2ndtu2 -= grosterme * nsurf2;
-
-        resul         = -ray2 * d2ndtu2;
-        D2EDXDT(2, 3) = resul.X();
-        D2EDXDT(3, 3) = resul.Y();
-        D2EDXDT(4, 3) = resul.Z();
-
-        //--> Derived compared to v2 and t
-        // Derived from the norm
-        uterm = ncrossns2.Dot(nplan.Crossed(dns1v2));
-        DSecn = (nplan.Crossed(dns1v2)).Dot(dnplan.Crossed(nsurf2))
-                + ncrossns2.Dot(dnplan.Crossed(dns1v2));
-        grosterme = (3 * uterm * tterm * carre - DSecn) * cube;
-        uterm *= -cube;
-
-        p1  = dnplan.Dot(nsurf2);
-        p2  = nplan.Dot(dns1v2);
-        p12 = dnplan.Dot(dns1v2);
-
-        d2ndtv2.SetLinearForm(invnorm2 * p12 + smallterm * p2 + uterm * p1 + grosterme * ndotns2,
-                              nplan,
-                              invnorm2 * p2 + uterm * ndotns2,
-                              dnplan,
-                              -smallterm,
-                              dns1v2);
-        d2ndtv2 -= grosterme * nsurf2;
-
-        resul         = -ray2 * d2ndtv2;
-        D2EDXDT(2, 4) = resul.X();
-        D2EDXDT(3, 4) = resul.Y();
-        D2EDXDT(4, 4) = resul.Z();
+        d2ndtu1.SetCoord(0., 0., 0.);
+        d2ndtv1.SetCoord(0., 0., 0.);
+        d2ndtu2.SetCoord(0., 0., 0.);
+        d2ndtv2.SetCoord(0., 0., 0.);
+        d2n1w.SetCoord(0., 0., 0.);
+        d2n2w.SetCoord(0., 0., 0.);
 
         //  ---------- Derivation double in t -----------------------------
-        // Derived from n1 compared to w
-        carre = invnorm1 * invnorm1;
-        cube  = carre * invnorm1;
-        // Derived from the norm
-        DPrim     = ncrossns1.Dot(dnplan.Crossed(nsurf1));
-        smallterm = -2 * DPrim * cube;
-        DSecn = (dnplan.Crossed(nsurf1)).SquareMagnitude() + ncrossns1.Dot(d2nplan.Crossed(nsurf1));
-        grosterme = (3 * DPrim * DPrim * carre - DSecn) * cube;
-
-        p1 = dnplan.Dot(nsurf1);
-        p2 = d2nplan.Dot(nsurf1);
-
-        temp.SetLinearForm(grosterme * ndotns1, nplan, -grosterme, nsurf1);
-        d2n1w.SetLinearForm(smallterm * p1 + invnorm1 * p2,
-                            nplan,
-                            smallterm * ndotns1 + 2 * invnorm1 * p1,
-                            dnplan,
-                            ndotns1 * invnorm1,
-                            d2nplan);
-        d2n1w += temp;
-
-        // Derived from n2 compared to w
-        carre = invnorm2 * invnorm2;
-        cube  = carre * invnorm2;
-        // Derived from the norm
-        DPrim     = ncrossns2.Dot(dnplan.Crossed(nsurf2));
-        smallterm = -2 * DPrim * cube;
-        DSecn = (dnplan.Crossed(nsurf2)).SquareMagnitude() + ncrossns2.Dot(d2nplan.Crossed(nsurf2));
-        grosterme = (3 * DPrim * DPrim * carre - DSecn) * cube;
-
-        p1 = dnplan.Dot(nsurf2);
-        p2 = d2nplan.Dot(nsurf2);
-
-        temp.SetLinearForm(grosterme * ndotns2, nplan, -grosterme, nsurf2);
-        d2n2w.SetLinearForm(smallterm * p1 + invnorm2 * p2,
-                            nplan,
-                            smallterm * ndotns2 + 2 * invnorm2 * p1,
-                            dnplan,
-                            ndotns2 * invnorm2,
-                            d2nplan);
-        d2n2w += temp;
-
-        temp.SetXYZ((pts1.XYZ() + pts2.XYZ()) / 2 - ptgui.XYZ());
-        D2EDT2(1) = d2nplan.Dot(temp) - 2 * dnplan.Dot(d1gui) - nplan.Dot(d2gui);
-        D2EDT2(2) = ray1 * d2n1w.X() - ray2 * d2n2w.X();
-        D2EDT2(3) = ray1 * d2n1w.Y() - ray2 * d2n2w.Y();
-        D2EDT2(4) = ray1 * d2n1w.Z() - ray2 * d2n2w.Z();
+        const gp_Vec aMid((pts1.XYZ() + pts2.XYZ()) / 2 - ptgui.XYZ());
+        D2EDT2(1) = d2nplan.Dot(aMid) - 2 * dnplan.Dot(d1gui) - nplan.Dot(d2gui);
+        D2EDT2(2) = D2EDT2(3) = D2EDT2(4) = 0.;
       }
     }
   }
@@ -837,7 +514,7 @@ void BlendFunc_ConstRad::GetBounds(math_Vector& InfBound, math_Vector& SupBound)
 
 bool BlendFunc_ConstRad::IsSolution(const math_Vector& Sol, const double Tol)
 {
-  double norm, Cosa, Sina, Angle;
+  double Cosa, Sina, Angle;
   bool   Ok = true;
 
   Ok = ComputeValues(Sol, 1, true, param);
@@ -851,19 +528,8 @@ bool BlendFunc_ConstRad::IsSolution(const math_Vector& Sol, const double Tol)
     ns2 = nsurf2;
     np  = nplan;
 
-    norm = nplan.Crossed(ns1).Magnitude();
-    if (norm < Eps)
-    {
-      norm = 1; // Unsatisfactory, but it is not necessary to stop
-    }
-    ns1.SetLinearForm(nplan.Dot(ns1) / norm, nplan, -1. / norm, ns1);
-
-    norm = nplan.Crossed(ns2).Magnitude();
-    if (norm < Eps)
-    {
-      norm = 1; // Unsatisfactory, but it is not necessary to stop
-    }
-    ns2.SetLinearForm(nplan.Dot(ns2) / norm, nplan, -1. / norm, ns2);
+    ns1 = UnitNormalOf(ns1).Normal;
+    ns2 = UnitNormalOf(ns2).Normal;
 
     double      maxpiv = 1.e-9;
     math_Vector controle(1, 4), solution(1, 4), tolerances(1, 4);
@@ -1081,7 +747,6 @@ void BlendFunc_ConstRad::Tangent(const double U1,
 {
   gp_Pnt Center;
   gp_Vec ns1;
-  double invnorm1;
 
   if ((U1 != xval(1)) || (V1 != xval(2)) || (U2 != xval(3)) || (V2 != xval(4)))
   {
@@ -1098,26 +763,15 @@ void BlendFunc_ConstRad::Tangent(const double U1,
     NmL       = nsurf2;
   }
 
-  invnorm1 = nplan.Crossed(ns1).Magnitude();
-  if (invnorm1 < Eps)
-  {
-    invnorm1 = 1;
-  }
-  else
-  {
-    invnorm1 = 1. / invnorm1;
-  }
-
-  ns1.SetLinearForm(nplan.Dot(ns1) * invnorm1, nplan, -invnorm1, ns1);
+  ns1 = UnitNormalOf(ns1).Normal;
   Center.SetXYZ(pts1.XYZ() + ray1 * ns1.XYZ());
 
-  TgF = nplan.Crossed(gp_Vec(Center, pts1));
-  TgL = nplan.Crossed(gp_Vec(Center, pts2));
-  if (choix % 2 == 1)
-  {
-    TgF.Reverse();
-    TgL.Reverse();
-  }
+  // the tangents of the circle of the ball at its ends, about its plane made direct
+  const gp_Vec aGuide = choix % 2 == 1 ? -nplan : nplan;
+  const gp_Vec aNp =
+    CirclePlaneOf(gp_Vec(Center, pts1), gp_Vec(Center, pts2), nullptr, nullptr, {aGuide, {}, {}}).N;
+  TgF = aNp.Crossed(gp_Vec(Center, pts1));
+  TgL = aNp.Crossed(gp_Vec(Center, pts2));
 }
 
 //=================================================================================================
@@ -1168,13 +822,7 @@ void BlendFunc_ConstRad::Section(const double Param,
   ns1 = nsurf1;
   np  = nplan;
 
-  double norm1;
-  norm1 = nplan.Crossed(ns1).Magnitude();
-  if (norm1 < Eps)
-  {
-    norm1 = 1; // Unsatisfactory, but it is not necessary to stop
-  }
-  ns1.SetLinearForm(nplan.Dot(ns1) / norm1, nplan, -1. / norm1, ns1);
+  ns1 = UnitNormalOf(ns1).Normal;
   Center.SetXYZ(pts1.XYZ() + ray1 * ns1.XYZ());
 
   // ns1 is oriented from the center to pts1,
@@ -1187,6 +835,7 @@ void BlendFunc_ConstRad::Section(const double Param,
   {
     np.Reverse();
   }
+  np = CirclePlaneOf(ns1, gp_Vec(Center, pts2), nullptr, nullptr, {np, {}, {}}).N;
   C.SetRadius(std::abs(ray1));
   C.SetPosition(gp_Ax2(Center, np, ns1));
   Pdeb = 0.;
@@ -1341,25 +990,13 @@ void BlendFunc_ConstRad::Section(const Blend_Point&            P,
     return;
   }
 
-  double norm1, norm2;
-  norm1 = nplan.Crossed(ns1).Magnitude();
-  norm2 = nplan.Crossed(ns2).Magnitude();
-  if (norm1 < Eps)
-  {
-    norm1 = 1; // Unsatisfactory, but it is not necessary to stop
-  }
-  if (norm2 < Eps)
-  {
-    norm2 = 1; // Unsatisfactory, but it is not necessary to stop
-  }
-
-  ns1.SetLinearForm(nplan.Dot(ns1) / norm1, nplan, -1. / norm1, ns1);
-  ns2.SetLinearForm(nplan.Dot(ns2) / norm2, nplan, -1. / norm2, ns2);
+  ns1 = UnitNormalOf(ns1).Normal;
+  ns2 = UnitNormalOf(ns2).Normal;
 
   Center.SetXYZ(pts1.XYZ() + ray1 * ns1.XYZ());
 
   // ns1 (resp. ns2) is oriented from center to pts1 (resp. pts2),
-  // and the triedron ns1,ns2,nplan is made direct.
+  // and the triedron ns1, ns2 and the plane of the circle of the ball is direct.
 
   if (ray1 > 0.)
   {
@@ -1373,6 +1010,7 @@ void BlendFunc_ConstRad::Section(const Blend_Point&            P,
   {
     np.Reverse();
   }
+  np = CirclePlaneOf(ns1, ns2, nullptr, nullptr, {np, {}, {}}).N;
 
   BlendFunc_SectionContacts contacts0;
   contacts0.First = {surf1.get(), X(1), X(2), 0.0, 0.0, 0.0, 0.0};
@@ -1402,7 +1040,6 @@ bool BlendFunc_ConstRad::Section(const Blend_Point&            P,
                                  NCollection_Array1<double>&   DWeights)
 {
   gp_Vec ns1, ns2, np, dnp, dnorm1w, dnorm2w, tgc;
-  double norm1, norm2;
 
   gp_Pnt      Center;
   math_Vector sol(1, 4), secmember(1, 4);
@@ -1484,25 +1121,8 @@ bool BlendFunc_ConstRad::Section(const Blend_Point&            P,
   }
 
   // Case of the circle
-  norm1 = nplan.Crossed(ns1).Magnitude();
-  norm2 = nplan.Crossed(ns2).Magnitude();
-  if (norm1 < Eps)
-  {
-    norm1 = 1; // Unsatisfactory, but it is not necessary to stop
-#ifdef OCCT_DEBUG
-    std::cout << " ConstRad : Surface singuliere " << std::endl;
-#endif
-  }
-  if (norm2 < Eps)
-  {
-    norm2 = 1; // Unsatisfactory, but it is not necessary to stop
-#ifdef OCCT_DEBUG
-    std::cout << " ConstRad : Surface singuliere " << std::endl;
-#endif
-  }
-
-  ns1.SetLinearForm(nplan.Dot(ns1) / norm1, nplan, -1. / norm1, ns1);
-  ns2.SetLinearForm(nplan.Dot(ns2) / norm2, nplan, -1. / norm2, ns2);
+  ns1 = UnitNormalOf(ns1).Normal;
+  ns2 = UnitNormalOf(ns2).Normal;
 
   Center.SetXYZ(pts1.XYZ() + ray1 * ns1.XYZ());
   if (!istgt)
@@ -1511,7 +1131,7 @@ bool BlendFunc_ConstRad::Section(const Blend_Point&            P,
   }
 
   // ns1 is oriented from the center to pts1, and ns2 from the center to pts2
-  // and the trihedron ns1,ns2,nplan is made direct
+  // and the trihedron ns1, ns2 and the plane of the circle of the ball is direct
 
   if (ray1 > 0.)
   {
@@ -1533,6 +1153,12 @@ bool BlendFunc_ConstRad::Section(const Blend_Point&            P,
   {
     np.Reverse();
     dnp.Reverse();
+  }
+  {
+    const gp_Vec      aD[2] = {dnorm1w, dnorm2w};
+    const CirclePlane aP    = CirclePlaneOf(ns1, ns2, istgt ? nullptr : aD, nullptr, {np, dnp, {}});
+    np                      = aP.N;
+    dnp                     = aP.DN;
   }
 
   BlendFunc_SectionContacts contacts0;
@@ -1598,7 +1224,6 @@ bool BlendFunc_ConstRad::Section(const Blend_Point&            P,
 {
   gp_Vec ns1, ns2, np, dnp, d2np, dnorm1w, dnorm2w, d2norm1w, d2norm2w;
   gp_Vec tgc, dtgc, dtg1, dtg2, temp, tempbis;
-  double norm1, norm2;
 
   gp_Pnt      Center;
   math_Vector X(1, 4), sol(1, 4), secmember(1, 4);
@@ -1860,25 +1485,8 @@ bool BlendFunc_ConstRad::Section(const Blend_Point&            P,
   }
 
   // Case of circle
-  norm1 = nplan.Crossed(ns1).Magnitude();
-  norm2 = nplan.Crossed(ns2).Magnitude();
-  if (norm1 < Eps)
-  {
-    norm1 = 1; // Unsatisfactory, but it is not necessary to stop
-#ifdef OCCT_DEBUG
-    std::cout << " ConstRad : Surface singuliere " << std::endl;
-#endif
-  }
-  if (norm2 < Eps)
-  {
-    norm2 = 1; // Unsatisfactory, but it is not necessary to stop
-#ifdef OCCT_DEBUG
-    std::cout << " ConstRad : Surface singuliere " << std::endl;
-#endif
-  }
-
-  ns1.SetLinearForm(nplan.Dot(ns1) / norm1, nplan, -1. / norm1, ns1);
-  ns2.SetLinearForm(nplan.Dot(ns2) / norm2, nplan, -1. / norm2, ns2);
+  ns1 = UnitNormalOf(ns1).Normal;
+  ns2 = UnitNormalOf(ns2).Normal;
 
   Center.SetXYZ(pts1.XYZ() + ray1 * ns1.XYZ());
   if (!istgt)
@@ -1888,7 +1496,7 @@ bool BlendFunc_ConstRad::Section(const Blend_Point&            P,
   }
 
   // ns1 is oriented from the center to pts1 and ns2 from the center to pts2
-  // trihedron ns1,ns2,nplan is made direct
+  // the trihedron ns1, ns2 and the plane of the circle of the ball is direct
 
   if (ray1 > 0.)
   {
@@ -1913,6 +1521,15 @@ bool BlendFunc_ConstRad::Section(const Blend_Point&            P,
     np.Reverse();
     dnp.Reverse();
     d2np.Reverse();
+  }
+  {
+    const gp_Vec      aD[2]  = {dnorm1w, dnorm2w};
+    const gp_Vec      aDD[2] = {d2norm1w, d2norm2w};
+    const CirclePlane aP =
+      CirclePlaneOf(ns1, ns2, istgt ? nullptr : aD, istgt ? nullptr : aDD, {np, dnp, d2np});
+    np   = aP.N;
+    dnp  = aP.DN;
+    d2np = aP.D2N;
   }
 
   BlendFunc_SectionContacts contacts0;
@@ -1960,7 +1577,7 @@ bool BlendFunc_ConstRad::Section(const Blend_Point&            P,
                          myTConv,
                          ns1,
                          ns2,
-                         nplan,
+                         np,
                          pts1,
                          pts2,
                          std::abs(ray1),

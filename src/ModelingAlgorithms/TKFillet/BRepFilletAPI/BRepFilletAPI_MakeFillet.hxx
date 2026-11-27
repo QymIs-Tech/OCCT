@@ -30,6 +30,7 @@
 #include <TopoDS_Shape.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <NCollection_Map.hxx>
+#include <BRepFilletAPI_G2Corner.hxx>
 #include <BRepFilletAPI_LocalOperation.hxx>
 #include <ChFi3d_FilletShape.hxx>
 #include <Standard_Real.hxx>
@@ -456,6 +457,17 @@ private:
   //! result and its history laid otherwise; a corner whose pieces do not lay stays as the walk laid
   //! it.
   void LayG2Corners();
+
+  //! THE PIECES OF ONE STRIPE ON ONE SURFACE JOINED (BRepFilletAPI_TwinPieces) where the cut
+  //! between them leaves one the check refuses, the result and its history laid otherwise.
+  void JoinTwinPieces();
+
+  //! theShape laid as the result, its history the history so far carried through theSplits (a face
+  //! of the result replaced stands for the faces it became); theResult the faces of the result
+  //! before.
+  void LayAgain(const TopoDS_Shape&                                           theShape,
+                const BRepFilletAPI_G2Corner::Images&                         theSplits,
+                const NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>& theResult);
 
   ChFi3d_FilBuilder                                              myBuilder;
   //! The new faces of a contour as the result holds them, answered by NewFaces.

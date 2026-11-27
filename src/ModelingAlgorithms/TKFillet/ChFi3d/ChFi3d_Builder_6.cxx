@@ -20,6 +20,8 @@
 //  ComputeData(), case where BRepBlend_Walking::Continu() can't get up to Target
 
 #include <Adaptor2d_Curve2d.hxx>
+#include <gp.hxx>
+#include <vector>
 #include <Blend_CurvPointFuncInv.hxx>
 #include <Blend_RstRstFunction.hxx>
 #include <Blend_SurfCurvFuncInv.hxx>
@@ -390,6 +392,201 @@ static void UpdateLine(occ::handle<BRepBlend_Line>& Line, const bool isfirst)
       Line->SetEndPoints(Line->EndPointOnFirst(), BE);
     }
   }
+}
+
+//! How far short of pi the section of a walk may stand where it is cut before the ball pinches,
+//! rad: on the rows of R3 against the feet of two bosses (radii of the feet 0.5 to 3) any limit
+//! from 0.05 to 0.30 cuts the same stripes to the same volume, 0.02 leaves two of them past the
+//! pinch
+static constexpr double THE_PINCH = 0.15;
+
+//! Where a walk is cut short of the ball pinching: at its start, at its end.
+struct ChFi3d_PinchCut
+{
+  bool Start = false;
+  bool End   = false;
+};
+
+//! The section of a point of a walk: the angle between the radii of the ball from its centre to
+//! the contacts, and the side their cross product turns to along the guide (+1, -1; 0 where the
+//! normals are parallel).
+struct ChFi3d_SectionTurn
+{
+  double Angle = 0.;
+  int    Side  = 0;
+};
+
+//! The section of theP: the centre taken as the nearest point of the two normal lines, so the
+//! radius and the sides the ball rolls on are those of the function; pi where the normals are
+//! parallel and the contacts lie apart along them (facing each other across the ball), 0 where
+//! they lie apart across them (tangent faces, a radius run out to a point) or a normal is
+//! degenerated.
+static ChFi3d_SectionTurn ChFi3d_SectionOf(const Blend_Point&                    theP,
+                                           const occ::handle<Adaptor3d_Surface>& theS1,
+                                           const occ::handle<Adaptor3d_Surface>& theS2,
+                                           const occ::handle<ChFiDS_ElSpine>&    theGuide)
+{
+  double aU1 = 0., aV1 = 0., aU2 = 0., aV2 = 0.;
+  theP.ParametersOnS1(aU1, aV1);
+  theP.ParametersOnS2(aU2, aV2);
+  gp_Pnt aP;
+  gp_Vec aDu, aDv;
+  theS1->D1(aU1, aV1, aP, aDu, aDv);
+  gp_Vec aN1 = aDu.Crossed(aDv);
+  theS2->D1(aU2, aV2, aP, aDu, aDv);
+  gp_Vec             aN2 = aDu.Crossed(aDv);
+  ChFi3d_SectionTurn aTurn;
+  if (aN1.Magnitude() < gp::Resolution() || aN2.Magnitude() < gp::Resolution())
+  {
+    return aTurn;
+  }
+  aN1.Normalize();
+  aN2.Normalize();
+  const gp_Vec aD(theP.PointOnS1(), theP.PointOnS2());
+  const double aCos = aN1.Dot(aN2);
+  const double aDet = aCos * aCos - 1.;
+  if (std::abs(aDet) < 1.e-12)
+  {
+    const bool isAlong =
+      aD.Magnitude() > gp::Resolution() && std::abs(aD.Dot(aN1)) > 0.9 * aD.Magnitude();
+    aTurn.Angle = isAlong ? M_PI : 0.;
+    return aTurn;
+  }
+  // the nearest points P1 + a n1 and P2 + b n2: a (1 - c^2) = n1.d - c n2.d
+  const double aA      = (aCos * aN2.Dot(aD) - aN1.Dot(aD)) / aDet;
+  const gp_Pnt aCentre = theP.PointOnS1().Translated(aN1 * aA);
+  const gp_Vec aTo1(aCentre, theP.PointOnS1()), aTo2(aCentre, theP.PointOnS2());
+  if (aTo1.Magnitude() < gp::Resolution() || aTo2.Magnitude() < gp::Resolution())
+  {
+    return aTurn;
+  }
+  gp_Pnt anOn;
+  gp_Vec aTangent;
+  theGuide->D1(theP.Parameter(), anOn, aTangent);
+  const double aCross = aTo1.Crossed(aTo2).Dot(aTangent);
+  aTurn.Angle         = aTo1.Angle(aTo2);
+  aTurn.Side          = aCross > 0. ? 1 : (aCross < 0. ? -1 : 0);
+  return aTurn;
+}
+
+//! Whether a contact of a point of theLine runs back along theGuide (theOnFirst: the contact on the
+//! first surface, else on the second), as the walk judges a twist.
+static bool ChFi3d_TwistedOn(const occ::handle<BRepBlend_Line>& theLine,
+                             const occ::handle<ChFiDS_ElSpine>& theGuide,
+                             const bool                         theOnFirst)
+{
+  for (int i = 1; i <= theLine->NbPoints(); ++i)
+  {
+    const Blend_Point& aP = theLine->Point(i);
+    if (aP.IsTangencyPoint())
+    {
+      continue;
+    }
+    gp_Pnt anOn;
+    gp_Vec aD1;
+    theGuide->D1(aP.Parameter(), anOn, aD1);
+    if ((theOnFirst ? aP.TangentOnS1() : aP.TangentOnS2()).Dot(aD1) < 0.)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+//! theLine cut short of where its section turns over pi: past it the contacts face each other
+//! across the ball, a walk on faces extended past their edges goes on with its section turned
+//! over and the blend stops being one (R3 on the torus of a foot: the section turns through 180
+//! deg and the approximation of the stripe reaches 5.54 mm). From the point the walk started at
+//! (theStart, on theGuide) each way to the first section turned to the other side than there, the
+//! line is cut back to the last section within pi - THE_PINCH, keeping three points at least; a
+//! section close to pi that does not turn over (a narrow wedge) is kept.
+static ChFi3d_PinchCut ChFi3d_CutAtPinch(occ::handle<BRepBlend_Line>&          theLine,
+                                         const occ::handle<Adaptor3d_Surface>& theS1,
+                                         const occ::handle<Adaptor3d_Surface>& theS2,
+                                         const occ::handle<ChFiDS_ElSpine>&    theGuide,
+                                         const double                          theStart)
+{
+  ChFi3d_PinchCut aCut;
+  const int       aNb = theLine->NbPoints();
+  if (aNb < 4)
+  {
+    return aCut;
+  }
+  std::vector<ChFi3d_SectionTurn> aTurns(static_cast<size_t>(aNb) + 1);
+  int                             aStart = 1;
+  for (int i = 1; i <= aNb; ++i)
+  {
+    aTurns[static_cast<size_t>(i)] = ChFi3d_SectionOf(theLine->Point(i), theS1, theS2, theGuide);
+    if (std::abs(theLine->Point(i).Parameter() - theStart)
+        < std::abs(theLine->Point(aStart).Parameter() - theStart))
+    {
+      aStart = i;
+    }
+  }
+  int aSide = aTurns[static_cast<size_t>(aStart)].Side;
+  for (int i = 1; aSide == 0 && i <= aNb; ++i)
+  {
+    aSide = aTurns[static_cast<size_t>(i)].Side;
+  }
+  if (aSide == 0)
+  {
+    return aCut;
+  }
+  const double aLimit     = M_PI - THE_PINCH;
+  const auto   isTurnedAt = [&](const int theI) {
+    const ChFi3d_SectionTurn& aT = aTurns[static_cast<size_t>(theI)];
+    return aT.Angle > M_PI / 2 && aT.Side * aSide <= 0;
+  };
+  const auto isNearAt = [&](const int theI) {
+    return aTurns[static_cast<size_t>(theI)].Angle > aLimit;
+  };
+  // towards the end
+  int anEnd = aNb + 1;
+  for (int i = aStart + 1; i <= aNb && anEnd > aNb; ++i)
+  {
+    if (isTurnedAt(i))
+    {
+      anEnd = i;
+    }
+  }
+  if (anEnd <= aNb)
+  {
+    int aKeep = anEnd - 1;
+    while (aKeep > aStart && isNearAt(aKeep))
+    {
+      --aKeep;
+    }
+    if (aKeep >= 3)
+    {
+      theLine->Remove(aKeep + 1, aNb);
+      UpdateLine(theLine, false);
+      aCut.End = true;
+    }
+  }
+  // towards the start
+  int aFirst = 0;
+  for (int i = aStart - 1; i >= 1 && aFirst < 1; --i)
+  {
+    if (isTurnedAt(i))
+    {
+      aFirst = i;
+    }
+  }
+  if (aFirst >= 1)
+  {
+    int aKeep = aFirst + 1;
+    while (aKeep < aStart && isNearAt(aKeep))
+    {
+      ++aKeep;
+    }
+    if (theLine->NbPoints() - aKeep + 1 >= 3)
+    {
+      theLine->Remove(1, aKeep - 1);
+      UpdateLine(theLine, true);
+      aCut.Start = true;
+    }
+  }
+  return aCut;
 }
 
 //=======================================================================
@@ -2010,14 +2207,18 @@ bool ChFi3d_Builder::ComputeData(occ::handle<ChFiDS_SurfData>&           Data,
     }
   }
 
-  if (TheWalk.TwistOnS1())
+  // a twist the walk met past the pinch goes with the points cut: the twist is judged on the points
+  // kept (feet R0.5, edge R3 kept on the surface: twisted on S1 past the cut, none of the 12 kept)
+  const ChFi3d_PinchCut aPinch    = ChFi3d_CutAtPinch(Lin, S1, S2, HGuide, PFirst);
+  const bool            isPinched = aPinch.Start || aPinch.End;
+  if (isPinched ? ChFi3d_TwistedOn(Lin, HGuide, true) : TheWalk.TwistOnS1())
   {
     Data->TwistOnS1(true);
 #ifdef OCCT_DEBUG
     std::cout << "Path completed, but TWIST on S1" << std::endl;
 #endif
   }
-  if (TheWalk.TwistOnS2())
+  if (isPinched ? ChFi3d_TwistedOn(Lin, HGuide, false) : TheWalk.TwistOnS2())
   {
     Data->TwistOnS2(true);
 #ifdef OCCT_DEBUG
@@ -2334,6 +2535,52 @@ bool ChFi3d_Builder::ComputeData(occ::handle<ChFiDS_SurfData>&           Data,
         }
       }
       //  modified by eap Fri Feb  8 11:45:10 2002 ___END___
+    }
+  }
+  // the continuation past an arc may walk into the pinch too: the line is cut again, and an end
+  // it held on an arc past the cut becomes a plain end
+  const ChFi3d_PinchCut aPinchAgain = ChFi3d_CutAtPinch(Lin, S1, S2, HGuide, PFirst);
+  if (aPinchAgain.Start)
+  {
+    const double aFirst = Lin->Point(1).Parameter();
+    bool         isGone = false;
+    if (debarc1 && Data->VertexFirstOnS1().Parameter() < aFirst - tolesp)
+    {
+      Data->ChangeVertexFirstOnS1().Reset();
+      debarc1 = debcas1 = debobst1 = false;
+      isGone                       = true;
+    }
+    if (debarc2 && Data->VertexFirstOnS2().Parameter() < aFirst - tolesp)
+    {
+      Data->ChangeVertexFirstOnS2().Reset();
+      debarc2 = debcas2 = debobst2 = false;
+      isGone                       = true;
+    }
+    // a continuation past an arc that stays in the line stays failed
+    if (isGone)
+    {
+      backwContinueFailed = false;
+    }
+  }
+  if (aPinchAgain.End)
+  {
+    const double aLast  = Lin->Point(Lin->NbPoints()).Parameter();
+    bool         isGone = false;
+    if (finarc1 && Data->VertexLastOnS1().Parameter() > aLast + tolesp)
+    {
+      Data->ChangeVertexLastOnS1().Reset();
+      finarc1 = fincas1 = finobst1 = false;
+      isGone                       = true;
+    }
+    if (finarc2 && Data->VertexLastOnS2().Parameter() > aLast + tolesp)
+    {
+      Data->ChangeVertexLastOnS2().Reset();
+      finarc2 = fincas2 = finobst2 = false;
+      isGone                       = true;
+    }
+    if (isGone)
+    {
+      forwContinueFailed = false;
     }
   }
   Nbpnt = Lin->NbPoints();
