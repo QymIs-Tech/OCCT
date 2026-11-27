@@ -17,6 +17,7 @@
 #include <BRepFilletAPI_MakeFillet.hxx>
 
 #include <BRepFilletAPI_MadeAFace.hxx>
+#include <BRepFilletAPI_LipKeptOnItsEdge.hxx>
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -1320,6 +1321,23 @@ bool BRepFilletAPI_MakeFillet::ComposeAcrossTheCrossing()
 void BRepFilletAPI_MakeFillet::Build(const Message_ProgressRange& theRange)
 {
   myLaid.Clear();
+  // A ROUNDING KEPT ON ITS EDGE PAST THE STEP OF A LIP rolls on along the lip's edge: the walk
+  // keeps it on the surface of the lip's top past its edge (1831.936873 for a lip 2 wide at R3,
+  // the volume kept on the surface) where the union of the balls rolled on the edge is 1835.2188;
+  // laid directly, before the walk, where the lip is recognised exactly
+  if (myLaysOtherwise == LaysOtherwise::Yes && myBuilder.CornerSetback() <= 0.0 && NbContours() == 1
+      && NbEdges(1) == 1 && IsConstant(1)
+      && myBuilder.OverflowOf(myBuilder.Value(1)) == ChFi3d_KeepEdge
+      && BRepFilletAPI_LipKeptOnItsEdge::Lay(myBody, Edge(1, 1), Radius(1), myLaid))
+  {
+    Done();
+    myShape = myLaid.Shape();
+    for (TopExp_Explorer ex(myShape, TopAbs_FACE); ex.More(); ex.Next())
+    {
+      myMap.Add(ex.Current());
+    }
+    return;
+  }
   myBuilder.Compute(theRange);
   // done with no face made is not done (BRepFilletAPI_MadeAFace)
   const bool isDone = myBuilder.IsDone() && BRepFilletAPI_MadeAFace(myBuilder, myBody);

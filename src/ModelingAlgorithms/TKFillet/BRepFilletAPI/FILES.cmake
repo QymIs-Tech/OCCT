@@ -3,6 +3,8 @@ set(OCCT_BRepFilletAPI_FILES_LOCATION "${CMAKE_CURRENT_LIST_DIR}")
 
 set(OCCT_BRepFilletAPI_FILES
   BRepFilletAPI_LaidShape.hxx
+  BRepFilletAPI_LipKeptOnItsEdge.cxx
+  BRepFilletAPI_LipKeptOnItsEdge.hxx
   BRepFilletAPI_LocalOperation.hxx
   BRepFilletAPI_MadeAFace.hxx
   BRepFilletAPI_MakeChamfer.cxx
