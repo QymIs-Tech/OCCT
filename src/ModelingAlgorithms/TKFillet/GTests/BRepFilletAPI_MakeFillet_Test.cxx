@@ -3292,10 +3292,12 @@ TEST(BRepFilletAPI_MakeFilletTest,
 
 // The mode of overflow set for the contour of one edge: a plate 20 x 20 x 9 with a lip 1 high along
 // its front (y 0..5) bitten R4 about (10, 6) and one along its back (y 15..20) bitten R5 about (10,
-// 14), the front and back top edges rounded R3 in one fillet. Rolled along their edges both
-// take 69.943135 mm^3 off, kept on their surfaces both 75.246702; the front kept on its surface and
-// the back rolled - the mode set for the front edge over the default - 71.011525: each lip as
-// rounded alone in its mode (front kept 38.485725, back rolled 32.525796).
+// 14), the front and back top edges rounded R3 in one fillet. The front kept on its surface and the
+// back rolled - the mode set for the front edge over the default - take 71.227654 mm^3 off: each
+// lip as rounded alone in its mode (front kept 38.485728, back rolled 32.741929). The back rolls
+// its ball over the bitten top edge of its lip: measured on a stand, the faces of its blend stand
+// on the envelope of that ball within 1.5e-6 mm (a section in the plane of the guide stands 8.3e-2
+// off); the volume holds it here.
 TEST(BRepFilletAPI_MakeFilletTest, AnOverflowSetForTheEdgeOfOneContourActsOnThatContourAlone)
 {
   const auto aCylinder = [](const double theX, const double theY, const double theR) {
@@ -3351,7 +3353,7 @@ TEST(BRepFilletAPI_MakeFilletTest, AnOverflowSetForTheEdgeOfOneContourActsOnThat
   EXPECT_TRUE(BRepCheck_Analyzer(aFillet.Shape()).IsValid());
   GProp_GProps anAfter;
   BRepGProp::VolumeProperties(aFillet.Shape(), anAfter);
-  EXPECT_NEAR(aBefore.Mass() - anAfter.Mass(), 71.011525, 1.e-3);
+  EXPECT_NEAR(aBefore.Mass() - anAfter.Mass(), 71.227654, 1.e-3);
 }
 
 namespace

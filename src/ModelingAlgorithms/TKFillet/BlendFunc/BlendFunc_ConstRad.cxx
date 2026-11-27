@@ -43,6 +43,8 @@
 
 namespace
 {
+using BlendFunc_NormalJet::CirclePlane;
+using BlendFunc_NormalJet::CirclePlaneOf;
 using BlendFunc_NormalJet::NormalJet;
 using BlendFunc_NormalJet::UnitNormalOf;
 
@@ -62,51 +64,6 @@ void SetCell(BlendFunc_Tensor& theD, const int theI, const int theJ, const gp_Ve
   theD(4, theI, theJ) = theD(4, theJ, theI) = theV.Z();
 }
 
-//! The plane of the circle of the ball through the contacts, from the directions theTo1 and theTo2
-//! from its centre to them: their cross product made unit and turned to the side of theFallback.N
-//! (the plane of the guide oriented as the choice of sides orients it, so that an arc turning past
-//! pi is still the arc from the first contact to the second about it), with its derivatives in the
-//! parameter of the walk from theD (the first derivatives of theTo1 and theTo2) and theDD (the
-//! second; each array of two, or null); theFallback where the two directions are parallel.
-struct CirclePlane
-{
-  gp_Vec N, DN, D2N;
-};
-
-CirclePlane CirclePlaneOf(const gp_Vec&      theTo1,
-                          const gp_Vec&      theTo2,
-                          const gp_Vec*      theD,
-                          const gp_Vec*      theDD,
-                          const CirclePlane& theFallback)
-{
-  const gp_Vec aM = theTo1.Crossed(theTo2);
-  const double aR = aM.Magnitude();
-  // parallel within 1e-9: an end of tangent faces, where the walk takes the plane of the guide
-  if (aR < 1.e-9)
-  {
-    return theFallback;
-  }
-  // turned with the plane of the guide: the cross product points the other way past pi
-  const double aSign = aM.Dot(theFallback.N) < 0. ? -1. : 1.;
-  CirclePlane  aP;
-  aP.N = aM * (aSign / aR);
-  if (theD == nullptr)
-  {
-    return aP;
-  }
-  const gp_Vec aDM = (theD[0].Crossed(theTo2) + theTo1.Crossed(theD[1])) * aSign;
-  const double aDR = aP.N.Dot(aDM);
-  aP.DN            = (aDM - aP.N * aDR) / aR;
-  if (theDD == nullptr)
-  {
-    return aP;
-  }
-  const gp_Vec aD2M =
-    (theDD[0].Crossed(theTo2) + 2. * theD[0].Crossed(theD[1]) + theTo1.Crossed(theDD[1])) * aSign;
-  const double aD2R = aP.DN.Dot(aDM) + aP.N.Dot(aD2M);
-  aP.D2N            = (aD2M - aP.DN * aDR * 2. - aP.N * aD2R) / aR;
-  return aP;
-}
 } // namespace
 
 //=================================================================================================

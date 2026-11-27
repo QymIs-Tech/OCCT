@@ -24,6 +24,7 @@
 #include <math_FunctionSetWithDerivatives.hxx>
 #include <Standard_Boolean.hxx>
 #include <math_Vector.hxx>
+#include <gp_Vec.hxx>
 class math_Matrix;
 class gp_Pnt;
 
@@ -68,6 +69,10 @@ public:
 
   //! Set the Point on which a solution has to be found.
   Standard_EXPORT virtual void Set(const gp_Pnt& P) = 0;
+
+  //! Set the tangent of the restriction at the point set: a function whose ball passes through the
+  //! point nearest its centre reads it; by default none does.
+  Standard_EXPORT virtual void SetTangent(const gp_Vec& theTangent);
 
   //! Returns in the vector Tolerance the parametric tolerance
   //! for each of the 3 variables;

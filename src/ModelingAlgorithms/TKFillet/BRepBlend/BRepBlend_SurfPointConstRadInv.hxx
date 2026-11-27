@@ -67,6 +67,10 @@ public:
   //! Set the Point on which a solution has to be found.
   Standard_EXPORT void Set(const gp_Pnt& P) override;
 
+  //! Set the tangent of the restriction at the point: the ball passes through the point of the
+  //! restriction nearest its centre.
+  Standard_EXPORT void SetTangent(const gp_Vec& theTangent) override;
+
   //! Returns in the vector Tolerance the parametric tolerance
   //! for each of the 3 variables;
   //! Tol is the tolerance used in 3d space.
@@ -86,6 +90,7 @@ private:
   occ::handle<Adaptor3d_Surface> surf;
   occ::handle<Adaptor3d_Curve>   curv;
   gp_Pnt                         point;
+  gp_Vec                         tangent;
   double                         ray;
   int                            choix;
 };

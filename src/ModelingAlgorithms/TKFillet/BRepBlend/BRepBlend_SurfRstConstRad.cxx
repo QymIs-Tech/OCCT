@@ -18,6 +18,7 @@
 #include <Blend_Point.hxx>
 #include <BlendFunc.hxx>
 #include <BRepBlend_SurfRstConstRad.hxx>
+#include <BlendFunc_NormalJet.hxx>
 #include <ElCLib.hxx>
 #include <GeomFill.hxx>
 #include <gp_Circ.hxx>
@@ -45,6 +46,84 @@ static void t3dto2d(double& a, double& b, const gp_Vec& A, const gp_Vec& B, cons
   a           = (AB * CC - AC * BC) / deno;
   b           = (AC * BB - AB * BC) / deno;
 }
+
+namespace
+{
+using BlendFunc_NormalJet::CirclePlane;
+using BlendFunc_NormalJet::CirclePlaneOf;
+using BlendFunc_NormalJet::NormalJet;
+using BlendFunc_NormalJet::UnitNormalOf;
+
+//! THE BALL OF A POINT OF THE WALK ROLLED ON A SURFACE AND AN EDGE: the contact P on the surface,
+//! the point Q of the edge, the centre C = P + r n on the unit normal of the surface (n = -N / |N|,
+//! r the radius signed as the sides ask), and what their derivatives are made of. The ball passes
+//! through Q, the point of the edge nearest its centre (the edge stands outside the ball), and the
+//! middle of P and Q lies in the plane normal to the guide; the circle of the section lies in the
+//! plane of the radii C->P and C->Q (a circle in the plane of the guide through P and Q, its centre
+//! on the normal projected into that plane, cuts the edge into the ball where the normal leans
+//! along the guide: by 2.07e-2 mm at R3 on the foot of a ball R10 run onto the edge of the plate).
+struct BallAt
+{
+  gp_Pnt    P, Q, C;
+  gp_Vec    Su, Sv, T, K;
+  NormalJet Jet;
+  gp_Vec    Nu, Nv; //!< the derivatives of n in u and v
+  gp_Vec    Cu, Cv; //!< the derivatives of C in u and v
+  gp_Vec    V;      //!< Q -> C
+  double    TNorm = 1.;
+};
+
+//! The ball at X = (u, v, w) of theSurf and theRst, of radius theRay.
+BallAt BallOf(const occ::handle<Adaptor3d_Surface>& theSurf,
+              const Adaptor3d_CurveOnSurface&       theRst,
+              const math_Vector&                    X,
+              const double                          theRay)
+{
+  BallAt b;
+  gp_Vec aSuu, aSvv, aSuv;
+  theSurf->D2(X(1), X(2), b.P, b.Su, b.Sv, aSuu, aSvv, aSuv);
+  theRst.D2(X(3), b.Q, b.T, b.K);
+  b.Jet           = UnitNormalOf(b.Su.Crossed(b.Sv));
+  b.Nu            = b.Jet.Along(aSuu.Crossed(b.Sv) + b.Su.Crossed(aSuv));
+  b.Nv            = b.Jet.Along(aSuv.Crossed(b.Sv) + b.Su.Crossed(aSvv));
+  b.C             = b.P.Translated(b.Jet.Normal * theRay);
+  b.Cu            = b.Su + b.Nu * theRay;
+  b.Cv            = b.Sv + b.Nv * theRay;
+  b.V             = gp_Vec(b.Q, b.C);
+  const double aT = b.T.Magnitude();
+  b.TNorm         = aT < Eps ? 1. : aT;
+  return b;
+}
+
+//! The equations of theBall: the middle of the contacts in the plane (thePlane, theD), the ball
+//! through Q (|C - Q|^2 - R^2, of the scale the walk's tolerance of 2 Tol R reads), Q the point of
+//! the edge nearest C ((C - Q) . T / |T|).
+void EquationsOf(const BallAt& theBall,
+                 const gp_Vec& thePlane,
+                 const double  theD,
+                 const double  theRay,
+                 math_Vector&  F)
+{
+  F(1) = thePlane.XYZ().Dot(0.5 * (theBall.P.XYZ() + theBall.Q.XYZ())) + theD;
+  F(2) = theBall.V.SquareMagnitude() - theRay * theRay;
+  F(3) = theBall.V.Dot(theBall.T) / theBall.TNorm;
+}
+
+//! The derivatives of the equations of theBall in u, v, w.
+void JacobianOf(const BallAt& theBall, const gp_Vec& thePlane, math_Matrix& D)
+{
+  D(1, 1)          = 0.5 * thePlane.Dot(theBall.Su);
+  D(1, 2)          = 0.5 * thePlane.Dot(theBall.Sv);
+  D(1, 3)          = 0.5 * thePlane.Dot(theBall.T);
+  D(2, 1)          = 2. * theBall.V.Dot(theBall.Cu);
+  D(2, 2)          = 2. * theBall.V.Dot(theBall.Cv);
+  D(2, 3)          = -2. * theBall.V.Dot(theBall.T);
+  const gp_Vec aTu = theBall.T / theBall.TNorm;
+  D(3, 1)          = theBall.Cu.Dot(aTu);
+  D(3, 2)          = theBall.Cv.Dot(aTu);
+  D(3, 3) = -theBall.TNorm + theBall.V.Dot(theBall.K - aTu * aTu.Dot(theBall.K)) / theBall.TNorm;
+}
+} // namespace
 
 //=================================================================================================
 
@@ -89,21 +168,10 @@ int BRepBlend_SurfRstConstRad::NbEquations() const
 
 bool BRepBlend_SurfRstConstRad::Value(const math_Vector& X, math_Vector& F)
 {
-  gp_Vec d1u1, d1v1, ns, vref;
-  double norm;
-
-  surf->D1(X(1), X(2), pts, d1u1, d1v1);
-  ptrst = cons.Value(X(3));
-
-  F(1) = nplan.XYZ().Dot(pts.XYZ()) + theD;
-  F(2) = nplan.XYZ().Dot(ptrst.XYZ()) + theD;
-
-  ns   = d1u1.Crossed(d1v1);
-  norm = nplan.Crossed(ns).Magnitude();
-  ns.SetLinearForm(nplan.Dot(ns) / norm, nplan, -1. / norm, ns);
-  vref.SetLinearForm(ray, ns, gp_Vec(ptrst, pts));
-  vref /= ray;
-  F(3) = (vref.SquareMagnitude() - 1) * ray * ray;
+  const BallAt aBall = BallOf(surf, cons, X, ray);
+  pts                = aBall.P;
+  ptrst              = aBall.Q;
+  EquationsOf(aBall, nplan, theD, ray, F);
   return true;
 }
 
@@ -111,62 +179,10 @@ bool BRepBlend_SurfRstConstRad::Value(const math_Vector& X, math_Vector& F)
 
 bool BRepBlend_SurfRstConstRad::Derivatives(const math_Vector& X, math_Matrix& D)
 {
-  gp_Vec d1u1, d1v1, d2u1, d2v1, d2uv1, d1;
-  gp_Vec ns, ncrossns, resul, temp, vref;
-
-  double norm, ndotns, grosterme;
-
-  surf->D2(X(1), X(2), pts, d1u1, d1v1, d2u1, d2v1, d2uv1);
-  cons.D1(X(3), ptrst, d1);
-
-  D(1, 1) = nplan.Dot(d1u1);
-  D(1, 2) = nplan.Dot(d1v1);
-  D(1, 3) = 0.;
-
-  D(2, 1) = 0.;
-  D(2, 2) = 0.;
-  D(2, 3) = nplan.Dot(d1);
-
-  ns       = d1u1.Crossed(d1v1);
-  ncrossns = nplan.Crossed(ns);
-  norm     = ncrossns.Magnitude();
-  ndotns   = nplan.Dot(ns);
-
-  vref.SetLinearForm(ndotns, nplan, -1., ns);
-  vref.Divide(norm);
-  vref.SetLinearForm(ray, vref, gp_Vec(ptrst, pts));
-
-  // Derivative by u1
-  temp      = d2u1.Crossed(d1v1).Added(d1u1.Crossed(d2uv1));
-  grosterme = ncrossns.Dot(nplan.Crossed(temp)) / norm / norm;
-  resul.SetLinearForm(-ray / norm * (grosterme * ndotns - nplan.Dot(temp)),
-                      nplan,
-                      ray * grosterme / norm,
-                      ns,
-                      -ray / norm,
-                      temp,
-                      d1u1);
-
-  D(3, 1) = resul.Dot(vref);
-  D(3, 1) = D(3, 1) * 2.;
-
-  // Derivative by v1
-  temp      = d2uv1.Crossed(d1v1).Added(d1u1.Crossed(d2v1));
-  grosterme = ncrossns.Dot(nplan.Crossed(temp)) / norm / norm;
-  resul.SetLinearForm(-ray / norm * (grosterme * ndotns - nplan.Dot(temp)),
-                      nplan,
-                      ray * grosterme / norm,
-                      ns,
-                      -ray / norm,
-                      temp,
-                      d1v1);
-
-  D(3, 2) = resul.Dot(vref);
-  D(3, 2) = D(3, 2) * 2.;
-
-  D(3, 3) = d1.Dot(vref);
-  D(3, 3) = D(3, 3) * (-2.);
-
+  const BallAt aBall = BallOf(surf, cons, X, ray);
+  pts                = aBall.P;
+  ptrst              = aBall.Q;
+  JacobianOf(aBall, nplan, D);
   return true;
 }
 
@@ -174,70 +190,11 @@ bool BRepBlend_SurfRstConstRad::Derivatives(const math_Vector& X, math_Matrix& D
 
 bool BRepBlend_SurfRstConstRad::Values(const math_Vector& X, math_Vector& F, math_Matrix& D)
 {
-  gp_Vec d1u1, d1v1, d1;
-  gp_Vec d2u1, d2v1, d2uv1;
-  gp_Vec ns, ncrossns, resul, temp, vref;
-
-  double norm, ndotns, grosterme;
-
-  surf->D2(X(1), X(2), pts, d1u1, d1v1, d2u1, d2v1, d2uv1);
-  cons.D1(X(3), ptrst, d1);
-
-  F(1) = nplan.XYZ().Dot(pts.XYZ()) + theD;
-  F(2) = nplan.XYZ().Dot(ptrst.XYZ()) + theD;
-
-  D(1, 1) = nplan.Dot(d1u1);
-  D(1, 2) = nplan.Dot(d1v1);
-  D(1, 3) = 0.;
-
-  D(2, 1) = 0.;
-  D(2, 2) = 0.;
-  D(2, 3) = nplan.Dot(d1);
-
-  ns       = d1u1.Crossed(d1v1);
-  ncrossns = nplan.Crossed(ns);
-  norm     = ncrossns.Magnitude();
-  ndotns   = nplan.Dot(ns);
-
-  vref.SetLinearForm(ndotns, nplan, -1., ns);
-  vref.Divide(norm);
-  vref.SetLinearForm(ray, vref, gp_Vec(ptrst, pts));
-
-  temp = vref / ray;
-  //  F(3) = vref.SquareMagnitude() - ray*ray;
-  F(3) = (temp.SquareMagnitude() - 1) * ray * ray; // more stable numerically
-
-  // Derivative by u1
-  temp      = d2u1.Crossed(d1v1).Added(d1u1.Crossed(d2uv1));
-  grosterme = ncrossns.Dot(nplan.Crossed(temp)) / norm / norm;
-  resul.SetLinearForm(-ray / norm * (grosterme * ndotns - nplan.Dot(temp)),
-                      nplan,
-                      ray * grosterme / norm,
-                      ns,
-                      -ray / norm,
-                      temp,
-                      d1u1);
-
-  D(3, 1) = resul.Dot(vref);
-  D(3, 1) = D(3, 1) * 2.;
-
-  // Derivative by v1
-  temp      = d2uv1.Crossed(d1v1).Added(d1u1.Crossed(d2v1));
-  grosterme = ncrossns.Dot(nplan.Crossed(temp)) / norm / norm;
-  resul.SetLinearForm(-ray / norm * (grosterme * ndotns - nplan.Dot(temp)),
-                      nplan,
-                      ray * grosterme / norm,
-                      ns,
-                      -ray / norm,
-                      temp,
-                      d1v1);
-
-  D(3, 2) = resul.Dot(vref);
-  D(3, 2) = D(3, 2) * 2.;
-
-  D(3, 3) = d1.Dot(vref);
-  D(3, 3) = D(3, 3) * (-2.);
-
+  const BallAt aBall = BallOf(surf, cons, X, ray);
+  pts                = aBall.P;
+  ptrst              = aBall.Q;
+  EquationsOf(aBall, nplan, theD, ray, F);
+  JacobianOf(aBall, nplan, D);
   return true;
 }
 
@@ -309,120 +266,86 @@ void BRepBlend_SurfRstConstRad::GetBounds(math_Vector& InfBound, math_Vector& Su
 //=================================================================================================
 
 bool BRepBlend_SurfRstConstRad::IsSolution(const math_Vector& Sol, const double Tol)
-
 {
   math_Vector valsol(1, 3), secmember(1, 3);
   math_Matrix gradsol(1, 3, 1, 3);
 
-  gp_Vec dnplan, d1u1, d1v1, d1urst, d1vrst, d1, temp, ns, ns2, ncrossns, resul;
-  gp_Pnt bid;
-  double norm, ndotns, grosterme;
-  double Cosa, Sina, Angle;
-
-  Values(Sol, valsol, gradsol);
-  if (std::abs(valsol(1)) <= Tol && std::abs(valsol(2)) <= Tol
-      && std::abs(valsol(3)) <= 2 * Tol * std::abs(ray))
+  const BallAt aBall = BallOf(surf, cons, Sol, ray);
+  EquationsOf(aBall, nplan, theD, ray, valsol);
+  JacobianOf(aBall, nplan, gradsol);
+  pts   = aBall.P;
+  ptrst = aBall.Q;
+  if (!(std::abs(valsol(1)) <= Tol && std::abs(valsol(2)) <= 2 * Tol * std::abs(ray)
+        && std::abs(valsol(3)) <= Tol))
   {
+    istangent = true;
+    return false;
+  }
 
-    // Calculation of tangents
+  // Calculation of tangents: only the plane of the middle moves along the guide
+  pt2ds   = gp_Pnt2d(Sol(1), Sol(2));
+  prmrst  = Sol(3);
+  pt2drst = rst->Value(prmrst);
+  gp_Vec dnplan;
+  dnplan.SetLinearForm(1. / normtg, d2gui, -1. / normtg * (nplan.Dot(d2gui)), nplan);
+  const gp_Vec aMid(0.5 * (pts.XYZ() + ptrst.XYZ()) - ptgui.XYZ());
+  secmember(1) = normtg - dnplan.Dot(aMid);
+  secmember(2) = 0.;
+  secmember(3) = 0.;
 
-    pt2ds   = gp_Pnt2d(Sol(1), Sol(2));
-    prmrst  = Sol(3);
-    pt2drst = rst->Value(prmrst);
-    surf->D1(Sol(1), Sol(2), pts, d1u1, d1v1);
-    cons.D1(Sol(3), ptrst, d1);
-    dnplan.SetLinearForm(1. / normtg, d2gui, -1. / normtg * (nplan.Dot(d2gui)), nplan);
-
-    temp.SetXYZ(pts.XYZ() - ptgui.XYZ());
-    secmember(1) = normtg - dnplan.Dot(temp);
-
-    temp.SetXYZ(ptrst.XYZ() - ptgui.XYZ());
-    secmember(2) = normtg - dnplan.Dot(temp);
-
-    ns       = d1u1.Crossed(d1v1);
-    ncrossns = nplan.Crossed(ns);
-    ndotns   = nplan.Dot(ns);
-    norm     = ncrossns.Magnitude();
-
-    grosterme = ncrossns.Dot(dnplan.Crossed(ns)) / norm / norm;
-    temp.SetLinearForm(ray / norm * (dnplan.Dot(ns) - grosterme * ndotns),
-                       nplan,
-                       ray * ndotns / norm,
-                       dnplan,
-                       ray * grosterme / norm,
-                       ns);
-
-    ns.SetLinearForm(ndotns / norm, nplan, -1. / norm, ns);
-    resul.SetLinearForm(ray, ns, gp_Vec(ptrst, pts));
-    secmember(3) = -2. * (temp.Dot(resul));
-
-    math_Gauss Resol(gradsol);
-    if (Resol.IsDone())
+  math_Gauss Resol(gradsol);
+  if (Resol.IsDone())
+  {
+    Resol.Solve(secmember);
+    istangent = false;
+  }
+  else
+  {
+    math_SVD SingRS(gradsol);
+    if (SingRS.IsDone())
     {
-      Resol.Solve(secmember);
+      math_Vector DEDT(1, 3);
+      DEDT = secmember;
+      SingRS.Solve(DEDT, secmember, 1.e-6);
       istangent = false;
     }
     else
     {
-      math_SVD SingRS(gradsol);
-      if (SingRS.IsDone())
-      {
-        math_Vector DEDT(1, 3);
-        DEDT = secmember;
-        SingRS.Solve(DEDT, secmember, 1.e-6);
-        istangent = false;
-      }
-      else
-      {
-        istangent = true;
-      }
+      istangent = true;
     }
-
-    if (!istangent)
-    {
-      tgs.SetLinearForm(secmember(1), d1u1, secmember(2), d1v1);
-      tgrst = secmember(3) * d1;
-      tg2ds.SetCoord(secmember(1), secmember(2));
-      surfrst->D1(pt2drst.X(), pt2drst.Y(), bid, d1urst, d1vrst);
-      double a, b;
-      t3dto2d(a, b, tgrst, d1urst, d1vrst);
-      tg2drst.SetCoord(a, b);
-    }
-
-    // update of maxang
-    if (ray > 0.)
-    {
-      ns.Reverse();
-    }
-    ns2 = -resul.Normalized();
-
-    Cosa = ns.Dot(ns2);
-    Sina = nplan.Dot(ns.Crossed(ns2));
-    if (choix % 2 != 0)
-    {
-      Sina = -Sina; // nplan is changed to -nplan
-    }
-
-    Angle = std::acos(Cosa);
-    if (Sina < 0.)
-    {
-      Angle = 2. * M_PI - Angle;
-    }
-
-    if (Angle > maxang)
-    {
-      maxang = Angle;
-    }
-    if (Angle < minang)
-    {
-      minang = Angle;
-    }
-    distmin = std::min(distmin, pts.Distance(ptrst));
-
-    return true;
   }
-  istangent = true;
-  return false;
+
+  if (!istangent)
+  {
+    tgs.SetLinearForm(secmember(1), aBall.Su, secmember(2), aBall.Sv);
+    tgrst = secmember(3) * aBall.T;
+    tg2ds.SetCoord(secmember(1), secmember(2));
+    gp_Pnt bid;
+    gp_Vec d1urst, d1vrst;
+    surfrst->D1(pt2drst.X(), pt2drst.Y(), bid, d1urst, d1vrst);
+    double a, b;
+    t3dto2d(a, b, tgrst, d1urst, d1vrst);
+    tg2drst.SetCoord(a, b);
+  }
+
+  // update of maxang: the radii from the centre to the contacts
+  const gp_Vec ns   = gp_Vec(aBall.C, pts).Normalized();
+  const gp_Vec ns2  = gp_Vec(aBall.C, ptrst).Normalized();
+  const double Cosa = ns.Dot(ns2);
+  double       Sina = nplan.Dot(ns.Crossed(ns2));
+  if (choix % 2 != 0)
+  {
+    Sina = -Sina; // nplan is changed to -nplan
+  }
+  double Angle = std::acos(std::min(1., std::max(-1., Cosa)));
+  if (Sina < 0.)
+  {
+    Angle = 2. * M_PI - Angle;
+  }
+  maxang  = std::max(maxang, Angle);
+  minang  = std::min(minang, Angle);
+  distmin = std::min(distmin, pts.Distance(ptrst));
+  return true;
 }
 
 //=================================================================================================
@@ -522,56 +445,35 @@ const gp_Vec2d& BRepBlend_SurfRstConstRad::Tangent2dOnRst() const
 
 bool BRepBlend_SurfRstConstRad::Decroch(const math_Vector& Sol, gp_Vec& NS, gp_Vec& TgS) const
 {
-  gp_Vec TgRst, NRst, NRstInPlane, NSInPlane;
-  gp_Pnt bid, Center;
-  gp_Vec d1u, d1v;
-  double norm, unsurnorm;
+  // the ball leaves the edge where it touches the face beyond it: the normal of that face at Q, in
+  // the plane of the circle, turned from the centre, no longer stands against the way the circle
+  // goes on at Q
+  const BallAt aBall  = BallOf(surf, cons, Sol, ray);
+  NS                  = aBall.Su.Crossed(aBall.Sv);
+  const gp_Vec aGuide = choix % 2 == 1 ? -nplan : nplan;
+  const gp_Vec aToP(aBall.C, aBall.P), aToQ(aBall.C, aBall.Q);
+  const gp_Vec aPlane =
+    CirclePlaneOf(aToP.Normalized(), aToQ.Normalized(), nullptr, nullptr, {aGuide, {}, {}}).N;
+  TgS = aPlane.Crossed(aToP);
 
-  surf->D1(Sol(1), Sol(2), bid, d1u, d1v);
-  NS = NSInPlane = d1u.Crossed(d1v);
-
-  norm      = nplan.Crossed(NS).Magnitude();
-  unsurnorm = 1. / norm;
-  NSInPlane.SetLinearForm(nplan.Dot(NS) * unsurnorm, nplan, -unsurnorm, NS);
-
-  Center.SetXYZ(bid.XYZ() + ray * NSInPlane.XYZ());
-  if (choix > 2)
-  {
-    NSInPlane.Reverse();
-  }
-  TgS = nplan.Crossed(gp_Vec(Center, bid));
-  if (choix % 2 == 1)
-  {
-    TgS.Reverse();
-  }
   double u, v;
   rstref->Value(Sol(3)).Coord(u, v);
+  gp_Pnt bid;
+  gp_Vec d1u, d1v;
   surfref->D1(u, v, bid, d1u, d1v);
-  NRst      = d1u.Crossed(d1v);
-  norm      = nplan.Crossed(NRst).Magnitude();
-  unsurnorm = 1. / norm;
-  NRstInPlane.SetLinearForm(nplan.Dot(NRst) * unsurnorm, nplan, -unsurnorm, NRst);
-  gp_Vec centptrst(Center, bid);
-  if (centptrst.Dot(NRstInPlane) < 0.)
+  gp_Vec NRst = d1u.Crossed(d1v);
+  NRst -= aPlane * aPlane.Dot(NRst);
+  if (aToQ.Dot(NRst) < 0.)
   {
-    NRstInPlane.Reverse();
+    NRst.Reverse();
   }
-  TgRst = nplan.Crossed(centptrst);
-  if (choix % 2 == 1)
-  {
-    TgRst.Reverse();
-  }
-
-  double dot, NT = NRstInPlane.Magnitude();
-  NT *= TgRst.Magnitude();
+  const gp_Vec TgRst = aPlane.Crossed(aToQ);
+  const double NT    = NRst.Magnitude() * TgRst.Magnitude();
   if (std::abs(NT) < 1.e-7)
   {
     return false; // Singularity or Incoherence.
   }
-  dot = NRstInPlane.Dot(TgRst);
-  dot /= NT;
-
-  return (dot < 1.e-10);
+  return NRst.Dot(TgRst) / NT < 1.e-10;
 }
 
 //=================================================================================================
@@ -619,43 +521,32 @@ void BRepBlend_SurfRstConstRad::Section(const double Param,
                                         double&      Pfin,
                                         gp_Circ&     C)
 {
-  gp_Vec d1u1, d1v1;
-  gp_Vec ns, np;
-  double norm;
-  gp_Pnt Center;
-
   tguide->D1(Param, ptgui, d1gui);
-  np = d1gui.Normalized();
-
-  surf->D1(U, V, pts, d1u1, d1v1);
-  ptrst = cons.Value(W);
-
-  ns = d1u1.Crossed(d1v1);
-
-  norm = nplan.Crossed(ns).Magnitude();
-  ns.SetLinearForm(nplan.Dot(ns) / norm, nplan, -1. / norm, ns);
-  Center.SetXYZ(pts.XYZ() + ray * ns.XYZ());
-  C.SetRadius(std::abs(ray));
-
-  if (ray > 0)
-  {
-    ns.Reverse();
-  }
-
+  gp_Vec      aGuide = d1gui.Normalized();
+  math_Vector X(1, 3);
+  X(1)               = U;
+  X(2)               = V;
+  X(3)               = W;
+  const BallAt aBall = BallOf(surf, cons, X, ray);
+  pts                = aBall.P;
+  ptrst              = aBall.Q;
   if (choix % 2 != 0)
   {
-    np.Reverse();
+    aGuide.Reverse();
   }
-
-  C.SetPosition(gp_Ax2(Center, np, ns));
-  Pdeb = 0; // ElCLib::Parameter(C,pts);
+  const gp_Vec ns = gp_Vec(aBall.C, pts).Normalized();
+  gp_Vec       np =
+    CirclePlaneOf(ns, gp_Vec(aBall.C, ptrst).Normalized(), nullptr, nullptr, {aGuide, {}, {}}).N;
+  C.SetRadius(std::abs(ray));
+  C.SetPosition(gp_Ax2(aBall.C, np, ns));
+  Pdeb = 0;
   Pfin = ElCLib::Parameter(C, ptrst);
 
   // Test negative and almost null angles : Special case
   if (Pfin > 1.5 * M_PI)
   {
     np.Reverse();
-    C.SetPosition(gp_Ax2(Center, np, ns));
+    C.SetPosition(gp_Ax2(aBall.C, np, ns));
     Pfin = ElCLib::Parameter(C, ptrst);
   }
   if (Pfin < Precision::PConfusion())
@@ -770,26 +661,25 @@ void BRepBlend_SurfRstConstRad::Section(const Blend_Point&            P,
                                         NCollection_Array1<gp_Pnt2d>& Poles2d,
                                         NCollection_Array1<double>&   Weights)
 {
-  gp_Vec d1u1, d1v1; //,,d1;
-  gp_Vec ns, ns2;    //,temp,np2;
-  gp_Pnt Center;
-
-  double norm, u1, v1, w;
-
-  double prm = P.Parameter();
-  int    low = Poles.Lower();
-  int    upp = Poles.Upper();
+  double       u1, v1;
+  const double prm = P.Parameter();
+  const int    low = Poles.Lower();
+  const int    upp = Poles.Upper();
 
   tguide->D1(prm, ptgui, d1gui);
   nplan = d1gui.Normalized();
 
   P.ParametersOnS(u1, v1);
-  w             = P.ParameterOnC(); // jlr : point on curve not on surface
-  gp_Pnt2d pt2d = rst->Value(w);
-
-  surf->D1(u1, v1, pts, d1u1, d1v1);
-  ptrst   = cons.Value(w);
-  distmin = std::min(distmin, pts.Distance(ptrst));
+  const double   w    = P.ParameterOnC(); // jlr : point on curve not on surface
+  const gp_Pnt2d pt2d = rst->Value(w);
+  math_Vector    X(1, 3);
+  X(1)               = u1;
+  X(2)               = v1;
+  X(3)               = w;
+  const BallAt aBall = BallOf(surf, cons, X, ray);
+  pts                = aBall.P;
+  ptrst              = aBall.Q;
+  distmin            = std::min(distmin, pts.Distance(ptrst));
 
   Poles2d(Poles2d.Lower()).SetCoord(u1, v1);
   Poles2d(Poles2d.Upper()).SetCoord(pt2d.X(), pt2d.Y());
@@ -803,40 +693,26 @@ void BRepBlend_SurfRstConstRad::Section(const Blend_Point&            P,
     Weights(upp) = 1.0;
     return;
   }
-
-  ns   = d1u1.Crossed(d1v1);
-  norm = nplan.Crossed(ns).Magnitude();
-
-  ns.SetLinearForm(nplan.Dot(ns) / norm, nplan, -1. / norm, ns);
-
-  Center.SetXYZ(pts.XYZ() + ray * ns.XYZ());
-
-  ns2 = gp_Vec(Center, ptrst).Normalized();
-  if (ray > 0)
-  {
-    ns.Reverse();
-  }
-  if (choix % 2 != 0)
-  {
-    nplan.Reverse();
-  }
-
   if (!mySFamily.IsCircle())
   {
     BlendFunc::RestrictedSectionAt(mySFamily, myTConv, StateAt(prm, u1, v1, w), Poles, Weights);
     return;
   }
+  const gp_Vec              aGuide = choix % 2 != 0 ? -nplan : nplan;
+  const gp_Vec              ns     = gp_Vec(aBall.C, pts).Normalized();
+  const gp_Vec              ns2    = gp_Vec(aBall.C, ptrst).Normalized();
+  const gp_Vec              np     = CirclePlaneOf(ns, ns2, nullptr, nullptr, {aGuide, {}, {}}).N;
   BlendFunc_SectionContacts contacts0;
   contacts0.First = {surf.get(), u1, v1, 0.0, 0.0, 0.0, 0.0};
   BlendFunc::SectionOf(mySFamily,
                        myTConv,
                        ns,
                        ns2,
-                       nplan,
+                       np,
                        pts,
                        ptrst,
                        std::abs(ray),
-                       Center,
+                       aBall.C,
                        Poles,
                        Weights,
                        &contacts0);
@@ -851,7 +727,25 @@ BlendFunc_RestrictedState BRepBlend_SurfRstConstRad::StateAt(const double Prm,
 {
   BlendFunc_RestrictedState state;
   gp_Pnt                    guidePnt;
-  tguide->D1(Prm, guidePnt, state.Spine);
+  gp_Vec                    aGuide;
+  tguide->D1(Prm, guidePnt, aGuide);
+  // the plane the section is laid in is the plane of the radii of the ball, given as the spine the
+  // family is laid across (turned back as Turned turns it): the true normal lies in that plane, so
+  // its projection there keeps it
+  math_Vector X(1, 3);
+  X(1)               = U1;
+  X(2)               = V1;
+  X(3)               = W;
+  const BallAt aBall = BallOf(surf, cons, X, ray);
+  aGuide.Normalize();
+  const bool   isTurned = choix % 2 != 0;
+  const gp_Vec aPlane   = CirclePlaneOf(gp_Vec(aBall.C, aBall.P).Normalized(),
+                                        gp_Vec(aBall.C, aBall.Q).Normalized(),
+                                        nullptr,
+                                        nullptr,
+                                        {isTurned ? -aGuide : aGuide, {}, {}})
+                            .N;
+  state.Spine           = isTurned ? -aPlane : aPlane;
   state.Surface = surf.get();
   state.U       = U1;
   state.V       = V1;
@@ -876,73 +770,36 @@ bool BRepBlend_SurfRstConstRad::Section(const Blend_Point&            P,
                                         NCollection_Array1<double>&   Weights,
                                         NCollection_Array1<double>&   DWeights)
 {
-
-  gp_Vec d1u1, d1v1, d2u1, d2v1, d2uv1, d1;
-  gp_Vec ns, ns2, dnplan, dnw, dn2w; //,np2,dnp2;
-  gp_Vec ncrossns;
-  gp_Vec resulu, resulv, temp, tgct, resul;
-  gp_Vec d1urst, d1vrst;
-  gp_Pnt Center, bid;
-
-  double norm, ndotns, grosterme;
-
-  math_Vector sol(1, 3), valsol(1, 3), secmember(1, 3);
+  math_Vector sol(1, 3), secmember(1, 3);
   math_Matrix gradsol(1, 3, 1, 3);
 
-  double prm = P.Parameter();
-  int    low = Poles.Lower();
-  int    upp = Poles.Upper();
-  bool   istgt;
+  const double prm = P.Parameter();
+  const int    low = Poles.Lower();
+  const int    upp = Poles.Upper();
+  bool         istgt;
 
   tguide->D2(prm, ptgui, d1gui, d2gui);
   normtg = d1gui.Magnitude();
   nplan  = d1gui.Normalized();
+  gp_Vec dnplan;
   dnplan.SetLinearForm(1. / normtg, d2gui, -1. / normtg * (nplan.Dot(d2gui)), nplan);
 
   P.ParametersOnS(sol(1), sol(2));
   sol(3) = prmrst = P.ParameterOnC();
   pt2drst         = rst->Value(prmrst);
 
-  Values(sol, valsol, gradsol);
+  const BallAt aBall = BallOf(surf, cons, sol, ray);
+  JacobianOf(aBall, nplan, gradsol);
+  pts   = aBall.P;
+  ptrst = aBall.Q;
 
-  surf->D2(sol(1), sol(2), pts, d1u1, d1v1, d2u1, d2v1, d2uv1);
-  cons.D1(sol(3), ptrst, d1);
-
-  temp.SetXYZ(pts.XYZ() - ptgui.XYZ());
-  secmember(1) = normtg - dnplan.Dot(temp);
-
-  temp.SetXYZ(ptrst.XYZ() - ptgui.XYZ());
-  secmember(2) = normtg - dnplan.Dot(temp);
-
-  ns       = d1u1.Crossed(d1v1);
-  ncrossns = nplan.Crossed(ns);
-  ndotns   = nplan.Dot(ns);
-  norm     = ncrossns.Magnitude();
-  if (norm < Eps)
-  {
-    norm = 1; // Not enough, but it is not necessary to stop
-#ifdef OCCT_DEBUG
-    std::cout << " SurfRstConstRad : Singular Surface " << std::endl;
-#endif
-  }
-
-  // Derivative of n1 corresponding to w
-
-  grosterme = ncrossns.Dot(dnplan.Crossed(ns)) / norm / norm;
-  dnw.SetLinearForm((dnplan.Dot(ns) - grosterme * ndotns) / norm,
-                    nplan,
-                    ndotns / norm,
-                    dnplan,
-                    grosterme / norm,
-                    ns);
-
-  temp.SetLinearForm(ndotns / norm, nplan, -1. / norm, ns);
-  resul.SetLinearForm(ray, temp, gp_Vec(ptrst, pts));
-  secmember(3) = dnw.Dot(resul);
-  secmember(3) = -2. * ray * secmember(3);
+  // only the plane of the middle moves along the guide: the normals do not depend on it
+  const gp_Vec aMid(0.5 * (pts.XYZ() + ptrst.XYZ()) - ptgui.XYZ());
+  secmember(1) = normtg - dnplan.Dot(aMid);
+  secmember(2) = 0.;
+  secmember(3) = 0.;
 
   math_Gauss Resol(gradsol, 1.e-9);
-
   if (Resol.IsDone())
   {
     istgt = false;
@@ -964,53 +821,32 @@ bool BRepBlend_SurfRstConstRad::Section(const Blend_Point&            P,
     }
   }
 
+  // the radii from the centre to the contacts and, along the walk, their derivatives
+  const double aRadius = std::abs(ray);
+  const gp_Vec ns      = gp_Vec(aBall.C, pts) / aRadius;
+  const gp_Vec aToQ(aBall.C, ptrst);
+  const double aToQNorm = aToQ.Magnitude();
+  const gp_Vec ns2      = aToQ / aToQNorm;
+  gp_Vec       dnw, dn2w, tgct;
   if (!istgt)
   {
-    tgs.SetLinearForm(secmember(1), d1u1, secmember(2), d1v1);
-    tgrst = secmember(3) * d1;
-
-    // Derivative of n1 corresponding to u1
-    temp      = d2u1.Crossed(d1v1).Added(d1u1.Crossed(d2uv1));
-    grosterme = ncrossns.Dot(nplan.Crossed(temp)) / norm / norm;
-    resulu.SetLinearForm(-(grosterme * ndotns - nplan.Dot(temp)) / norm,
-                         nplan,
-                         grosterme / norm,
-                         ns,
-                         -1. / norm,
-                         temp);
-
-    // Derivative of n1 corresponding to v1
-    temp      = d2uv1.Crossed(d1v1).Added(d1u1.Crossed(d2v1));
-    grosterme = ncrossns.Dot(nplan.Crossed(temp)) / norm / norm;
-    resulv.SetLinearForm(-(grosterme * ndotns - nplan.Dot(temp)) / norm,
-                         nplan,
-                         grosterme / norm,
-                         ns,
-                         -1. / norm,
-                         temp);
-
-    dnw.SetLinearForm(secmember(1), resulu, secmember(2), resulv, dnw);
-    ns.SetLinearForm(ndotns / norm, nplan, -1. / norm, ns);
-
-    dn2w.SetLinearForm(ray, dnw, -1., tgrst, tgs);
-    norm = resul.Magnitude();
-    dn2w.Divide(norm);
-    ns2 = -resul.Normalized();
-    dn2w.SetLinearForm(ns2.Dot(dn2w), ns2, -1., dn2w);
-  }
-  else
-  {
-    ns.SetLinearForm(ndotns / norm, nplan, -1. / norm, ns);
-    ns2 = -resul.Normalized();
+    tgs.SetLinearForm(secmember(1), aBall.Su, secmember(2), aBall.Sv);
+    tgrst                 = secmember(3) * aBall.T;
+    const gp_Vec aDNormal = secmember(1) * aBall.Nu + secmember(2) * aBall.Nv;
+    tgct                  = tgs + ray * aDNormal;
+    dnw                   = aDNormal * (-ray / aRadius);
+    const gp_Vec aDToQ    = tgrst - tgct;
+    dn2w                  = (aDToQ - ns2 * ns2.Dot(aDToQ)) / aToQNorm;
   }
 
   // Tops 2D
-
   Poles2d(Poles2d.Lower()).SetCoord(sol(1), sol(2));
   Poles2d(Poles2d.Upper()).SetCoord(pt2drst.X(), pt2drst.Y());
   if (!istgt)
   {
     DPoles2d(Poles2d.Lower()).SetCoord(secmember(1), secmember(2));
+    gp_Pnt bid;
+    gp_Vec d1urst, d1vrst;
     surfrst->D1(pt2drst.X(), pt2drst.Y(), bid, d1urst, d1vrst);
     double a, b;
     t3dto2d(a, b, tgrst, d1urst, d1vrst);
@@ -1034,26 +870,12 @@ bool BRepBlend_SurfRstConstRad::Section(const Blend_Point&            P,
     return (!istgt);
   }
 
-  // Case of the circle
-  Center.SetXYZ(pts.XYZ() + ray * ns.XYZ());
-  if (!istgt)
-  {
-    tgct = tgs.Added(ray * dnw);
-  }
-
-  if (ray > 0.)
-  {
-    ns.Reverse();
-    if (!istgt)
-    {
-      dnw.Reverse();
-    }
-  }
-  if (choix % 2 != 0)
-  {
-    nplan.Reverse();
-    dnplan.Reverse();
-  }
+  // Case of the circle: in the plane of its radii, turned with the guide as the sides turn it
+  const gp_Vec      aGuide  = choix % 2 != 0 ? -nplan : nplan;
+  const gp_Vec      aDGuide = choix % 2 != 0 ? -dnplan : dnplan;
+  const gp_Vec      aD[2]   = {dnw, dn2w};
+  const CirclePlane aPlane =
+    CirclePlaneOf(ns, ns2, istgt ? nullptr : aD, nullptr, {aGuide, aDGuide, {}});
   if (!istgt && !mySFamily.IsCircle())
   {
     // a family cut at the edge: its derivatives read from the states either side, along the tangent of the state
@@ -1086,15 +908,15 @@ bool BRepBlend_SurfRstConstRad::Section(const Blend_Point&            P,
                                 ns2,
                                 dnw,
                                 dn2w,
-                                nplan,
-                                dnplan,
+                                aPlane.N,
+                                aPlane.DN,
                                 pts,
                                 ptrst,
                                 tgs,
                                 tgrst,
-                                std::abs(ray),
+                                aRadius,
                                 0,
-                                Center,
+                                aBall.C,
                                 tgct,
                                 Poles,
                                 DPoles,
@@ -1102,24 +924,21 @@ bool BRepBlend_SurfRstConstRad::Section(const Blend_Point&            P,
                                 DWeights,
                                 &contacts);
   }
-  else
-  {
-    BlendFunc_SectionContacts contacts0;
-    contacts0.First = {surf.get(), sol(1), sol(2), 0.0, 0.0, 0.0, 0.0};
-    BlendFunc::SectionOf(mySFamily,
-                         myTConv,
-                         ns,
-                         ns2,
-                         nplan,
-                         pts,
-                         ptrst,
-                         std::abs(ray),
-                         Center,
-                         Poles,
-                         Weights,
-                         &contacts0);
-    return false;
-  }
+  BlendFunc_SectionContacts contacts0;
+  contacts0.First = {surf.get(), sol(1), sol(2), 0.0, 0.0, 0.0, 0.0};
+  BlendFunc::SectionOf(mySFamily,
+                       myTConv,
+                       ns,
+                       ns2,
+                       aPlane.N,
+                       pts,
+                       ptrst,
+                       aRadius,
+                       aBall.C,
+                       Poles,
+                       Weights,
+                       &contacts0);
+  return false;
 }
 
 //=================================================================================================

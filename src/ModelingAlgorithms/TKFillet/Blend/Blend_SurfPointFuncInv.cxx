@@ -22,3 +22,7 @@ int Blend_SurfPointFuncInv::NbVariables() const
 {
   return 3;
 }
+
+//=================================================================================================
+
+void Blend_SurfPointFuncInv::SetTangent(const gp_Vec&) {}

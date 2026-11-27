@@ -1232,10 +1232,15 @@ bool BRepBlend_SurfRstLineBuilder::Recadre(Blend_SurfPointFuncInv&         FinvP
   {
     wpoint = lastrst;
   }
-  p2drst          = rst->Value(wpoint);
-  gp_Pnt thepoint = surf2->Value(p2drst.X(), p2drst.Y());
+  gp_Vec2d d2rst;
+  rst->D1(wpoint, p2drst, d2rst);
+  gp_Pnt thepoint;
+  gp_Vec d1u2, d1v2;
+  surf2->D1(p2drst.X(), p2drst.Y(), thepoint, d1u2, d1v2);
 
   FinvP.Set(thepoint);
+  // the tangent of the restriction there, for a ball passing through the point nearest its centre
+  FinvP.SetTangent(d2rst.X() * d1u2 + d2rst.Y() * d1v2);
   math_Vector toler(1, 3), infb(1, 3), supb(1, 3);
   FinvP.GetTolerance(toler, tolpoint3d);
   FinvP.GetBounds(infb, supb);
