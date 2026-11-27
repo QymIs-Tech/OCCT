@@ -609,6 +609,14 @@ public: //! @name Public methods to build the splits
 
 private: //! @name private methods performing the job
 private: //! @name Intersection and post-treatment of edges
+  //! The untrimmed edge theE is a trim of, or theE itself when theE is no known trim: an edge of a
+  //! split the full mode heals beside a bevel narrower than the wall.
+  const TopoDS_Shape& UntrimmedOf(const TopoDS_Shape& theE) const
+  {
+    const TopoDS_Shape* anInf = myETrimEInf->Seek(theE);
+    return anInf != nullptr ? *anInf : theE;
+  }
+
   //! Intersection of the trimmed edges among themselves
   void IntersectTrimmedEdges(const Message_ProgressRange& theRange);
 
@@ -6060,8 +6068,7 @@ void BRepOffset_BuildOffsetFaces::IntersectFaces(
     for (; aExpF.More(); aExpF.Next())
     {
       // a split of no offset face known (a face the healing of a narrow bevel made) is not counted:
-      // read unguarded, its lookup threw and ended the whole offset (an outline rounded R1/R3 with
-      // a foot bevelled 1, walled 2)
+      // it is no face of the offset (an outline rounded R1/R3 with a foot bevelled 1, walled 2)
       if (const TopoDS_Shape* pFIm = aDMFImF.Seek(aExpF.Current()))
       {
         aMFArt.Add(*pFIm);
@@ -6652,7 +6659,7 @@ void BRepOffset_BuildOffsetFaces::PrepareFacesForIntersection(
         AppendToList(*pLF, aF);
         //
         // save connection to untrimmed edge
-        const TopoDS_Shape&             aEInf   = myETrimEInf->Find(aE);
+        const TopoDS_Shape&             aEInf   = UntrimmedOf(aE);
         NCollection_List<TopoDS_Shape>* pLETrim = theMEInfETrim.ChangeSeek(aEInf);
         if (!pLETrim)
         {
