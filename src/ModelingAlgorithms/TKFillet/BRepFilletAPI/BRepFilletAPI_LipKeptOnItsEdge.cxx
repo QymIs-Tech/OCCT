@@ -434,16 +434,24 @@ bool BRepFilletAPI_LipKeptOnItsEdge::Lay(const TopoDS_Shape&      theBody,
   {
     return false;
   }
-  // the coplanar pieces merged; a face the pieces do not touch keeps its edges as they were
+  // the coplanar pieces merged across the seams between the pieces alone: every edge of the body
+  // and its images is kept, so two faces of the body coplanar across an edge of their own stay two
+  // (a body split at z 7.1 had its front and its end merged across that edge)
   ShapeUpgrade_UnifySameDomain aFaces(aCut.Shape(), false, true, true);
-  for (TopExp_Explorer anExp(theBody, TopAbs_FACE); anExp.More(); anExp.Next())
+  for (TopExp_Explorer anEdge(theBody, TopAbs_EDGE); anEdge.More(); anEdge.Next())
   {
-    if (!aCut.IsDeleted(anExp.Current()) && aCut.Modified(anExp.Current()).IsEmpty())
+    if (aCut.IsDeleted(anEdge.Current()))
     {
-      for (TopExp_Explorer anEdge(anExp.Current(), TopAbs_EDGE); anEdge.More(); anEdge.Next())
-      {
-        aFaces.KeepShape(anEdge.Current());
-      }
+      continue;
+    }
+    const NCollection_List<TopoDS_Shape>& anImages = aCut.Modified(anEdge.Current());
+    if (anImages.IsEmpty())
+    {
+      aFaces.KeepShape(anEdge.Current());
+    }
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(anImages); anIt.More(); anIt.Next())
+    {
+      aFaces.KeepShape(anIt.Value());
     }
   }
   aFaces.Build();
@@ -461,6 +469,30 @@ bool BRepFilletAPI_LipKeptOnItsEdge::Lay(const TopoDS_Shape&      theBody,
   if (aSolids != 1 || aShells != 1 || !BRepCheck_Analyzer(aShape).IsValid())
   {
     return false;
+  }
+  // the result takes off what the pieces hold of the body, no more and no less: a boolean that
+  // dropped a thin piece or kept a sliver (a lip nearly as wide as the radius) is not laid
+  {
+    const auto aVolume = [](const TopoDS_Shape& theShape) {
+      GProp_GProps aProps;
+      BRepGProp::VolumeProperties(theShape, aProps);
+      return aProps.Mass();
+    };
+    double aTaken = 0.0;
+    for (const TopoDS_Shape& aPiece : {aDeep, aTurn, aKink, anAlong})
+    {
+      BRepAlgoAPI_Common aHeld(theBody, aPiece);
+      if (!aHeld.IsDone() || aHeld.HasErrors())
+      {
+        return false;
+      }
+      aTaken += aVolume(aHeld.Shape());
+    }
+    const double aBody = aVolume(theBody);
+    if (std::abs(aBody - aVolume(aShape) - aTaken) > THE_MODEL_SHARE * std::abs(aBody))
+    {
+      return false;
+    }
   }
   // the history: each face of the body through the cut and the merge; the spine generates the
   // faces made of the round faces of the pieces

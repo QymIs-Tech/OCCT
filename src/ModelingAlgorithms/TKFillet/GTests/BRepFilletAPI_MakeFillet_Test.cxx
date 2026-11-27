@@ -2981,6 +2981,9 @@ TEST(BRepFilletAPI_MakeFilletTest, FilletKeptOnItsEdgePastTheStepOfALipRollsOnAl
         aFillet.Build();
         ASSERT_TRUE(aFillet.IsDone())
           << "w " << w << (isDeepFirst ? ", deep first" : ", shallow first");
+        // laid before the walk: the walk's queries answer nothing, and do not fault
+        EXPECT_EQ(aFillet.NbSurfaces(), 0);
+        EXPECT_TRUE(aFillet.NewFaces(1).IsEmpty());
         const TopoDS_Shape& aResult = aFillet.Shape();
         EXPECT_TRUE(BRepCheck_Analyzer(aResult).IsValid()) << "w " << w;
         GProp_GProps aProps;

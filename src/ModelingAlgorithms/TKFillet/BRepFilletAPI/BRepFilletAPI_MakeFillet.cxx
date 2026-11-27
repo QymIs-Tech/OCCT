@@ -18,6 +18,7 @@
 
 #include <BRepFilletAPI_MadeAFace.hxx>
 #include <BRepFilletAPI_LipKeptOnItsEdge.hxx>
+#include <Standard_ErrorHandler.hxx>
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -1318,6 +1319,28 @@ bool BRepFilletAPI_MakeFillet::ComposeAcrossTheCrossing()
 
 //=================================================================================================
 
+//! The lip laid (BRepFilletAPI_LipKeptOnItsEdge::Lay); a fault of the kernel on the way is no lay,
+//! and the walk runs as before, which built these bodies before the lay was laid ahead of it.
+static bool LaidAsALip(const TopoDS_Shape&      theBody,
+                       const TopoDS_Edge&       theSpine,
+                       const double             theR,
+                       BRepFilletAPI_LaidShape& theLaid)
+{
+  try
+  {
+    OCC_CATCH_SIGNALS
+    if (BRepFilletAPI_LipKeptOnItsEdge::Lay(theBody, theSpine, theR, theLaid))
+    {
+      return true;
+    }
+  }
+  catch (const Standard_Failure&)
+  {
+  }
+  theLaid.Clear();
+  return false;
+}
+
 void BRepFilletAPI_MakeFillet::Build(const Message_ProgressRange& theRange)
 {
   myLaid.Clear();
@@ -1328,7 +1351,7 @@ void BRepFilletAPI_MakeFillet::Build(const Message_ProgressRange& theRange)
   if (myLaysOtherwise == LaysOtherwise::Yes && myBuilder.CornerSetback() <= 0.0 && NbContours() == 1
       && NbEdges(1) == 1 && IsConstant(1)
       && myBuilder.OverflowOf(myBuilder.Value(1)) == ChFi3d_KeepEdge
-      && BRepFilletAPI_LipKeptOnItsEdge::Lay(myBody, Edge(1, 1), Radius(1), myLaid))
+      && LaidAsALip(myBody, Edge(1, 1), Radius(1), myLaid))
   {
     Done();
     myShape = myLaid.Shape();
@@ -1401,6 +1424,13 @@ void BRepFilletAPI_MakeFillet::Reset()
 
 int BRepFilletAPI_MakeFillet::NbSurfaces() const
 {
+  // a result laid otherwise holds no surface of the walk: laid before it, there is no data
+  // structure to ask at all (the lip kept on its edge)
+  if (myLaid.IsLaid() || myBuilder.Builder().IsNull()
+      || myBuilder.Builder()->DataStructure().IsNull())
+  {
+    return 0;
+  }
   return (myBuilder.Builder()->DataStructure())->NbSurfaces();
 }
 
@@ -1410,6 +1440,10 @@ const NCollection_List<TopoDS_Shape>& BRepFilletAPI_MakeFillet::NewFaces(const i
 {
   // the faces as the result holds them: a flat face laid on its plane is given as laid
   myNewFaces.Clear();
+  if (myLaid.IsLaid() || myBuilder.Builder().IsNull())
+  {
+    return myNewFaces;
+  }
   for (NCollection_List<TopoDS_Shape>::Iterator anIt(myBuilder.Builder()->NewFaces(I)); anIt.More();
        anIt.Next())
   {
@@ -1528,6 +1562,10 @@ int BRepFilletAPI_MakeFillet::FaultyContour(const int I) const
 
 int BRepFilletAPI_MakeFillet::NbComputedSurfaces(const int IC) const
 {
+  if (myLaid.IsLaid())
+  {
+    return 0;
+  }
   return myBuilder.NbComputedSurfaces(IC);
 }
 
