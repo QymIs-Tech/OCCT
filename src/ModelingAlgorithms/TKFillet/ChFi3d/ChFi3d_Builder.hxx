@@ -76,7 +76,7 @@ class Geom2d_Curve;
 //! the face laid on the extended surface, the face it extends, the face beyond the edge, and the
 //! point the side ran off Face at on Edge - not on an arc where the side ran into Beyond as an
 //! obstacle, on an arc where it ran off past a wall while its other side went on over a tangent
-//! edge.
+//! edge - and the spine of the blend.
 struct ChFi3d_Overflowed
 {
   TopoDS_Face        Extended;
@@ -84,6 +84,17 @@ struct ChFi3d_Overflowed
   TopoDS_Face        Beyond;
   TopoDS_Edge        Edge;
   ChFiDS_CommonPoint RunOff;
+  //! The spine of the blend whose side it is.
+  occ::handle<ChFiDS_Spine> Spine;
+};
+
+//! What a side does where it runs off its face onto a wall not tangent to it while the other side
+//! goes on over a tangent edge: walks on its face extended and is cut by the wall afterwards, or
+//! ends as the walk ends it.
+enum class ChFi3d_RunOff
+{
+  OntoTheFaceExtended,
+  AsTheWalkEnds
 };
 
 class ChFi3d_Builder
@@ -230,6 +241,18 @@ public:
   //! What the blend along theSpine does where its contact runs off its face: the mode set for an
   //! edge of it, else the one set for every contour.
   Standard_EXPORT ChFi3d_Overflow OverflowOf(const occ::handle<ChFiDS_Spine>& theSpine) const;
+
+  //! Sets what a side does where it runs off its face onto a wall not tangent to it while the
+  //! other side goes on over a tangent edge (ChFi3d_RunOff::OntoTheFaceExtended by default). Set
+  //! before Compute.
+  Standard_EXPORT void SetRunOff(const ChFi3d_RunOff theRunOff);
+
+  //! What a side does where it runs off its face onto a wall not tangent to it.
+  Standard_EXPORT ChFi3d_RunOff RunOff() const;
+
+  //! Whether the last Compute walked a side of the blend along theSpine on its face extended past a
+  //! wall it ran off onto.
+  Standard_EXPORT bool RanOffAWall(const occ::handle<ChFiDS_Spine>& theSpine) const;
 
   //! Whether an edge asked takes along the edges tangent to it.
   Standard_EXPORT bool TangentPropagation() const;
@@ -839,6 +862,7 @@ protected:
   NCollection_List<TCollection_AsciiString>                                         badvertexmessages;
   bool                                                                              myTangentPropagation = true;
   double                                                                            myCornerSetback = 0.0;
+  ChFi3d_RunOff myRunOff = ChFi3d_RunOff::OntoTheFaceExtended;
   ChFi3d_Overflow                                                                   myOverflow = ChFi3d_KeepEdge;
   bool                                                                        myStopped = false;
   //! The tools of the faces of the build: their UV bounds and classifiers, made once a face; a

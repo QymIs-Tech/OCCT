@@ -596,6 +596,34 @@ bool ChFi3d_Builder::TangentPropagation() const
 
 //=================================================================================================
 
+void ChFi3d_Builder::SetRunOff(const ChFi3d_RunOff theRunOff)
+{
+  myRunOff = theRunOff;
+}
+
+//=================================================================================================
+
+ChFi3d_RunOff ChFi3d_Builder::RunOff() const
+{
+  return myRunOff;
+}
+
+//=================================================================================================
+
+bool ChFi3d_Builder::RanOffAWall(const occ::handle<ChFiDS_Spine>& theSpine) const
+{
+  for (NCollection_List<ChFi3d_Overflowed>::Iterator anIt(myOverflowed); anIt.More(); anIt.Next())
+  {
+    if (anIt.Value().RunOff.IsOnArc() && anIt.Value().Spine == theSpine)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+//=================================================================================================
+
 TopoDS_Edge ChFi3d_Builder::AskEdge(const TopoDS_Edge& E)
 {
   NCollection_List<TopoDS_Shape> aTaken;

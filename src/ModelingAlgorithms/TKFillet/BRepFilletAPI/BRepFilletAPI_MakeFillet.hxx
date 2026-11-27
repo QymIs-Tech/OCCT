@@ -475,6 +475,20 @@ private:
   //! that is refused too or a contour is of a radius that varies.
   bool LayOnSurfaceWhereTheEdgeCannot(const Message_ProgressRange& theRange);
 
+  //! THE CONTOURS REFUSED WHERE A SIDE WALKED ON ITS FACE EXTENDED PAST A WALL IT RAN OFF ONTO
+  //! (ChFi3d_Builder::RanOffAWall), every contour built afresh through theRange with such a side
+  //! ended as the walk ends it: the result and its history laid from that build; false where no
+  //! contour refused ran off a wall, a contour is of a radius that varies, or that build is refused
+  //! too.
+  bool WalkAsItEndsWhereRunningOffFails(const Message_ProgressRange& theRange);
+
+  //! The result laid (myLaid) taken as the result of this fillet: done, its faces mapped.
+  void TakeTheLaid();
+
+  //! The result of thePart, built afresh on the body of this fillet, laid as the result of this
+  //! one with its history: each face, edge and vertex of the body bound to what thePart made of it.
+  void TakeLaid(BRepFilletAPI_MakeFillet& thePart);
+
   //! thePart given the settings and the contours of this fillet, but contour theLeft (0: none),
   //! the contours of theOnSurface kept on their surfaces.
   void CopyInto(BRepFilletAPI_MakeFillet&   thePart,

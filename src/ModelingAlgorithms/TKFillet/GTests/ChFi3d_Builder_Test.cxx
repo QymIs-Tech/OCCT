@@ -66,6 +66,7 @@
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Edge.hxx>
+#include <TopoDS_Iterator.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Vertex.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
@@ -80,6 +81,31 @@
 
 namespace
 {
+//! A sample not distributed read from the folder QYM_BLEND_SAMPLES names: the shape, or why it is
+//! not at hand (the test is then passed over).
+struct Sample
+{
+  TopoDS_Shape Shape;
+  std::string  Missing;
+};
+
+//! The sample theName read from the folder QYM_BLEND_SAMPLES names.
+Sample ReadSample(const char* theName)
+{
+  const char* aFolder = std::getenv("QYM_BLEND_SAMPLES");
+  if (aFolder == nullptr)
+  {
+    return Sample{TopoDS_Shape(), "PASSED OVER: QYM_BLEND_SAMPLES names no folder of samples"};
+  }
+  Sample       aSample;
+  BRep_Builder aBuilder;
+  if (!BRepTools::Read(aSample.Shape, (std::string(aFolder) + "/" + theName).c_str(), aBuilder))
+  {
+    aSample.Missing = std::string("PASSED OVER: no ") + theName + " among the samples";
+  }
+  return aSample;
+}
+
 //! The volume of a shape.
 double Volume(const TopoDS_Shape& theShape)
 {
@@ -953,6 +979,38 @@ TEST(ChFi3d_BuilderTest, EatenFaceCellsOfTheMatrixBuildExactOrRefuse)
   EXPECT_NEAR(Volume(aTwo.Shape()), 1000.0 - 2 * 25 * s * 10, 1.e-4);
 }
 
+// The 22 edges where the blades of a fan meet its hub, rounded R1 at once: a side on a blade runs
+// off it onto the blade's top while the side on the hub goes on over a tangent edge. Walked on its
+// face extended past that wall, 10 of the 20 contours are refused (WalkingFailure) where the walk
+// of OCCT 8.0.1 builds them all; built again ended as the walk ends them, the body is sound and
+// holds 13375.2064 mm^3 (the walk of OCCT 8.0.1 13375.0467). The body is a sample not distributed:
+// read from the folder QYM_BLEND_SAMPLES names (a compound of the body and of the edges), the test
+// is passed over without it.
+TEST(ChFi3d_BuilderTest, TheBladesOfAFanRoundedIntoItsHubAreBuiltWhereASideRunsOffOntoABladeTop)
+{
+  const Sample aRead = ReadSample("cooler-blades-r1.brp");
+  if (!aRead.Missing.empty())
+  {
+    GTEST_SKIP() << aRead.Missing;
+  }
+  const TopoDS_Shape aSample = aRead.Shape;
+  TopoDS_Iterator    aPart(aSample);
+  const TopoDS_Shape aBody = aPart.Value();
+  aPart.Next();
+  BRepFilletAPI_MakeFillet aFillet(aBody);
+  int                      anAsked = 0;
+  for (TopoDS_Iterator anEdge(aPart.Value()); anEdge.More(); anEdge.Next(), ++anAsked)
+  {
+    aFillet.Add(1.0, TopoDS::Edge(anEdge.Value()));
+  }
+  ASSERT_EQ(anAsked, 22);
+  aFillet.Build();
+  ASSERT_TRUE(aFillet.IsDone()) << aFillet.NbFaultyContours() << " of " << aFillet.NbContours()
+                                << " contours refused";
+  EXPECT_TRUE(BRepCheck_Analyzer(aFillet.Shape()).IsValid());
+  EXPECT_NEAR(Volume(aFillet.Shape()), 13375.2064, 1.e-3);
+}
+
 // Two sets of edges apart, rounded together, are refused with what failed named within what was
 // asked: the body of FreeCAD issue 33432, the four edges of two of its eight like plane faces
 // rounded R1 at once (each face alone builds), crossed at the corners of the sets - the contours
@@ -962,17 +1020,12 @@ TEST(ChFi3d_BuilderTest, EatenFaceCellsOfTheMatrixBuildExactOrRefuse)
 // the test is passed over without it.
 TEST(ChFi3d_BuilderTest, SetsApartRoundedTogetherNameWhatFailedWithinTheCount)
 {
-  const char* aFolder = std::getenv("QYM_BLEND_SAMPLES");
-  if (aFolder == nullptr)
+  const Sample aRead = ReadSample("fc33432.brp");
+  if (!aRead.Missing.empty())
   {
-    GTEST_SKIP() << "PASSED OVER: QYM_BLEND_SAMPLES names no folder of samples";
+    GTEST_SKIP() << aRead.Missing;
   }
-  TopoDS_Shape aBody;
-  BRep_Builder aBuilder;
-  if (!BRepTools::Read(aBody, (std::string(aFolder) + "/fc33432.brp").c_str(), aBuilder))
-  {
-    GTEST_SKIP() << "PASSED OVER: no fc33432.brp among the samples";
-  }
+  const TopoDS_Shape                                            aBody = aRead.Shape;
   NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aFaces;
   TopExp::MapShapes(aBody, TopAbs_FACE, aFaces);
   ASSERT_GE(aFaces.Extent(), 10);
@@ -1012,17 +1065,12 @@ TEST(ChFi3d_BuilderTest, SetsApartRoundedTogetherNameWhatFailedWithinTheCount)
 // together, every contour named, while each set alone builds.
 TEST(ChFi3d_BuilderTest, SetsApartRoundedTogetherBuildAsEachAlone)
 {
-  const char* aFolder = std::getenv("QYM_BLEND_SAMPLES");
-  if (aFolder == nullptr)
+  const Sample aRead = ReadSample("fc33432.brp");
+  if (!aRead.Missing.empty())
   {
-    GTEST_SKIP() << "PASSED OVER: QYM_BLEND_SAMPLES names no folder of samples";
+    GTEST_SKIP() << aRead.Missing;
   }
-  TopoDS_Shape aBody;
-  BRep_Builder aBuilder;
-  if (!BRepTools::Read(aBody, (std::string(aFolder) + "/fc33432.brp").c_str(), aBuilder))
-  {
-    GTEST_SKIP() << "PASSED OVER: no fc33432.brp among the samples";
-  }
+  const TopoDS_Shape                                            aBody = aRead.Shape;
   NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aFaces;
   TopExp::MapShapes(aBody, TopAbs_FACE, aFaces);
   ASSERT_GE(aFaces.Extent(), 10);

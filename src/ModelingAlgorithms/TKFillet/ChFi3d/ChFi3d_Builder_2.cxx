@@ -1438,14 +1438,15 @@ bool ChFi3d_Builder::StartSol(
           {
             anOtherPassesOn = true;
           }
-          if (anOtherPassesOn && !aWall.IsNull() && !anOnF.IsNull()
-              && !ChFi3d::IsTangentFaces(anArcE, F, aWall))
+          if (myRunOff == ChFi3d_RunOff::OntoTheFaceExtended && anOtherPassesOn && !aWall.IsNull()
+              && !anOnF.IsNull() && !ChFi3d::IsTangentFaces(anArcE, F, aWall))
           {
             const TopoDS_Face anExtended = ChFi3d_ExtendedFace(F);
             if (!anExtended.IsNull())
             {
               // the point it ran off at, copied before the surface data holds the walked one
-              myOverflowed.Append(ChFi3d_Overflowed{anExtended, F, aWall, anArcE, aCommonPoint});
+              myOverflowed.Append(
+                ChFi3d_Overflowed{anExtended, F, aWall, anArcE, aCommonPoint, Spine});
               const int anI = myDS->ChangeDS().AddShape(anExtended);
               if (ons == 1)
               {
@@ -1782,7 +1783,7 @@ bool ChFi3d_Builder::StartSol(
         {
           c1obstacle = false;
           myOverflowed.Append(
-            ChFi3d_Overflowed{anExtended, F, Fv, anArcEdge, ChFiDS_CommonPoint()});
+            ChFi3d_Overflowed{anExtended, F, Fv, anArcEdge, ChFiDS_CommonPoint(), Spine});
           HS->Initialize(anExtended);
           W    = aCommonPoint.ParameterOnArc();
           pons = ChFi3d_InPeriodOf(anExtended, aPCurve->Value(W));

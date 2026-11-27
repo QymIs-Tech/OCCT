@@ -1314,24 +1314,31 @@ void BRepFilletAPI_MakeFillet::Build(const Message_ProgressRange& theRange)
       && myBuilder.OverflowOf(myBuilder.Value(1)) == ChFi3d_KeepEdge
       && LaidAsALip(myBody, Edge(1, 1), Radius(1), myLaid))
   {
-    Done();
-    myShape = myLaid.Shape();
-    for (TopExp_Explorer ex(myShape, TopAbs_FACE); ex.More(); ex.Next())
-    {
-      myMap.Add(ex.Current());
-    }
+    TakeTheLaid();
     return;
   }
   // the walk, and the build kept on the surface where it is refused rolled on the edge
-  Message_ProgressScope aWork(theRange, "Fillet", 2);
+  Message_ProgressScope aWork(theRange, "Fillet", 3);
   myBuilder.Compute(aWork.Next());
   // done with no face made is not done (BRepFilletAPI_MadeAFace)
   const bool isDone = myBuilder.IsDone() && BRepFilletAPI_MadeAFace(myBuilder, myBody);
+  // A CONTOUR REFUSED WHERE A SIDE WALKED ON ITS FACE EXTENDED PAST A WALL IT RAN OFF ONTO: built
+  // again ended as the walk ends it. The 22 edges of the blades of a fan into its hub, rounded R1,
+  // the side on a blade running off it onto the blade's top while the side on the hub goes on over
+  // a tangent edge: walked on, 10 of 20 contours are refused (WalkingFailure); ended as the walk
+  // ends them, all build sound (13375.2064 mm^3; the walk of OCCT 8.0.1 13375.0467). An edge
+  // between the rounded feet of two bosses builds walked on and is not built again
+  if (!isDone && !IsStopped() && myLaysOtherwise == LaysOtherwise::Yes
+      && WalkAsItEndsWhereRunningOffFails(aWork.Next()))
+  {
+    TakeTheLaid();
+    return;
+  }
   // EVERY EDGE OF A BOX AT HALF ITS LEAST SIDE, refused by the walk where a face is eaten to a
   // point, is the box swept by a ball, laid directly
   // laid otherwise only in a build its caller asked for, not in a part of a composition, and with
   // no corner set back
-  if (!isDone && !myBuilder.IsStopped() && myLaysOtherwise == LaysOtherwise::Yes
+  if (!isDone && !IsStopped() && myLaysOtherwise == LaysOtherwise::Yes
       && myBuilder.CornerSetback() <= 0.0)
   {
     const double aRadius = OneRadiusOnEveryEdge();
@@ -1350,24 +1357,14 @@ void BRepFilletAPI_MakeFillet::Build(const Message_ProgressRange& theRange)
             && BRepFilletAPI_RoundedBox::Lay(myBody, aRadius, Precision::Confusion(), myLaid))
         || ComposeAcrossTheCrossing())
     {
-      Done();
-      myShape = myLaid.Shape();
-      for (TopExp_Explorer ex(myShape, TopAbs_FACE); ex.More(); ex.Next())
-      {
-        myMap.Add(ex.Current());
-      }
+      TakeTheLaid();
       return;
     }
   }
   if (!isDone && !IsStopped() && myLaysOtherwise == LaysOtherwise::Yes
       && LayOnSurfaceWhereTheEdgeCannot(aWork.Next()))
   {
-    Done();
-    myShape = myLaid.Shape();
-    for (TopExp_Explorer ex(myShape, TopAbs_FACE); ex.More(); ex.Next())
-    {
-      myMap.Add(ex.Current());
-    }
+    TakeTheLaid();
     return;
   }
   if (isDone)
@@ -1442,12 +1439,39 @@ bool BRepFilletAPI_MakeFillet::LayOnSurfaceWhereTheEdgeCannot(const Message_Prog
   {
     return false;
   }
+  TakeLaid(aPart);
+  for (int anIC = 1; anIC <= NbContours(); ++anIC)
+  {
+    if (anOnSurface.Contains(anIC) || aPart.IsLaidOnSurface(aPart.Contour(Edge(anIC, 1))))
+    {
+      myLaidOnSurface.Add(anIC);
+    }
+  }
+  return true;
+}
+
+//=================================================================================================
+
+void BRepFilletAPI_MakeFillet::TakeTheLaid()
+{
+  Done();
+  myShape = myLaid.Shape();
+  for (TopExp_Explorer ex(myShape, TopAbs_FACE); ex.More(); ex.Next())
+  {
+    myMap.Add(ex.Current());
+  }
+}
+
+//=================================================================================================
+
+void BRepFilletAPI_MakeFillet::TakeLaid(BRepFilletAPI_MakeFillet& thePart)
+{
   BRepFilletAPI_LaidShape aLaid;
-  aLaid.Lay(aPart.Shape());
+  aLaid.Lay(thePart.Shape());
   for (TopExp_Explorer anExp(myBody, TopAbs_FACE); anExp.More(); anExp.Next())
   {
-    NCollection_List<TopoDS_Shape> anImages = aPart.Modified(anExp.Current());
-    if (anImages.IsEmpty() && !aPart.IsDeleted(anExp.Current()))
+    NCollection_List<TopoDS_Shape> anImages = thePart.Modified(anExp.Current());
+    if (anImages.IsEmpty() && !thePart.IsDeleted(anExp.Current()))
     {
       anImages.Append(anExp.Current());
     }
@@ -1462,7 +1486,7 @@ bool BRepFilletAPI_MakeFillet::LayOnSurfaceWhereTheEdgeCannot(const Message_Prog
       {
         continue;
       }
-      const NCollection_List<TopoDS_Shape> aGenerated = aPart.Generated(anExp.Current());
+      const NCollection_List<TopoDS_Shape> aGenerated = thePart.Generated(anExp.Current());
       if (!aGenerated.IsEmpty())
       {
         aLaid.Bind(anExp.Current(), aGenerated);
@@ -1470,9 +1494,53 @@ bool BRepFilletAPI_MakeFillet::LayOnSurfaceWhereTheEdgeCannot(const Message_Prog
     }
   }
   myLaid = aLaid;
+}
+
+//=================================================================================================
+
+bool BRepFilletAPI_MakeFillet::WalkAsItEndsWhereRunningOffFails(
+  const Message_ProgressRange& theRange)
+{
+  // only where a contour refused is one whose side ran off a wall: a refusal of another contour is
+  // left to the ways after this one
+  bool isRanOffRefused = false;
+  for (int k = 1; k <= myBuilder.NbFaultyContours(); ++k)
+  {
+    const int anIC = myBuilder.FaultyContour(k);
+    isRanOffRefused =
+      isRanOffRefused
+      || (anIC >= 1 && anIC <= NbContours() && myBuilder.RanOffAWall(myBuilder.Value(anIC)));
+  }
+  if (!isRanOffRefused)
+  {
+    return false;
+  }
+  // every contour is built again at its one radius (CopyInto)
   for (int anIC = 1; anIC <= NbContours(); ++anIC)
   {
-    if (anOnSurface.Contains(anIC) || aPart.IsLaidOnSurface(aPart.Contour(Edge(anIC, 1))))
+    if (!IsConstant(anIC))
+    {
+      return false;
+    }
+  }
+  // built afresh, every contour as asked, each side that runs off onto a wall ended as the walk
+  // ends it
+  BRepFilletAPI_MakeFillet aPart(myBody, GetFilletShape());
+  CopyInto(aPart, 0, NCollection_Map<int>());
+  aPart.myBuilder.SetRunOff(ChFi3d_RunOff::AsTheWalkEnds);
+  aPart.Build(theRange);
+  if (aPart.IsStopped())
+  {
+    myStoppedLaying = true;
+  }
+  if (!aPart.IsDone())
+  {
+    return false;
+  }
+  TakeLaid(aPart);
+  for (int anIC = 1; anIC <= NbContours(); ++anIC)
+  {
+    if (aPart.IsLaidOnSurface(aPart.Contour(Edge(anIC, 1))))
     {
       myLaidOnSurface.Add(anIC);
     }
@@ -1488,6 +1556,7 @@ void BRepFilletAPI_MakeFillet::CopyInto(BRepFilletAPI_MakeFillet&   thePart,
 {
   thePart.SetTangentPropagation(myBuilder.TangentPropagation());
   thePart.SetOverflow(myBuilder.Overflow());
+  thePart.myBuilder.SetRunOff(myBuilder.RunOff());
   if (myBuilder.CornerSetback() > 0.0)
   {
     thePart.SetCornerSetback(myBuilder.CornerSetback());
