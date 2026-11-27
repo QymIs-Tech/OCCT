@@ -48,11 +48,11 @@
 #include <TopoDS_Shell.hxx>
 #include <TopoDS_Solid.hxx>
 #include <TopoDS_Wire.hxx>
-#include <math_Gauss.hxx>
 #include <math_Matrix.hxx>
 #include <math_Vector.hxx>
 
 #include <algorithm>
+#include <cstddef>
 #include <cmath>
 #include <new>
 #include <vector>
@@ -354,52 +354,213 @@ struct Row
   double              Weight = 1.0;
 };
 
-//! The normal equations of the rows, accumulated row by row.
+//! The normal equations of the rows, solved sparse: a row holds a few dozen unknowns of one piece
+//! or of two beside a seam, so the unknowns are put in the reverse Cuthill-McKee order and the
+//! equations factored by Cholesky within their envelope: 0.13 s for the 1764 unknowns of a corner
+//! of three pieces and 0.71 s for the 3528 of one set back 3, against 2.0 s and 17.7 s by dense LU.
+//! The smoothing of 1e-6 leaves directions all but free, which the two solve differently: |dk| R
+//! across the borders 2.28e-2 against 2.13e-2 set back 3, 2.9e-4 against 4.1e-4 on legs 0.3.
 class Normal
 {
+  //! the smallest pivot taken, the one below which the dense LU refused
+  static constexpr double THE_PIVOT = 1.0e-20;
+
 public:
   explicit Normal(const int theUnknowns)
-      : myA(1, theUnknowns, 1, theUnknowns, 0.0),
-        myB(1, theUnknowns, 0.0)
+      : myN(theUnknowns),
+        myRowsOf(static_cast<size_t>(theUnknowns))
   {
   }
 
   void Add(const Row& theRow)
   {
-    const double aW2 = theRow.Weight * theRow.Weight;
-    for (size_t p = 0; p < theRow.Unknowns.size(); ++p)
+    for (const int anUnknown : theRow.Unknowns)
     {
-      myB(theRow.Unknowns[p] + 1) += aW2 * theRow.Values[p] * theRow.Rhs;
-      for (size_t q = 0; q < theRow.Unknowns.size(); ++q)
-      {
-        myA(theRow.Unknowns[p] + 1, theRow.Unknowns[q] + 1) += aW2 * theRow.Values[p] * theRow.Values[q];
-      }
+      myRowsOf[static_cast<size_t>(anUnknown)].push_back(static_cast<int>(myRows.size()));
     }
+    myRows.push_back(theRow);
   }
 
   bool Solve(math_Vector& theX) const
   {
-    // by LU: 1.93 s for the 1764 unknowns of a corner of three pieces against 4.05 s by LDL^T,
-    // which also forms the whole inverse
-    math_Gauss aGauss(myA);
-    if (!aGauss.IsDone())
+    const std::vector<int> anOrder = Ordered();
+    if (static_cast<int>(anOrder.size()) != myN)
     {
       return false;
     }
-    aGauss.Solve(myB, theX);
-    for (int i = theX.Lower(); i <= theX.Upper(); ++i)
+    std::vector<int> aPlace(static_cast<size_t>(myN));
+    for (int k = 0; k < myN; ++k)
     {
-      if (!std::isfinite(theX(i)))
+      aPlace[static_cast<size_t>(anOrder[static_cast<size_t>(k)])] = k;
+    }
+    // the envelope: row k of the lower triangle from its first unknown met in a row with it
+    std::vector<int> aFirst(static_cast<size_t>(myN));
+    for (int k = 0; k < myN; ++k)
+    {
+      aFirst[static_cast<size_t>(k)] = k;
+    }
+    for (const Row& aRow : myRows)
+    {
+      int aLow = myN;
+      for (const int anUnknown : aRow.Unknowns)
+      {
+        aLow = std::min(aLow, aPlace[static_cast<size_t>(anUnknown)]);
+      }
+      for (const int anUnknown : aRow.Unknowns)
+      {
+        int& aF = aFirst[static_cast<size_t>(aPlace[static_cast<size_t>(anUnknown)])];
+        aF      = std::min(aF, aLow);
+      }
+    }
+    std::vector<size_t> aStart(static_cast<size_t>(myN) + 1, 0);
+    for (int k = 0; k < myN; ++k)
+    {
+      aStart[static_cast<size_t>(k) + 1] =
+        aStart[static_cast<size_t>(k)]
+        + static_cast<size_t>(k - aFirst[static_cast<size_t>(k)] + 1);
+    }
+    // the entry (k, c), c in [aFirst[k], k]
+    const auto anAt = [&aStart, &aFirst](const int theK, const int theC) {
+      return aStart[static_cast<size_t>(theK)]
+             + static_cast<size_t>(theC - aFirst[static_cast<size_t>(theK)]);
+    };
+    std::vector<double> aL(aStart.back(), 0.0), aB(static_cast<size_t>(myN), 0.0);
+    for (const Row& aRow : myRows)
+    {
+      const double aW2 = aRow.Weight * aRow.Weight;
+      for (size_t p = 0; p < aRow.Unknowns.size(); ++p)
+      {
+        const int aP = aPlace[static_cast<size_t>(aRow.Unknowns[p])];
+        aB[static_cast<size_t>(aP)] += aW2 * aRow.Values[p] * aRow.Rhs;
+        for (size_t q = 0; q < aRow.Unknowns.size(); ++q)
+        {
+          const int aQ = aPlace[static_cast<size_t>(aRow.Unknowns[q])];
+          if (aQ <= aP)
+          {
+            aL[anAt(aP, aQ)] += aW2 * aRow.Values[p] * aRow.Values[q];
+          }
+        }
+      }
+    }
+    // Cholesky within the envelope
+    for (int i = 0; i < myN; ++i)
+    {
+      const int aFi = aFirst[static_cast<size_t>(i)];
+      for (int j = aFi; j <= i; ++j)
+      {
+        const int aFrom = std::max(aFi, aFirst[static_cast<size_t>(j)]);
+        double    aSum  = aL[anAt(i, j)];
+        for (int k = aFrom; k < j; ++k)
+        {
+          aSum -= aL[anAt(i, k)] * aL[anAt(j, k)];
+        }
+        if (j < i)
+        {
+          aL[anAt(i, j)] = aSum / aL[anAt(j, j)];
+        }
+        else if (!(aSum > THE_PIVOT))
+        {
+          // a pole the rows leave free, or not a number
+          return false;
+        }
+        else
+        {
+          aL[anAt(i, i)] = std::sqrt(aSum);
+        }
+      }
+    }
+    // L y = b, then L^T x = y
+    for (int i = 0; i < myN; ++i)
+    {
+      double aSum = aB[static_cast<size_t>(i)];
+      for (int k = aFirst[static_cast<size_t>(i)]; k < i; ++k)
+      {
+        aSum -= aL[anAt(i, k)] * aB[static_cast<size_t>(k)];
+      }
+      aB[static_cast<size_t>(i)] = aSum / aL[anAt(i, i)];
+    }
+    for (int i = myN - 1; i >= 0; --i)
+    {
+      aB[static_cast<size_t>(i)] /= aL[anAt(i, i)];
+      for (int k = aFirst[static_cast<size_t>(i)]; k < i; ++k)
+      {
+        aB[static_cast<size_t>(k)] -= aL[anAt(i, k)] * aB[static_cast<size_t>(i)];
+      }
+    }
+    for (int u = 0; u < myN; ++u)
+    {
+      const double aV = aB[static_cast<size_t>(aPlace[static_cast<size_t>(u)])];
+      if (!std::isfinite(aV))
       {
         return false;
       }
+      theX(theX.Lower() + u) = aV;
     }
     return true;
   }
 
 private:
-  math_Matrix myA;
-  math_Vector myB;
+  //! The unknowns in the reverse Cuthill-McKee order: from an unknown of the fewest rows, breadth
+  //! first through the rows they share, the neighbours of the fewest rows first, the whole
+  //! reversed; an unknown of no row is left out, and the order comes short.
+  std::vector<int> Ordered() const
+  {
+    std::vector<int>  anOrder;
+    std::vector<bool> isSeen(static_cast<size_t>(myN), false), isRowSeen(myRows.size(), false);
+    const auto        aDegree = [this](const int theU) {
+      return myRowsOf[static_cast<size_t>(theU)].size();
+    };
+    for (;;)
+    {
+      int aSeed = -1;
+      for (int u = 0; u < myN; ++u)
+      {
+        if (!isSeen[static_cast<size_t>(u)] && !myRowsOf[static_cast<size_t>(u)].empty()
+            && (aSeed < 0 || aDegree(u) < aDegree(aSeed)))
+        {
+          aSeed = u;
+        }
+      }
+      if (aSeed < 0)
+      {
+        break;
+      }
+      isSeen[static_cast<size_t>(aSeed)] = true;
+      size_t aHead                       = anOrder.size();
+      anOrder.push_back(aSeed);
+      while (aHead < anOrder.size())
+      {
+        const int    aU     = anOrder[aHead++];
+        const size_t aBegin = anOrder.size();
+        for (const int aR : myRowsOf[static_cast<size_t>(aU)])
+        {
+          if (isRowSeen[static_cast<size_t>(aR)])
+          {
+            continue;
+          }
+          isRowSeen[static_cast<size_t>(aR)] = true;
+          for (const int aV : myRows[static_cast<size_t>(aR)].Unknowns)
+          {
+            if (!isSeen[static_cast<size_t>(aV)])
+            {
+              isSeen[static_cast<size_t>(aV)] = true;
+              anOrder.push_back(aV);
+            }
+          }
+        }
+        std::sort(
+          anOrder.begin() + static_cast<std::ptrdiff_t>(aBegin),
+          anOrder.end(),
+          [&aDegree](const int theA, const int theB) { return aDegree(theA) < aDegree(theB); });
+      }
+    }
+    std::reverse(anOrder.begin(), anOrder.end());
+    return anOrder;
+  }
+
+  int                           myN;
+  std::vector<Row>              myRows;
+  std::vector<std::vector<int>> myRowsOf;
 };
 
 //! THE PIECES OF A CORNER fitted together: each to the plate through its map, its outer sides held
