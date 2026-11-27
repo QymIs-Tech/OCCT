@@ -44,6 +44,7 @@
 #include <NCollection_DataMap.hxx>
 #include <TopAbs_Orientation.hxx>
 #include <TopAbs_State.hxx>
+#include <BRepTools_ReShape.hxx>
 
 class TopOpeBRepDS_HDataStructure;
 class TopOpeBRepBuild_HBuilder;
@@ -946,6 +947,9 @@ private:
   NCollection_List<TopoDS_Shape> myGenerated;
   TopoDS_Shape                   myShapeResult;
   TopoDS_Shape                   badShape;
+  //! The flat faces of the blends laid on their planes after the build: what each face made as a
+  //! B-spline became (ChFi3d_FlatOnPlanes), read by Generated.
+  occ::handle<BRepTools_ReShape> myFlat;
 };
 
 #endif // _ChFi3d_Builder_HeaderFile

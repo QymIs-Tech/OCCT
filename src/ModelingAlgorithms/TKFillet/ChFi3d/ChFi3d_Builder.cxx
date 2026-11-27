@@ -70,6 +70,12 @@
 #include <BndLib_Add2dCurve.hxx>
 #include <NCollection_DataMap.hxx>
 #include <cstring>
+#include <BRepLib.hxx>
+#include <GeomLib_IsPlanarSurface.hxx>
+#include <Geom_BSplineSurface.hxx>
+#include <Geom_Plane.hxx>
+#include <TopoDS_Iterator.hxx>
+#include <TopoDS_Wire.hxx>
 
 #ifdef OCCT_DEBUG
   #include <OSD_Chronometer.hxx>
@@ -458,6 +464,96 @@ static std::vector<std::vector<int>> ChFi3d_PairsThatCanMeet(
     aList.erase(std::unique(aList.begin(), aList.end()), aList.end());
   }
   return aPartners;
+}
+
+//=================================================================================================
+
+//! THE FLAT FACES OF THE BLENDS LAID ON THEIR PLANES: a face of theResult on no surface of theBody
+//! whose surface is a B-spline lying in a plane within Precision::Confusion() is made again on that
+//! plane with the same edges, its normal the way the face looked, the curves of its edges on the
+//! plane laid; theReShape keeps what each became. The cap across a stopped end whose side runs
+//! along a cylinder is filled as such a B-spline: laid so, it is a plane face, as a cut across the
+//! spine is, and its area that of the section (0.253846091 of a rounding R1, the B-spline
+//! 0.254788723).
+static TopoDS_Shape ChFi3d_FlatOnPlanes(const TopoDS_Shape&                   theBody,
+                                        const TopoDS_Shape&                   theResult,
+                                        const occ::handle<BRepTools_ReShape>& theReShape)
+{
+  NCollection_Map<occ::handle<Standard_Transient>> anOwn;
+  for (TopExp_Explorer anEx(theBody, TopAbs_FACE); anEx.More(); anEx.Next())
+  {
+    anOwn.Add(BRep_Tool::Surface(TopoDS::Face(anEx.Current())));
+  }
+  bool                                                   anyLaid = false;
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aSeen;
+  for (TopExp_Explorer anEx(theResult, TopAbs_FACE); anEx.More(); anEx.Next())
+  {
+    const TopoDS_Face aFace = TopoDS::Face(anEx.Current());
+    // a face placed by a location of its own is left as it is: its wires carry that location
+    if (!aSeen.Add(aFace) || !aFace.Location().IsIdentity())
+    {
+      continue;
+    }
+    TopLoc_Location                 aLoc;
+    const occ::handle<Geom_Surface> aSurface = BRep_Tool::Surface(aFace, aLoc);
+    if (aSurface.IsNull() || anOwn.Contains(aSurface)
+        || !aSurface->IsKind(STANDARD_TYPE(Geom_BSplineSurface)))
+    {
+      continue;
+    }
+    GeomLib_IsPlanarSurface aPlanar(aSurface, Precision::Confusion());
+    if (!aPlanar.IsPlanar())
+    {
+      continue;
+    }
+    // the plane the way the surface's own normal looks at its middle
+    double aU1, aU2, aV1, aV2;
+    aSurface->Bounds(aU1, aU2, aV1, aV2);
+    gp_Pnt aMid;
+    gp_Vec aDU, aDV;
+    aSurface->D1(0.5 * (aU1 + aU2), 0.5 * (aV1 + aV2), aMid, aDU, aDV);
+    const gp_Vec aNormal = aDU.Crossed(aDV);
+    if (aNormal.Magnitude() < gp::Resolution())
+    {
+      continue;
+    }
+    gp_Pln aPlane = aPlanar.Plan();
+    if (gp_Vec(aPlane.Axis().Direction()).Dot(aNormal) < 0.0)
+    {
+      aPlane.SetAxis(aPlane.Axis().Reversed());
+    }
+    const gp_Ax3 aFrame = aPlane.Position();
+    if (!aFrame.Direct())
+    {
+      continue;
+    }
+    TopoDS_Face  aNew;
+    BRep_Builder aBuilder;
+    aBuilder.MakeFace(aNew, new Geom_Plane(aPlane), aLoc, BRep_Tool::Tolerance(aFace));
+    // a degenerated edge - a ruled cap drawn to the vertex - is no edge on a plane: its two
+    // neighbours meet at that vertex
+    NCollection_List<TopoDS_Shape> anEdges;
+    for (TopoDS_Iterator aWire(aFace.Oriented(TopAbs_FORWARD)); aWire.More(); aWire.Next())
+    {
+      TopoDS_Wire aLaid;
+      aBuilder.MakeWire(aLaid);
+      for (TopoDS_Iterator anEdge(aWire.Value()); anEdge.More(); anEdge.Next())
+      {
+        if (BRep_Tool::Degenerated(TopoDS::Edge(anEdge.Value())))
+        {
+          continue;
+        }
+        aBuilder.Add(aLaid, anEdge.Value());
+        anEdges.Append(anEdge.Value());
+      }
+      aLaid.Closed(true);
+      aBuilder.Add(aNew, aLaid.Oriented(aWire.Value().Orientation()));
+    }
+    BRepLib::BuildPCurveForEdgesOnPlane(anEdges, aNew);
+    theReShape->Replace(aFace.Oriented(TopAbs_FORWARD), aNew);
+    anyLaid = true;
+  }
+  return anyLaid ? theReShape->Apply(theResult) : theResult;
 }
 
 //=================================================================================================
@@ -1039,6 +1135,11 @@ void ChFi3d_Builder::Compute(const Message_ProgressRange& theRange)
 
       // Regularities are coded after cutting.
       SetRegul();
+      myFlat = new BRepTools_ReShape();
+      if (done)
+      {
+        myShapeResult = ChFi3d_FlatOnPlanes(myShape, myShapeResult, myFlat);
+      }
 
 #ifdef OCCT_DEBUG // perf
       ChFi3d_ResultChron(cl_setregul, t_setregul);
@@ -1407,6 +1508,7 @@ void ChFi3d_Builder::Reset()
   myCapSurfaces.Clear();
   myRegul.Clear();
   myEVIMap.Clear();
+  myFlat.Nullify();
   badstripes.Clear();
   badvertices.Clear();
   badvertexmessages.Clear();
@@ -1450,7 +1552,10 @@ const NCollection_List<TopoDS_Shape>& ChFi3d_Builder::Generated(const TopoDS_Sha
       NCollection_List<TopoDS_Shape>::Iterator ILS;
       for (ILS.Initialize(LS); ILS.More(); ILS.Next())
       {
-        myGenerated.Append(ILS.Value());
+        // a flat face laid on its plane is given as laid (ChFi3d_FlatOnPlanes)
+        myGenerated.Append(myFlat.IsNull() || !myFlat->IsRecorded(ILS.Value())
+                             ? ILS.Value()
+                             : myFlat->Value(ILS.Value()));
       }
     }
   }
