@@ -450,6 +450,12 @@ private:
   //! where the contours are not such a corner.
   bool ComposeAcrossTheCrossing();
 
+  //! THE CORNERS OF CURVATURE CONTINUOUS ROUNDINGS LAID CURVATURE CONTINUOUS
+  //! (BRepFilletAPI_G2Corner): where every contour is of a section not circular, each face the walk
+  //! filled a corner with is laid again as pieces G2 across its borders, the result and its history
+  //! laid otherwise; nothing where there is no such corner or the pieces do not lay.
+  void LayG2Corners();
+
   ChFi3d_FilBuilder                                              myBuilder;
   //! The new faces of a contour as the result holds them, answered by NewFaces.
   NCollection_List<TopoDS_Shape> myNewFaces;

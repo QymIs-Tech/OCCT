@@ -20,6 +20,9 @@
 #include <memory>
 
 #include <BinTools.hxx>
+#include <Geom2d_Curve.hxx>
+#include <GeomLProp_SLProps.hxx>
+#include <BlendFunc_SectionFamily.hxx>
 #include <Message_ProgressIndicator.hxx>
 #include <Message_ProgressScope.hxx>
 #include <climits>
@@ -4357,5 +4360,187 @@ TEST(BRepFilletAPI_MakeFilletTest, AConcaveFillPastItsWallGrowsTheTopOverTheSlot
       EXPECT_EQ(aShells, 1) << "R" << aRadius;
       EXPECT_TRUE(BRepCheck_Analyzer(aFillet.Shape()).IsValid()) << "R" << aRadius;
     }
+  }
+}
+
+// A corner of three curvature continuous roundings meets them in curvature: the three edges of a
+// block of 20 at its corner rounded R2 with a section of curvature continuity (leg 0.15), set back
+// 0 and 3 - the face the walk fills the corner with (a G1 patch, |dk| R 813 at the side it
+// collapses, 0.60 set back) laid again as pieces holding the position, the tangent plane and the
+// normal curvature of each neighbour: across every edge of the pieces, at 200 stations of 5 to 95
+// %, |dk| R at most 1.5e-2 (3.5e-2 set back) and the normals within 0.1 deg; the body sound and
+// every face of the result accounted for by the history.
+TEST(BRepFilletAPI_MakeFilletTest, CornerOfThreeCurvatureContinuousRoundingsMeetsInCurvature)
+{
+  const double R = 2.0;
+  for (const double aSetback : {0.0, 3.0})
+  {
+    const TopoDS_Shape       aBox = BRepPrimAPI_MakeBox(20.0, 20.0, 20.0).Shape();
+    std::vector<TopoDS_Edge> anEdges;
+    for (TopExp_Explorer anExp(aBox, TopAbs_EDGE); anExp.More(); anExp.Next())
+    {
+      TopoDS_Vertex aV1, aV2;
+      TopExp::Vertices(TopoDS::Edge(anExp.Current()), aV1, aV2);
+      const gp_Pnt aCorner(20.0, 20.0, 20.0);
+      const bool   isAt = BRep_Tool::Pnt(aV1).Distance(aCorner) < 1.e-6
+                          || BRep_Tool::Pnt(aV2).Distance(aCorner) < 1.e-6;
+      const bool isNew = std::none_of(anEdges.begin(), anEdges.end(), [&](const TopoDS_Edge& theE) {
+        return theE.IsSame(anExp.Current());
+      });
+      if (isAt && isNew)
+      {
+        anEdges.push_back(TopoDS::Edge(anExp.Current()));
+      }
+    }
+    ASSERT_EQ(anEdges.size(), 3u);
+    BRepFilletAPI_MakeFillet aFillet(aBox);
+    for (const TopoDS_Edge& anEdge : anEdges)
+    {
+      aFillet.Add(R, anEdge);
+    }
+    if (aSetback > 0.0)
+    {
+      aFillet.SetCornerSetback(aSetback);
+    }
+    BlendFunc_SectionFamily aFamily;
+    aFamily.Kind = BlendFunc_CurvatureContinuousSection;
+    aFamily.Leg  = 0.15;
+    for (int anIC = 1; anIC <= aFillet.NbContours(); ++anIC)
+    {
+      aFillet.SetSection(aFamily, anIC);
+    }
+    aFillet.Build();
+    ASSERT_TRUE(aFillet.IsDone()) << "set back " << aSetback;
+    const TopoDS_Shape& aResult = aFillet.Shape();
+    EXPECT_TRUE(BRepCheck_Analyzer(aResult).IsValid()) << "set back " << aSetback;
+    // the stripes, the faces of the box and the rest - the pieces of the corner
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aStripes, aKept, aPieces;
+    for (const TopoDS_Edge& anEdge : anEdges)
+    {
+      for (NCollection_List<TopoDS_Shape>::Iterator anIt(aFillet.Generated(anEdge)); anIt.More();
+           anIt.Next())
+      {
+        aStripes.Add(anIt.Value());
+      }
+    }
+    for (TopExp_Explorer anExp(aBox, TopAbs_FACE); anExp.More(); anExp.Next())
+    {
+      for (NCollection_List<TopoDS_Shape>::Iterator anIt(aFillet.Modified(anExp.Current()));
+           anIt.More();
+           anIt.Next())
+      {
+        aKept.Add(anIt.Value());
+      }
+      if (!aFillet.IsDeleted(anExp.Current()) && aFillet.Modified(anExp.Current()).IsEmpty())
+      {
+        aKept.Add(anExp.Current());
+      }
+    }
+    TopoDS_Vertex aCornerVertex;
+    for (TopExp_Explorer anExp(aBox, TopAbs_VERTEX); anExp.More(); anExp.Next())
+    {
+      if (BRep_Tool::Pnt(TopoDS::Vertex(anExp.Current())).Distance(gp_Pnt(20.0, 20.0, 20.0))
+          < 1.e-6)
+      {
+        aCornerVertex = TopoDS::Vertex(anExp.Current());
+      }
+    }
+    for (TopExp_Explorer anExp(aResult, TopAbs_FACE); anExp.More(); anExp.Next())
+    {
+      if (!aStripes.Contains(anExp.Current()) && !aKept.Contains(anExp.Current()))
+      {
+        aPieces.Add(anExp.Current());
+      }
+    }
+    EXPECT_GE(aPieces.Extent(), 3) << "set back " << aSetback;
+    // every piece is a face the corner vertex generated
+    int aGenerated = 0;
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(aFillet.Generated(aCornerVertex));
+         anIt.More();
+         anIt.Next())
+    {
+      aGenerated += aPieces.Contains(anIt.Value()) ? 1 : 0;
+    }
+    EXPECT_EQ(aGenerated, aPieces.Extent()) << "set back " << aSetback;
+    // across every edge a piece shares
+    NCollection_IndexedDataMap<TopoDS_Shape,
+                               NCollection_List<TopoDS_Shape>,
+                               TopTools_ShapeMapHasher>
+      anEF;
+    TopExp::MapShapesAndAncestors(aResult, TopAbs_EDGE, TopAbs_FACE, anEF);
+    double aJump = 0.0, aKink = 0.0;
+    for (int i = 1; i <= anEF.Extent(); ++i)
+    {
+      const TopoDS_Edge&                    anEdge = TopoDS::Edge(anEF.FindKey(i));
+      const NCollection_List<TopoDS_Shape>& aFaces = anEF(i);
+      if (aFaces.Extent() != 2
+          || (!aPieces.Contains(aFaces.First()) && !aPieces.Contains(aFaces.Last())))
+      {
+        continue;
+      }
+      double                        aA = 0.0, aB = 0.0;
+      const occ::handle<Geom_Curve> aCurve = BRep_Tool::Curve(anEdge, aA, aB);
+      ASSERT_FALSE(aCurve.IsNull());
+      for (int k = 0; k < 200; ++k)
+      {
+        const double aT = aA + (aB - aA) * (0.05 + 0.9 * k / 199.0);
+        gp_Pnt       aP;
+        gp_Vec       aTangent;
+        aCurve->D1(aT, aP, aTangent);
+        double aK[2] = {0.0, 0.0};
+        gp_Dir aN[2];
+        bool   isRead = true;
+        int    aSide  = 0;
+        for (NCollection_List<TopoDS_Shape>::Iterator anIt(aFaces); anIt.More();
+             anIt.Next(), ++aSide)
+        {
+          const TopoDS_Face&              aFace = TopoDS::Face(anIt.Value());
+          double                          aF = 0.0, aL = 0.0;
+          const occ::handle<Geom2d_Curve> aPC = BRep_Tool::CurveOnSurface(anEdge, aFace, aF, aL);
+          if (aPC.IsNull())
+          {
+            isRead = false;
+            break;
+          }
+          const gp_Pnt2d    anUV = aPC->Value(aT);
+          GeomLProp_SLProps aProps(BRep_Tool::Surface(aFace), anUV.X(), anUV.Y(), 2, 1.e-9);
+          if (!aProps.IsCurvatureDefined())
+          {
+            isRead = false;
+            break;
+          }
+          gp_Dir aNormal = aProps.Normal();
+          if (aFace.Orientation() == TopAbs_REVERSED)
+          {
+            aNormal.Reverse();
+          }
+          gp_Vec anAcross = gp_Vec(aNormal) ^ aTangent;
+          if (anAcross.Magnitude() < 1.e-12)
+          {
+            isRead = false;
+            break;
+          }
+          anAcross.Normalize();
+          gp_Dir aD1, aD2;
+          aProps.CurvatureDirections(aD1, aD2);
+          const double aC1 = gp_Vec(aD1).Dot(anAcross), aC2 = gp_Vec(aD2).Dot(anAcross);
+          double       aKn = aProps.MaxCurvature() * aC1 * aC1 + aProps.MinCurvature() * aC2 * aC2;
+          if (aFace.Orientation() == TopAbs_REVERSED)
+          {
+            aKn = -aKn;
+          }
+          aK[aSide] = aKn;
+          aN[aSide] = aNormal;
+        }
+        if (!isRead)
+        {
+          continue;
+        }
+        aJump = std::max(aJump, std::abs(aK[0] - aK[1]) * R);
+        aKink = std::max(aKink, aN[0].Angle(aN[1]) * 180.0 / M_PI);
+      }
+    }
+    EXPECT_LE(aJump, aSetback > 0.0 ? 3.5e-2 : 1.5e-2) << "set back " << aSetback;
+    EXPECT_LE(aKink, 0.1) << "set back " << aSetback;
   }
 }

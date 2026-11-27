@@ -17,6 +17,7 @@
 #include <BRepFilletAPI_MakeFillet.hxx>
 
 #include <BRepFilletAPI_MadeAFace.hxx>
+#include <BRepFilletAPI_G2Corner.hxx>
 #include <BRepFilletAPI_LipKeptOnItsEdge.hxx>
 #include <Standard_ErrorHandler.hxx>
 
@@ -1400,6 +1401,10 @@ void BRepFilletAPI_MakeFillet::Build(const Message_ProgressRange& theRange)
   {
     Done();
     myShape = myBuilder.Shape();
+    if (myLaysOtherwise == LaysOtherwise::Yes)
+    {
+      LayG2Corners();
+    }
 
     // creation of the Map.
     TopExp_Explorer ex;
@@ -1408,6 +1413,113 @@ void BRepFilletAPI_MakeFillet::Build(const Message_ProgressRange& theRange)
       myMap.Add(ex.Current());
     }
   }
+}
+
+//=================================================================================================
+
+void BRepFilletAPI_MakeFillet::LayG2Corners()
+{
+  if (NbContours() == 0)
+  {
+    return;
+  }
+  for (int anIC = 1; anIC <= NbContours(); ++anIC)
+  {
+    const occ::handle<ChFiDS_FilSpine> aSpine =
+      occ::down_cast<ChFiDS_FilSpine>(myBuilder.Value(anIC));
+    if (aSpine.IsNull() || aSpine->Section().IsCircle())
+    {
+      return;
+    }
+  }
+  // the faces of the stripes, and the faces of the body as they stand in the result
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aStripes, aKept;
+  for (int anIC = 1; anIC <= NbContours(); ++anIC)
+  {
+    for (int anIE = 1; anIE <= NbEdges(anIC); ++anIE)
+    {
+      for (NCollection_List<TopoDS_Shape>::Iterator anIt(myBuilder.Generated(Edge(anIC, anIE)));
+           anIt.More();
+           anIt.Next())
+      {
+        aStripes.Add(anIt.Value());
+      }
+    }
+  }
+  for (TopExp_Explorer anExp(myBody, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    const NCollection_List<TopoDS_Shape> anImages = Modified(anExp.Current());
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(anImages); anIt.More(); anIt.Next())
+    {
+      aKept.Add(anIt.Value());
+    }
+    aKept.Add(anExp.Current());
+  }
+  // a corner: a face of the result neither of a stripe nor of the body, curved
+  NCollection_List<TopoDS_Shape> aCorners;
+  for (TopExp_Explorer anExp(myShape, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    const TopoDS_Face& aFace = TopoDS::Face(anExp.Current());
+    if (!aStripes.Contains(aFace) && !aKept.Contains(aFace)
+        && BRepAdaptor_Surface(aFace, false).GetType() != GeomAbs_Plane)
+    {
+      aCorners.Append(aFace);
+    }
+  }
+  TopoDS_Shape                   aLaidShape;
+  BRepFilletAPI_G2Corner::Images aSplits;
+  if (aCorners.IsEmpty() || !BRepFilletAPI_G2Corner::Lay(myShape, aCorners, aLaidShape, aSplits))
+  {
+    return;
+  }
+  // the history of the walk carried through the pieces: a face of the result replaced stands for
+  // the faces it became
+  const auto aThrough = [&aSplits](const NCollection_List<TopoDS_Shape>& theImages) {
+    NCollection_List<TopoDS_Shape> aMapped;
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(theImages); anIt.More(); anIt.Next())
+    {
+      const NCollection_List<TopoDS_Shape>* aSplit = aSplits.Seek(anIt.Value());
+      if (aSplit == nullptr)
+      {
+        aMapped.Append(anIt.Value());
+        continue;
+      }
+      for (NCollection_List<TopoDS_Shape>::Iterator anS(*aSplit); anS.More(); anS.Next())
+      {
+        aMapped.Append(anS.Value());
+      }
+    }
+    return aMapped;
+  };
+  BRepFilletAPI_LaidShape aLaid;
+  aLaid.Lay(aLaidShape);
+  for (TopExp_Explorer anExp(myBody, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    NCollection_List<TopoDS_Shape> anImages = Modified(anExp.Current());
+    if (anImages.IsEmpty() && !IsDeleted(anExp.Current()))
+    {
+      anImages.Append(anExp.Current());
+    }
+    aLaid.Bind(anExp.Current(), aThrough(anImages));
+  }
+  for (const TopAbs_ShapeEnum aKind : {TopAbs_EDGE, TopAbs_VERTEX})
+  {
+    NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aSeen;
+    for (TopExp_Explorer anExp(myBody, aKind); anExp.More(); anExp.Next())
+    {
+      if (!aSeen.Add(anExp.Current()))
+      {
+        continue;
+      }
+      const NCollection_List<TopoDS_Shape> aGenerated = myBuilder.Generated(anExp.Current());
+      if (!aGenerated.IsEmpty())
+      {
+        aLaid.Bind(anExp.Current(), aThrough(aGenerated));
+      }
+    }
+  }
+  myLaid  = aLaid;
+  myShape = aLaidShape;
 }
 
 //=================================================================================================
