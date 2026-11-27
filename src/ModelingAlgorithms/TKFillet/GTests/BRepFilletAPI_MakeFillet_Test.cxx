@@ -3023,7 +3023,8 @@ TEST(BRepFilletAPI_MakeFilletTest, FilletKeptOnItsEdgePastTheStepOfALipRollsOnAl
 // by the wall over two surface data. Built sound without healing, at the volumes measured, rolling
 // on the edge and kept on the surface alike, and within 0.035 mm^3 of the volume of the sections
 // swept numerically (the largest gap 0.0296 at feet R1, edge R2: the stripe's surface extended to
-// be cut by the wall).
+// be cut by the wall). Kept on the surface, an edge R3 after feet R0.5 to R2 is built too, its end
+// over the wall and the plate's side at 60 deg (the largest gap 0.0331 at feet R2).
 TEST(BRepFilletAPI_MakeFilletTest,
      AnEdgeBetweenTheRoundedFeetOfTwoBossesRoundedAfterThemIsBuiltSound)
 {
@@ -3046,6 +3047,12 @@ TEST(BRepFilletAPI_MakeFilletTest,
                                    {2.0, 1.0, 11589.684, 11589.6838},
                                    {2.0, 2.0, 11557.353, 11557.3405},
                                    {3.0, 2.0, 11579.158, 11579.1450}};
+  // kept on the surface an edge R3 meets the side of the plate at 60 deg before the wall of the
+  // boss: the end runs over the wall and that side through their concave edge
+  const Row         aKeptRows[] = {{0.5, 3.0, 11490.668, 11490.6688},
+                                   {1.0, 3.0, 11492.804, 11492.7961},
+                                   {1.5, 3.0, 11496.777, 11496.7794},
+                                   {2.0, 3.0, 11502.855, 11502.8881}};
   const double      aThick      = 5.0;
   const gp_Pnt      aCorners[3] = {gp_Pnt(0.0, 0.0, 0.0),
                                    gp_Pnt(60.0, 0.0, 0.0),
@@ -3068,7 +3075,12 @@ TEST(BRepFilletAPI_MakeFilletTest,
   };
   for (const ChFi3d_Overflow aMode : {ChFi3d_KeepEdge, ChFi3d_KeepSurface})
   {
-    for (const Row& aRow : aRows)
+    std::vector<Row> aModeRows(std::begin(aRows), std::end(aRows));
+    if (aMode == ChFi3d_KeepSurface)
+    {
+      aModeRows.insert(aModeRows.end(), std::begin(aKeptRows), std::end(aKeptRows));
+    }
+    for (const Row& aRow : aModeRows)
     {
       std::ostringstream aLabel;
       aLabel << "feet R" << aRow.myFeet << ", edge R" << aRow.myEdge

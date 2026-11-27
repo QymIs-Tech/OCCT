@@ -199,6 +199,12 @@ static bool IsObst(const ChFiDS_CommonPoint& CP, const TopoDS_Vertex& Vref, cons
     return false;
   }
   const TopoDS_Edge&                                     E = CP.Arc();
+  // an arc of a face extended past its edge (ChFi3d_KeepSurface) is of no face of the shape: the
+  // walk ends at it as at an obstacle
+  if (!VEMap.Contains(TopExp::FirstVertex(E)))
+  {
+    return true;
+  }
   NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> DONE;
   int                                                    prof = 4;
   return !IsVois(E, Vref, VEMap, DONE, 0, prof);
