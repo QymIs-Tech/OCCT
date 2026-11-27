@@ -451,9 +451,10 @@ private:
   bool ComposeAcrossTheCrossing();
 
   //! THE CORNERS OF CURVATURE CONTINUOUS ROUNDINGS LAID CURVATURE CONTINUOUS
-  //! (BRepFilletAPI_G2Corner): where every contour is of a section not circular, each face the walk
-  //! filled a corner with is laid again as pieces G2 across its borders, the result and its history
-  //! laid otherwise; nothing where there is no such corner or the pieces do not lay.
+  //! (BRepFilletAPI_G2Corner): each face the walk filled a corner with, every stripe beside it of a
+  //! section continuous in curvature, is laid again on its own as pieces G2 across its borders, the
+  //! result and its history laid otherwise; a corner whose pieces do not lay stays as the walk laid
+  //! it.
   void LayG2Corners();
 
   ChFi3d_FilBuilder                                              myBuilder;

@@ -19,6 +19,8 @@
 #include <BRepTools.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <BRep_Builder.hxx>
+#include <BRep_TEdge.hxx>
+#include <BRep_TVertex.hxx>
 #include <BRep_Tool.hxx>
 #include <BSplCLib.hxx>
 #include <GProp_GProps.hxx>
@@ -46,12 +48,13 @@
 #include <TopoDS_Shell.hxx>
 #include <TopoDS_Solid.hxx>
 #include <TopoDS_Wire.hxx>
-#include <math_Crout.hxx>
+#include <math_Gauss.hxx>
 #include <math_Matrix.hxx>
 #include <math_Vector.hxx>
 
 #include <algorithm>
 #include <cmath>
+#include <new>
 #include <vector>
 
 namespace
@@ -81,18 +84,18 @@ constexpr double THE_CROSS_SKIP = 0.05;
 constexpr int THE_ARC_STEPS = 4000;
 //! the points a curve of a half border on a piece is laid through
 constexpr int THE_PCURVE_POINTS = 33;
-//! the largest tolerance an edge or a vertex of the pieces may be given past what the walk left at
-//! the corner, mm: the ceiling of a body the program holds; a fit whose seams or borders stand
-//! apart by more is no lay (radii 2, 3, 1.5 on the three edges of a corner left 2.4e-3). The walk
-//! itself leaves more at a corner set back 3 (R2: edges 1.02e-3, vertices 2.56e-3; R3: 1.87e-3),
-//! and the borders the pieces share with the neighbours keep it
+//! the largest tolerance an edge or a vertex of the pieces may be given, mm: the ceiling of a body
+//! the program holds; a fit whose seams or borders stand apart by more is no lay (radii 2, 3, 1.5
+//! on the three edges of a corner leave 2.4e-3). Where the walk itself leaves more at the corner,
+//! that is the ceiling instead (set back 3, R2: edges 1.02e-3, vertices 2.56e-3; R3: 1.87e-3): the
+//! borders the pieces share with the neighbours keep it
 constexpr double THE_HELD_GAP = 1.0e-3;
 //! how far a piece may stand off the face the walk filled the corner with, as a share of the
 //! diagonal of that face's box: measured 0.094 mm on a box R2 (a share of 0.021), 0.186 on an L;
-//! a pyramid's apex of four edges R1.5 went 0.77 mm off (0.11), a dented wavy corner
+//! a pyramid's apex of four edges R1.5 stands 0.77 mm off (0.11), a dented wavy corner
 constexpr double THE_FACE_SHARE = 0.06;
 //! how much more a piece may bend than the faces around it at its borders: the pyramid's pieces
-//! bent 4.97 mm^-1 against 0.72 of the stripes (6.9 times); the twelve corners of a box bend 1.15
+//! bend 4.97 mm^-1 against 0.72 of the stripes (6.9 times); the twelve corners of a box bend 1.15
 //! to 2.18 times their stripes (R1.5 set back 3 the most)
 constexpr double THE_BEND_RATIO = 3.0;
 //! how far a piece may stand off the plate it is fitted to, mm (measured 2.2e-4 at most over twelve
@@ -376,13 +379,14 @@ public:
 
   bool Solve(math_Vector& theX) const
   {
-    // the normal equations are symmetric: solved by LDL^T, which reads half the matrix
-    math_Crout aCrout(myA);
-    if (!aCrout.IsDone())
+    // by LU: 1.93 s for the 1764 unknowns of a corner of three pieces against 4.05 s by LDL^T,
+    // which also forms the whole inverse
+    math_Gauss aGauss(myA);
+    if (!aGauss.IsDone())
     {
       return false;
     }
-    aCrout.Solve(myB, theX);
+    aGauss.Solve(myB, theX);
     for (int i = theX.Lower(); i <= theX.Upper(); ++i)
     {
       if (!std::isfinite(theX(i)))
@@ -824,7 +828,7 @@ occ::handle<Geom2d_Curve> HalfOnPiece(const Border&   theBorder,
 
 //! theEdge's curves made one parameter and its tolerance the distance they keep: the flag a new
 //! edge is born with is taken off first, or nothing is computed (a seam of a corner of legs 0.3
-//! kept 1e-7 while the iso of the piece beyond it stood farther off: the body refused)
+//! keeps 1e-7 while the iso of the piece beyond it stands farther off, and the body is refused)
 void HeldSameParameter(const TopoDS_Edge& theEdge)
 {
   BRep_Builder().SameParameter(theEdge, false);
@@ -900,6 +904,9 @@ bool LayOneCorner(const TopoDS_Face&                               theCorner,
     BRepBndLib::Add(theCorner, aBox);
     const double                    aReach  = THE_FACE_SHARE * std::sqrt(aBox.SquareExtent());
     const occ::handle<Geom_Surface> aWalked = BRep_Tool::Surface(theCorner);
+    // within the bounds of the face, not on the whole surface it lies on
+    double aWalkedU0 = 0.0, aWalkedU1 = 0.0, aWalkedV0 = 0.0, aWalkedV1 = 0.0;
+    BRepTools::UVBounds(theCorner, aWalkedU0, aWalkedU1, aWalkedV0, aWalkedV1);
     double                          aAround = 0.0;
     for (const Border& aBd : aBorders)
     {
@@ -924,7 +931,12 @@ bool LayOneCorner(const TopoDS_Face&                               theCorner,
           {
             continue;
           }
-          GeomAPI_ProjectPointOnSurf anOn(aSurfaces[size_t(i)]->Value(aS, aT), aWalked);
+          GeomAPI_ProjectPointOnSurf anOn(aSurfaces[size_t(i)]->Value(aS, aT),
+                                          aWalked,
+                                          aWalkedU0,
+                                          aWalkedU1,
+                                          aWalkedV0,
+                                          aWalkedV1);
           if (anOn.NbPoints() == 0 || !(anOn.LowerDistance() <= aReach))
           {
             return false;
@@ -1081,10 +1093,54 @@ double LoosestOf(const TopoDS_Shape& theShape)
 
 } // namespace
 
-bool BRepFilletAPI_G2Corner::Lay(const TopoDS_Shape&                   theShape,
-                                 const NCollection_List<TopoDS_Shape>& theCorners,
-                                 TopoDS_Shape&                         theResult,
-                                 Images&                               theImages)
+namespace
+{
+//! The tolerances of the vertices and the edges of a shape, kept to be given back to them.
+class KeptTolerances
+{
+public:
+  explicit KeptTolerances(const TopoDS_Shape& theShape)
+  {
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aVertices, anEdges;
+    TopExp::MapShapes(theShape, TopAbs_VERTEX, aVertices);
+    TopExp::MapShapes(theShape, TopAbs_EDGE, anEdges);
+    for (int i = 1; i <= aVertices.Extent(); ++i)
+    {
+      myVertices.push_back({aVertices(i), BRep_Tool::Tolerance(TopoDS::Vertex(aVertices(i)))});
+    }
+    for (int i = 1; i <= anEdges.Extent(); ++i)
+    {
+      myEdges.push_back({anEdges(i), BRep_Tool::Tolerance(TopoDS::Edge(anEdges(i)))});
+    }
+  }
+
+  //! Each vertex and edge back at the tolerance it was kept with.
+  void Restore() const
+  {
+    for (const Kept& aV : myVertices)
+    {
+      occ::down_cast<BRep_TVertex>(aV.Shape.TShape())->Tolerance(aV.Tolerance);
+    }
+    for (const Kept& anE : myEdges)
+    {
+      occ::down_cast<BRep_TEdge>(anE.Shape.TShape())->Tolerance(anE.Tolerance);
+    }
+  }
+
+private:
+  struct Kept
+  {
+    TopoDS_Shape Shape;
+    double       Tolerance;
+  };
+
+  std::vector<Kept> myVertices, myEdges;
+};
+
+bool LayAll(const TopoDS_Shape&                   theShape,
+            const NCollection_List<TopoDS_Shape>& theCorners,
+            TopoDS_Shape&                         theResult,
+            FaceImages&                           theImages)
 {
   if (theCorners.IsEmpty())
   {
@@ -1095,7 +1151,7 @@ bool BRepFilletAPI_G2Corner::Lay(const TopoDS_Shape&                   theShape,
     OCC_CATCH_SIGNALS
     EdgeFaces anEdgeFaces;
     TopExp::MapShapesAndAncestors(theShape, TopAbs_EDGE, TopAbs_FACE, anEdgeFaces);
-    Images aNeighbours, aCorners;
+    FaceImages aNeighbours, aCorners;
     // what the walk left at each corner, read before the tolerances of the shared vertices grow
     NCollection_DataMap<TopoDS_Shape, double, TopTools_ShapeMapHasher> aCeilings;
     for (NCollection_List<TopoDS_Shape>::Iterator anIt(theCorners); anIt.More(); anIt.Next())
@@ -1161,7 +1217,7 @@ bool BRepFilletAPI_G2Corner::Lay(const TopoDS_Shape&                   theShape,
     }
     // no edge or vertex of the pieces looser than the ceiling of a body held or than what the walk
     // left at the corner they replace
-    for (Images::Iterator anIt(aCorners); anIt.More(); anIt.Next())
+    for (FaceImages::Iterator anIt(aCorners); anIt.More(); anIt.Next())
     {
       const double aCeiling = aCeilings.Find(anIt.Key());
       for (NCollection_List<TopoDS_Shape>::Iterator aP(anIt.Value()); aP.More(); aP.Next())
@@ -1178,11 +1234,11 @@ bool BRepFilletAPI_G2Corner::Lay(const TopoDS_Shape&                   theShape,
       return false;
     }
     theResult = anOnly;
-    for (Images::Iterator anIt(aCorners); anIt.More(); anIt.Next())
+    for (FaceImages::Iterator anIt(aCorners); anIt.More(); anIt.Next())
     {
       theImages.Bind(anIt.Key(), anIt.Value());
     }
-    for (Images::Iterator anIt(aNeighbours); anIt.More(); anIt.Next())
+    for (FaceImages::Iterator anIt(aNeighbours); anIt.More(); anIt.Next())
     {
       theImages.Bind(anIt.Key(), anIt.Value());
     }
@@ -1192,4 +1248,26 @@ bool BRepFilletAPI_G2Corner::Lay(const TopoDS_Shape&                   theShape,
   {
     return false;
   }
+  catch (const std::bad_alloc&)
+  {
+    // the dense normal equations of a corner of many pieces (six: about 100 MB)
+    return false;
+  }
+}
+} // namespace
+
+bool BRepFilletAPI_G2Corner::Lay(const TopoDS_Shape&                   theShape,
+                                 const NCollection_List<TopoDS_Shape>& theCorners,
+                                 TopoDS_Shape&                         theResult,
+                                 Images&                               theImages)
+{
+  // the cuts and the tolerances made one write into the vertices and edges theShape shares with
+  // the pieces: a lay refused gives them back as they were
+  const KeptTolerances aKept(theShape);
+  if (LayAll(theShape, theCorners, theResult, theImages))
+  {
+    return true;
+  }
+  aKept.Restore();
+  return false;
 }

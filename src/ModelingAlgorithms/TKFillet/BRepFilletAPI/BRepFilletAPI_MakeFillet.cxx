@@ -1501,9 +1501,68 @@ void BRepFilletAPI_MakeFillet::LayG2Corners()
       aCorners.Append(aFace);
     }
   }
-  TopoDS_Shape                   aLaidShape;
+  // each corner laid on its own on the shape as it stands, a corner refused left as the walk laid
+  // it; aSplits takes a face of the walk's result to the faces it became over every lay (a corner
+  // beside another is cut at their border by the first and laid from its image)
+  TopoDS_Shape                   aLaidShape = myShape;
   BRepFilletAPI_G2Corner::Images aSplits;
-  if (aCorners.IsEmpty() || !BRepFilletAPI_G2Corner::Lay(myShape, aCorners, aLaidShape, aSplits))
+  const auto                     aNowOf = [&aSplits](const TopoDS_Shape& theFace) {
+    NCollection_List<TopoDS_Shape>        aNow;
+    const NCollection_List<TopoDS_Shape>* aSplit = aSplits.Seek(theFace);
+    if (aSplit == nullptr)
+    {
+      aNow.Append(theFace);
+      return aNow;
+    }
+    return *aSplit;
+  };
+  bool isLaid = false;
+  for (NCollection_List<TopoDS_Shape>::Iterator aCorner(aCorners); aCorner.More(); aCorner.Next())
+  {
+    const NCollection_List<TopoDS_Shape> aNow = aNowOf(aCorner.Value());
+    if (aNow.Extent() != 1)
+    {
+      continue;
+    }
+    NCollection_List<TopoDS_Shape> anOne;
+    anOne.Append(aNow.First());
+    TopoDS_Shape                   aNext;
+    BRepFilletAPI_G2Corner::Images aStep;
+    if (!BRepFilletAPI_G2Corner::Lay(aLaidShape, anOne, aNext, aStep))
+    {
+      continue;
+    }
+    // the images so far carried through this lay, then the faces of the walk's result it replaced
+    for (BRepFilletAPI_G2Corner::Images::Iterator anIt(aSplits); anIt.More(); anIt.Next())
+    {
+      NCollection_List<TopoDS_Shape> aThen;
+      for (NCollection_List<TopoDS_Shape>::Iterator anImage(anIt.Value()); anImage.More();
+           anImage.Next())
+      {
+        const NCollection_List<TopoDS_Shape>* aSplit = aStep.Seek(anImage.Value());
+        if (aSplit == nullptr)
+        {
+          aThen.Append(anImage.Value());
+          continue;
+        }
+        for (NCollection_List<TopoDS_Shape>::Iterator aS(*aSplit); aS.More(); aS.Next())
+        {
+          aThen.Append(aS.Value());
+        }
+      }
+      aSplits.ChangeFind(anIt.Key()) = aThen;
+    }
+    for (BRepFilletAPI_G2Corner::Images::Iterator anIt(aStep); anIt.More(); anIt.Next())
+    {
+      if (aResult.Contains(anIt.Key()) && !aSplits.IsBound(anIt.Key()))
+      {
+        aSplits.Bind(anIt.Key(), anIt.Value());
+      }
+    }
+    aLaidShape = aNext;
+    isLaid     = true;
+  }
+  if (!isLaid)
   {
     return;
   }
