@@ -43,7 +43,6 @@
 #include <TopOpeBRepBuild_HBuilder.hxx>
 #include <TopOpeBRepDS_HDataStructure.hxx>
 
-#include <cmath>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -59,6 +58,8 @@
 #include <TopoDS_Face.hxx>
 #include <gp_Circ.hxx>
 #include <gp_Pln.hxx>
+
+#include <cmath>
 #include <vector>
 
 //=================================================================================================
@@ -538,11 +539,11 @@ bool FillPlaneOut(const TopoDS_Face& theFace, gp_Dir& theOut, gp_Pln& thePlane)
 //! with the spine (the rim of a pocket) is told by the face, not by its edge.
 int FillOffAt(const TopoDS_Face& theFace, const gp_Pnt& theAt, const gp_Vec& theAlong)
 {
-  int anOff = 0;
+  int          anOff = 0;
+  const gp_Pln aPln  = BRepAdaptor_Surface(theFace, false).Plane();
   for (const double aShare : {0.1, 0.5, 0.9})
   {
     const gp_Pnt aThere = theAt.Translated(theAlong * aShare);
-    gp_Pln       aPln   = BRepAdaptor_Surface(theFace, false).Plane();
     double       aU = 0.0, aV = 0.0;
     ElSLib::Parameters(aPln, aThere, aU, aV);
     BRepClass_FaceClassifier aCl(theFace, gp_Pnt2d(aU, aV), Precision::Confusion());
@@ -554,6 +555,61 @@ int FillOffAt(const TopoDS_Face& theFace, const gp_Pnt& theAt, const gp_Vec& the
   return anOff;
 }
 
+//! THE STRIP A FILL LIES ON IS HELD BY theFace WHOLE: the strip from theFrom to theTo across the
+//! spine, theAlong long, lies in the face - every point of a grid of 5 x 3 inside it is in the face
+//! - and no edge of the face enters it, so the face is the same plane strip along the whole spine
+//! (a face lower over part of the spine, a notch or a pocket in it make it no strip). Three
+//! stations told only where the contact stands, and a prism laid over a notch between them stood as
+//! a fin over it.
+bool FillStripHeld(const TopoDS_Face& theFace,
+                   const gp_Pnt&      theFrom,
+                   const gp_Pnt&      theTo,
+                   const gp_Vec&      theAlong)
+{
+  const gp_Vec anAcross(theFrom, theTo);
+  const double anAcrossSq = anAcross.SquareMagnitude();
+  const double anAlongSq  = theAlong.SquareMagnitude();
+  if (anAcrossSq <= Precision::SquareConfusion() || anAlongSq <= Precision::SquareConfusion())
+  {
+    return false;
+  }
+  const gp_Pln aPln = BRepAdaptor_Surface(theFace, false).Plane();
+  for (int i = 1; i <= 5; ++i)
+  {
+    for (int j = 1; j <= 3; ++j)
+    {
+      const gp_Pnt aP = theFrom.Translated(anAcross * (j / 4.0) + theAlong * (i / 6.0));
+      double       aU = 0.0, aV = 0.0;
+      ElSLib::Parameters(aPln, aP, aU, aV);
+      if (BRepClass_FaceClassifier(theFace, gp_Pnt2d(aU, aV), Precision::Confusion()).State()
+          != TopAbs_IN)
+      {
+        return false;
+      }
+    }
+  }
+  // a share of the strip this near its border stands on it: the spine, the far line, the ends
+  const double anInside = 1.e-7;
+  for (TopExp_Explorer anExp(theFace, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    BRepAdaptor_Curve aCurve(TopoDS::Edge(anExp.Current()));
+    for (int k = 0; k <= 16; ++k)
+    {
+      const double aT =
+        aCurve.FirstParameter() + (aCurve.LastParameter() - aCurve.FirstParameter()) * k / 16.0;
+      const gp_Vec aD(theFrom, aCurve.Value(aT));
+      const double anA = aD.Dot(anAcross) / anAcrossSq;
+      const double anL = aD.Dot(theAlong) / anAlongSq;
+      if (anA > anInside && anA < 1.0 - anInside && anL > anInside && anL < 1.0 - anInside)
+      {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+//! The volume of theShape, mm^3.
 double FillVolume(const TopoDS_Shape& theShape)
 {
   GProp_GProps aG;
@@ -616,7 +672,8 @@ static bool LayConcaveFillPastItsFaces(const TopoDS_Shape&      theBody,
   bool   isOff[3] = {false, false, false};
   gp_Pnt anE0[3], aX[3];
   double aU[3]     = {0.0, 0.0, aTo};
-  bool   isGrown   = false;
+  bool        isGrown   = false;
+  TopoDS_Face aBeyondOf[3];
   bool   aGrows[3] = {false, false, false};
   for (const int s : {1, 2})
   {
@@ -705,6 +762,18 @@ static bool LayConcaveFillPastItsFaces(const TopoDS_Shape&      theBody,
     const ChFiDS_TypeOfConcavity aBeyond =
       ChFi3d::DefineConnectType(anE, aF[s], aB, Precision::Confusion(), false);
     const gp_Pnt aHalf(0.5 * (aX[s].XYZ() + anE0[s].XYZ()));
+    aBeyondOf[s] = aB;
+    // the far edge runs the whole spine: a face beyond that ends or steps over part of it is no
+    // strip
+    for (const TopoDS_Vertex& anEnd : {TopExp::FirstVertex(anE), TopExp::LastVertex(anE)})
+    {
+      const double anAt =
+        gp_Vec(aP0, BRep_Tool::Pnt(anEnd)).Dot(anAlong) / anAlong.SquareMagnitude();
+      if (std::abs(anAt) > Precision::Confusion() && std::abs(anAt - 1.0) > Precision::Confusion())
+      {
+        return false;
+      }
+    }
     if (aBeyond == ChFiDS_Convex)
     {
       if (FillOffAt(aB, aX[s], anAlong) != 3 || FillOffAt(aB, aHalf, anAlong) != 3
@@ -732,6 +801,16 @@ static bool LayConcaveFillPastItsFaces(const TopoDS_Shape&      theBody,
   if (aU[1] >= aU[2] - Precision::Angular())
   {
     return false;
+  }
+  // every face the fill lies on holds its strip whole along the spine: the face of a side to the
+  // contact or to the far edge, and a face beyond that is cut to the crossing
+  for (const int s : {1, 2})
+  {
+    if (!FillStripHeld(aF[s], aP0, isOff[s] ? anE0[s] : aT[s], anAlong)
+        || (isOff[s] && !aGrows[s] && !FillStripHeld(aBeyondOf[s], anE0[s], aX[s], anAlong)))
+    {
+      return false;
+    }
   }
   // the end faces: planes across the spine at both its vertices
   for (const TopoDS_Vertex& aV : {TopExp::FirstVertex(theSpine), TopExp::LastVertex(theSpine)})
@@ -815,6 +894,50 @@ static bool LayConcaveFillPastItsFaces(const TopoDS_Shape&      theBody,
   // edges along the line of the face beyond and the face at the end made one: only the faces
   // holding them are laid again, so a face the fill does not touch stays as it was
   ShapeUpgrade_UnifySameDomain aFaces(aFuse.Shape(), false, true, true);
+  {
+    NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aTouched;
+    for (const int s : {1, 2})
+    {
+      aTouched.Add(aF[s]);
+      if (!aBeyondOf[s].IsNull())
+      {
+        aTouched.Add(aBeyondOf[s]);
+      }
+    }
+    for (const TopoDS_Vertex& aV : {TopExp::FirstVertex(theSpine), TopExp::LastVertex(theSpine)})
+    {
+      for (NCollection_List<TopoDS_Shape>::Iterator anIt(aV2F.FindFromKey(aV)); anIt.More();
+           anIt.Next())
+      {
+        aTouched.Add(anIt.Value());
+      }
+    }
+    // a face the fill does not touch keeps its pieces as they were, coplanar with a neighbour or
+    // not: the merge is held off across every edge of such a face (it keeps edges and vertices, not
+    // faces)
+    const auto aKeepEdgesOf = [&aFaces](const TopoDS_Shape& theFace) {
+      for (TopExp_Explorer anEdge(theFace, TopAbs_EDGE); anEdge.More(); anEdge.Next())
+      {
+        aFaces.KeepShape(anEdge.Current());
+      }
+    };
+    for (TopExp_Explorer anExp(theBody, TopAbs_FACE); anExp.More(); anExp.Next())
+    {
+      if (aTouched.Contains(anExp.Current()) || aFuse.IsDeleted(anExp.Current()))
+      {
+        continue;
+      }
+      const NCollection_List<TopoDS_Shape>& aFused = aFuse.Modified(anExp.Current());
+      if (aFused.IsEmpty())
+      {
+        aKeepEdgesOf(anExp.Current());
+      }
+      for (NCollection_List<TopoDS_Shape>::Iterator anIt(aFused); anIt.More(); anIt.Next())
+      {
+        aKeepEdgesOf(anIt.Value());
+      }
+    }
+  }
   aFaces.Build();
   BRepTools_ReShape aJoin;
   {
@@ -830,8 +953,13 @@ static bool LayConcaveFillPastItsFaces(const TopoDS_Shape&      theBody,
       bool                 isPast = false;
       for (const int s : {1, 2})
       {
+        // on the line of a grown far edge, at an end of the spine
+        const double anAt  = gp_Vec(aP0, aPV).Dot(anAlong) / anAlong.SquareMagnitude();
+        const bool   isEnd = std::abs(anAt) <= Precision::Confusion()
+                             || std::abs(anAt - 1.0) <= Precision::Confusion();
         isPast =
-          isPast || (aGrows[s] && gp_Lin(anE0[s], anA).Distance(aPV) <= Precision::Confusion());
+          isPast
+          || (aGrows[s] && isEnd && gp_Lin(anE0[s], anA).Distance(aPV) <= Precision::Confusion());
       }
       if (!isPast || aV2E(i).Extent() != 2)
       {
@@ -857,14 +985,19 @@ static bool LayConcaveFillPastItsFaces(const TopoDS_Shape&      theBody,
       aJoin.Remove(anE2);
     }
   }
-  const TopoDS_Shape  aJoined = aJoin.Apply(aFaces.Shape());
-  const TopoDS_Shape& aShape  = aJoined;
-  int                 aSolids = 0;
+  const TopoDS_Shape aShape  = aJoin.Apply(aFaces.Shape());
+  int                aSolids = 0;
+  int                aShells = 0;
   for (TopExp_Explorer anExp(aShape, TopAbs_SOLID); anExp.More(); anExp.Next())
   {
     ++aSolids;
   }
-  if (aSolids != 1 || !BRepCheck_Analyzer(aShape).IsValid())
+  for (TopExp_Explorer anExp(aShape, TopAbs_SHELL); anExp.More(); anExp.Next())
+  {
+    ++aShells;
+  }
+  // one solid of one shell: a void under the fill would stand sealed as a shell inside
+  if (aSolids != 1 || aShells != 1 || !BRepCheck_Analyzer(aShape).IsValid())
   {
     return false;
   }
@@ -906,14 +1039,6 @@ static bool LayConcaveFillPastItsFaces(const TopoDS_Shape&      theBody,
     }
     return anImages;
   };
-  theLaid.Lay(aShape);
-  for (TopExp_Explorer anExp(theBody, TopAbs_FACE); anExp.More(); anExp.Next())
-  {
-    if (!theLaid.IsBound(anExp.Current()))
-    {
-      theLaid.Bind(anExp.Current(), imagesOf(anExp.Current()));
-    }
-  }
   NCollection_List<TopoDS_Shape> aRound;
   for (TopExp_Explorer anExp(aFill.Shape(), TopAbs_FACE); anExp.More(); anExp.Next())
   {
@@ -929,6 +1054,14 @@ static bool LayConcaveFillPastItsFaces(const TopoDS_Shape&      theBody,
   if (aRound.IsEmpty())
   {
     return false;
+  }
+  theLaid.Lay(aShape);
+  for (TopExp_Explorer anExp(theBody, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    if (!theLaid.IsBound(anExp.Current()))
+    {
+      theLaid.Bind(anExp.Current(), imagesOf(anExp.Current()));
+    }
   }
   theLaid.Bind(theSpine, aRound);
   return true;

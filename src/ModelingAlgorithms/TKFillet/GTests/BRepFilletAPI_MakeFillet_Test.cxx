@@ -4226,11 +4226,13 @@ TEST(BRepFilletAPI_MakeFilletTest,
 
 // A concave fill past its wall grows the face beyond over the slot: kept on its surface, the
 // bottom of a slot 4 wide and 3 deep cut from x = 8 in a block 20 x 10 x 10, rounded R3.5, keeps
-// the ball tangent to the plane of the wall above the top, and the top grows over the slot to x = 8
-// + R
-// - sqrt(R^2 - (R - 3)^2); R4.01 is wider than both the wall and the bottom, the opposite wall cut
-// below the top. The volume is the closed form of the fill: the column of the wall to the growth,
-// and under the arc.
+// the ball tangent to the plane of the wall above the top, and the top grows over the slot to
+//   x = 8 + R - sqrt(R^2 - (R - 3)^2);
+// R4.01 is wider than both the wall and the bottom, the opposite wall cut below the top. The volume
+// is the closed form of the fill: the column of the wall to the growth, and under the arc. Where a
+// face the fill would lie on is no strip along the whole spine - the top lower over part of it, a
+// pocket in the bottom under the fill - the fill is not laid, and a result, if any, is one sound
+// shell.
 TEST(BRepFilletAPI_MakeFilletTest, AConcaveFillPastItsWallGrowsTheTopOverTheSlot)
 {
   const TopoDS_Shape aSlotted =
@@ -4305,5 +4307,47 @@ TEST(BRepFilletAPI_MakeFilletTest, AConcaveFillPastItsWallGrowsTheTopOverTheSlot
     EXPECT_EQ(BRepAdaptor_Surface(TopoDS::Face(aFillet.Generated(anEdge).First())).GetType(),
               GeomAbs_Cylinder)
       << "R" << aRow.Radius;
+  }
+  // no strip: the top 0.4 lower over the first half millimetre of the spine, or a pocket 0.5 x 0.5
+  // and 2 deep in the bottom under the fill
+  const TopoDS_Shape aNoStrips[] = {
+    BRepAlgoAPI_Cut(aSlotted,
+                    BRepPrimAPI_MakeBox(gp_Pnt(-1.0, -1.0, 9.6), gp_Pnt(8.0, 0.5, 11.0)).Shape())
+      .Shape(),
+    BRepAlgoAPI_Cut(aSlotted,
+                    BRepPrimAPI_MakeBox(gp_Pnt(8.5, 6.0, 5.0), gp_Pnt(9.0, 6.5, 7.0)).Shape())
+      .Shape()};
+  for (const TopoDS_Shape& aBody : aNoStrips)
+  {
+    TopoDS_Edge aBottom;
+    for (TopExp_Explorer anExp(aBody, TopAbs_EDGE); anExp.More(); anExp.Next())
+    {
+      BRepAdaptor_Curve aCurve(TopoDS::Edge(anExp.Current()));
+      if (aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()))
+            .Distance(gp_Pnt(8, 5, 7))
+          < 1.e-7)
+      {
+        aBottom = TopoDS::Edge(anExp.Current());
+      }
+    }
+    ASSERT_FALSE(aBottom.IsNull());
+    for (const double aRadius : {3.5, 4.01})
+    {
+      BRepFilletAPI_MakeFillet aFillet(aBody);
+      aFillet.SetOverflow(ChFi3d_KeepSurface);
+      aFillet.Add(aRadius, aBottom);
+      aFillet.Build();
+      if (!aFillet.IsDone())
+      {
+        continue;
+      }
+      int aShells = 0;
+      for (TopExp_Explorer anExp(aFillet.Shape(), TopAbs_SHELL); anExp.More(); anExp.Next())
+      {
+        ++aShells;
+      }
+      EXPECT_EQ(aShells, 1) << "R" << aRadius;
+      EXPECT_TRUE(BRepCheck_Analyzer(aFillet.Shape()).IsValid()) << "R" << aRadius;
+    }
   }
 }
