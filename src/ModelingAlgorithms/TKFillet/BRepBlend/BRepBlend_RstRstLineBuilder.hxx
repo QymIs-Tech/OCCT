@@ -19,6 +19,7 @@
 
 #include <Adaptor3d_Surface.hxx>
 #include <math_Vector.hxx>
+#include <Message_ProgressScope.hxx>
 #include <Blend_Point.hxx>
 #include <Blend_DecrochStatus.hxx>
 #include <Blend_Status.hxx>
@@ -114,6 +115,13 @@ public:
 
   bool IsDone() const;
 
+  //! Sets the scope whose break stops the walk at its next step; none (the default), the walk is
+  //! not stopped. The scope is not owned and must outlive the walk.
+  void SetBreak(const Message_ProgressScope* theBreak) { myBreak = theBreak; }
+
+  //! Returns true when the last walk was stopped by the break of its scope: it is then not done.
+  bool IsStopped() const { return myStopped; }
+
   const occ::handle<BRepBlend_Line>& Line() const;
 
   bool Decroch1Start() const;
@@ -181,6 +189,8 @@ private:
                                    Blend_DecrochStatus&  Decroch);
 
   bool                             done;
+  const Message_ProgressScope*     myBreak   = nullptr;
+  bool                             myStopped = false;
   occ::handle<BRepBlend_Line>      line;
   math_Vector                      sol;
   occ::handle<Adaptor3d_Surface>   surf1;

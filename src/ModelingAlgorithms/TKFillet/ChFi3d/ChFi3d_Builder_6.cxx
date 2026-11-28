@@ -1241,6 +1241,7 @@ bool ChFi3d_Builder::ComputeData(occ::handle<ChFiDS_SurfData>&           Data,
                                  const bool                              RecRst)
 {
   BRepBlend_SurfRstLineBuilder TheWalk(S1, I1, S2, PC2, I2);
+  TheWalk.SetBreak(myBreak);
 
   Data->FirstExtensionValue(0);
   Data->LastExtensionValue(0);
@@ -1306,6 +1307,11 @@ bool ChFi3d_Builder::ComputeData(occ::handle<ChFiDS_SurfData>&           Data,
                     ParSol,
                     Fleche,
                     Appro);
+    if (TheWalk.IsStopped())
+    {
+      myStopped = true;
+      throw Standard_Failure("stopped");
+    }
 
     if (!TheWalk.IsDone())
     {
@@ -1411,6 +1417,7 @@ bool ChFi3d_Builder::ComputeData(occ::handle<ChFiDS_SurfData>&           Data,
                                  const bool                              RecRst2)
 {
   BRepBlend_RstRstLineBuilder TheWalk(S1, PC1, I1, S2, PC2, I2);
+  TheWalk.SetBreak(myBreak);
 
   Data->FirstExtensionValue(0);
   Data->LastExtensionValue(0);
@@ -1477,6 +1484,11 @@ bool ChFi3d_Builder::ComputeData(occ::handle<ChFiDS_SurfData>&           Data,
                     ParSol,
                     Fleche,
                     Appro);
+    if (TheWalk.IsStopped())
+    {
+      myStopped = true;
+      throw Standard_Failure("stopped");
+    }
 
     if (!TheWalk.IsDone())
     {
@@ -1579,6 +1591,7 @@ bool ChFi3d_Builder::SimulData(occ::handle<ChFiDS_SurfData>& /*Data*/,
                                const bool                              RecRst)
 {
   BRepBlend_SurfRstLineBuilder TheWalk(S1, I1, S2, PC2, I2);
+  TheWalk.SetBreak(myBreak);
 
   bool   reverse = (!Forward || Inside);
   double SpFirst = HGuide->FirstParameter();
@@ -1641,6 +1654,11 @@ bool ChFi3d_Builder::SimulData(occ::handle<ChFiDS_SurfData>& /*Data*/,
                     ParSol,
                     Fleche,
                     Appro);
+    if (TheWalk.IsStopped())
+    {
+      myStopped = true;
+      throw Standard_Failure("stopped");
+    }
     if (!TheWalk.IsDone())
     {
 #ifdef OCCT_DEBUG
@@ -1743,6 +1761,7 @@ bool ChFi3d_Builder::SimulData(occ::handle<ChFiDS_SurfData>& /*Data*/,
                                const bool                              RecRst2)
 {
   BRepBlend_RstRstLineBuilder TheWalk(S1, PC1, I1, S2, PC2, I2);
+  TheWalk.SetBreak(myBreak);
 
   bool   reverse = (!Forward || Inside);
   double SpFirst = HGuide->FirstParameter();
@@ -1806,6 +1825,11 @@ bool ChFi3d_Builder::SimulData(occ::handle<ChFiDS_SurfData>& /*Data*/,
                     ParSol,
                     Fleche,
                     Appro);
+    if (TheWalk.IsStopped())
+    {
+      myStopped = true;
+      throw Standard_Failure("stopped");
+    }
     if (!TheWalk.IsDone())
     {
 #ifdef OCCT_DEBUG

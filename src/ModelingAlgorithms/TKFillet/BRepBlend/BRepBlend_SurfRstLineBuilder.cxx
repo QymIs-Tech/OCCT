@@ -237,6 +237,7 @@ void BRepBlend_SurfRstLineBuilder::Perform(Blend_SurfRstFunction&  Func,
                                            const bool              Appro)
 {
   done       = false;
+  myStopped  = false;
   iscomplete = false;
   comptra    = false;
   line       = new BRepBlend_Line();
@@ -320,7 +321,7 @@ void BRepBlend_SurfRstLineBuilder::Perform(Blend_SurfRstFunction&  Func,
     line->SetEndPoints(ptf1, ptf2);
   }
   InternalPerform(Func, Finv, FinvP, FinvC, Pmax);
-  done = true;
+  done = !myStopped;
 }
 
 //=================================================================================================
@@ -587,6 +588,12 @@ void BRepBlend_SurfRstLineBuilder::InternalPerform(Blend_SurfRstFunction&  Func,
 
   while (!Arrive)
   {
+    // a stop asked is heard at the next step of the walk
+    if (myBreak != nullptr && myBreak->UserBreak())
+    {
+      myStopped = true;
+      return;
+    }
     bool bonpoint = true;
 #ifdef OCCT_DEBUG_BBPP_N_TRDERIV
     // debdebdebdebdebdeb

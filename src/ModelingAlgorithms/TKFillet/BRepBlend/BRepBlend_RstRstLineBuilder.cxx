@@ -194,6 +194,7 @@ void BRepBlend_RstRstLineBuilder::Perform(Blend_RstRstFunction&   Func,
                                           const bool              Appro)
 {
   done       = false;
+  myStopped  = false;
   iscomplete = false;
   comptra    = false;
   line       = new BRepBlend_Line();
@@ -277,7 +278,7 @@ void BRepBlend_RstRstLineBuilder::Perform(Blend_RstRstFunction&   Func,
   }
 
   InternalPerform(Func, Finv1, FinvP1, Finv2, FinvP2, Pmax);
-  done = true;
+  done = !myStopped;
 }
 
 //=================================================================================================
@@ -630,6 +631,12 @@ void BRepBlend_RstRstLineBuilder::InternalPerform(Blend_RstRstFunction&   Func,
 
   while (!Arrive)
   {
+    // a stop asked is heard at the next step of the walk
+    if (myBreak != nullptr && myBreak->UserBreak())
+    {
+      myStopped = true;
+      return;
+    }
     bool bonpoint = true;
 #ifdef OCCT_DEBUG_BBPP_N_TRDERIV
     // debdebdebdebdebdeb
