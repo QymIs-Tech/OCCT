@@ -1969,6 +1969,19 @@ static gp_Vec ChFi3d_OutwardAt(const TopoDS_Face& theFace, const TopoDS_Vertex& 
   return aNormal;
 }
 
+//! Whether the piece theSD ends at its first or last section, on its side theOnS, on the seam of
+//! the face of that side in theDS.
+static bool ChFi3d_StopsOnASeam(const TopOpeBRepDS_DataStructure&   theDS,
+                                const occ::handle<ChFiDS_SurfData>& theSD,
+                                const bool                          theIsFirst,
+                                const int                           theOnS)
+{
+  const ChFiDS_CommonPoint& aPoint = theSD->Vertex(theIsFirst, theOnS);
+  const int                 aFace  = theSD->Index(theOnS);
+  return aPoint.IsOnArc() && aFace > 0 && theDS.Shape(aFace).ShapeType() == TopAbs_FACE
+         && BRep_Tool::IsClosed(aPoint.Arc(), TopoDS::Face(theDS.Shape(aFace)));
+}
+
 //! Whether theEdge bounds theFace (false for a null face).
 static bool ChFi3d_EdgeOfFace(const TopoDS_Edge& theEdge, const TopoDS_Face& theFace)
 {
@@ -3507,7 +3520,10 @@ void ChFi3d_Builder::PerformSetOfSurfOnElSpine(const occ::handle<ChFiDS_ElSpine>
       }
       SD->ChangeIndexOfS1(DStr.AddShape(HS1->Face()));
       SD->ChangeIndexOfS2(DStr.AddShape(HS2->Face()));
-      aRolledOnTheEdge = ChFi3d_EdgeOfFace(HC1->Edge(), RunOutSide(Spine, !forward));
+      // a piece that stops where its other side crosses the seam of its face is not at its fold:
+      // the walk goes on (the foot of a boss whose wall is one cylinder with the round corner)
+      aRolledOnTheEdge = ChFi3d_EdgeOfFace(HC1->Edge(), RunOutSide(Spine, !forward))
+                         && !ChFi3d_StopsOnASeam(DStr, SD, !forward, 2);
       decroch2 = false;
     }
     else if (obstacleon2)
@@ -3579,7 +3595,10 @@ void ChFi3d_Builder::PerformSetOfSurfOnElSpine(const occ::handle<ChFiDS_ElSpine>
       }
       SD->ChangeIndexOfS1(DStr.AddShape(HS1->Face()));
       SD->ChangeIndexOfS2(DStr.AddShape(HS2->Face()));
-      aRolledOnTheEdge = ChFi3d_EdgeOfFace(HC2->Edge(), RunOutSide(Spine, !forward));
+      // a piece that stops where its other side crosses the seam of its face is not at its fold:
+      // the walk goes on (the foot of a boss whose wall is one cylinder with the round corner)
+      aRolledOnTheEdge = ChFi3d_EdgeOfFace(HC2->Edge(), RunOutSide(Spine, !forward))
+                         && !ChFi3d_StopsOnASeam(DStr, SD, !forward, 1);
       decroch1 = false;
     }
     else
@@ -4880,8 +4899,25 @@ static void ChFi3d_EndAtTheFold(occ::handle<ChFiDS_Stripe>&       Stripe,
       }
       const TopoDS_Edge anEdge =
         TopoDS::Edge(DStr.Shape(aOnS == 1 ? anEndSD->IndexOfC1() : anEndSD->IndexOfC2()));
-      ChFiDS_CommonPoint&       anEnd  = anEndSD->ChangeVertex(isFirst, aOnS);
-      const ChFiDS_CommonPoint& aStart = anEndSD->Vertex(!isFirst, aOnS);
+      ChFiDS_CommonPoint& anEnd = anEndSD->ChangeVertex(isFirst, aOnS);
+      // where the stretch began on the edge: the start of the first of the pieces rolled on it, a
+      // seam of the other face cutting the stretch in pieces whose common points are on no arc
+      // (ChFi3d_InsideTheEdgeRolledOn)
+      const int anOnCurve = aOnS == 1 ? anEndSD->IndexOfC1() : anEndSD->IndexOfC2();
+      int       aFrom     = isFirst ? 1 : aSeq.Length();
+      for (int aNext = isFirst ? 2 : aSeq.Length() - 1; aNext >= 1 && aNext <= aSeq.Length();
+           aNext += isFirst ? 1 : -1)
+      {
+        const occ::handle<ChFiDS_SurfData>& aSD = aSeq(aNext);
+        const bool aSame = aOnS == 1 ? aSD->IsOnCurve1() && aSD->IndexOfC1() == anOnCurve
+                                     : aSD->IsOnCurve2() && aSD->IndexOfC2() == anOnCurve;
+        if (!aSame || aSeq(aFrom)->Vertex(!isFirst, aOnS).IsOnArc())
+        {
+          break;
+        }
+        aFrom = aNext;
+      }
+      const ChFiDS_CommonPoint& aStart = aSeq(aFrom)->Vertex(!isFirst, aOnS);
       // the edge is the one the piece rolled on from where it began on it, to the end vertex
       const TopoDS_Vertex aVertex =
         isFirst ? Stripe->Spine()->FirstVertex() : Stripe->Spine()->LastVertex();

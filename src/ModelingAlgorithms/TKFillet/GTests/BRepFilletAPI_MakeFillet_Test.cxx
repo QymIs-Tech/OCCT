@@ -5030,8 +5030,9 @@ TEST(BRepFilletAPI_MakeFilletTest, ABevelAndARoundingOfAVaryingRadiusDoNotRunOut
 }
 
 //! A plate 5 thick whose two sides leave a boss of R5, 10 high, about the Z axis at (0, -5) and
-//! (0, 5), each at theAngle deg to the wall of the boss (0: tangent to it).
-static TopoDS_Shape PlateLeavingABossAt(const double theAngle)
+//! (0, 5), each at theAngle deg to the wall of the boss (0: tangent to it); the seam of the boss at
+//! theSeam deg about its axis when one is given.
+static TopoDS_Shape PlateLeavingABossAt(const double theAngle, const double theSeam = -1000.0)
 {
   const double               aTan = std::tan(theAngle * M_PI / 180.0);
   BRepBuilderAPI_MakePolygon aPolygon;
@@ -5043,8 +5044,14 @@ static TopoDS_Shape PlateLeavingABossAt(const double theAngle)
   aPolygon.Close();
   const TopoDS_Shape aPlate =
     BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(aPolygon.Wire()).Face(), gp_Vec(0, 0, 5)).Shape();
-  const TopoDS_Shape aBoss =
-    BRepPrimAPI_MakeCylinder(gp_Ax2(gp::Origin(), gp::DZ()), 5, 10).Shape();
+  // the seam of the boss at theSeam deg about its axis, when one is given
+  const gp_Ax2 anAxis =
+    theSeam > -360.0
+      ? gp_Ax2(gp::Origin(),
+               gp::DZ(),
+               gp_Dir(std::cos(theSeam * M_PI / 180.0), std::sin(theSeam * M_PI / 180.0), 0))
+      : gp_Ax2(gp::Origin(), gp::DZ());
+  const TopoDS_Shape           aBoss = BRepPrimAPI_MakeCylinder(anAxis, 5, 10).Shape();
   ShapeUpgrade_UnifySameDomain aUnify(BRepAlgoAPI_Fuse(aPlate, aBoss).Shape());
   aUnify.Build();
   return aUnify.Shape();
@@ -5178,6 +5185,60 @@ TEST(BRepFilletAPI_MakeFilletTest, AConvexEdgeEndingOnASlantedEndFaceIsCutByItKe
         aVolumes[aKept++] = aProps.Mass();
       }
       EXPECT_NEAR(aVolumes[0], aVolumes[1], 1.e-6) << "R" << aRadius << " a " << anAngle;
+    }
+  }
+}
+
+// THE END PAST A SLANTED SIDE ROLLS TO ITS FOLD WHEREVER THE SEAM OF THE BOSS STANDS: the foot of a
+// boss whose plate sides leave it at 12 and 37 deg, rounded R2 kept on its edge, the seam of the
+// boss turned to 13 deg from either end of the foot - inside the stretch where the ball rolls on
+// the top edge of the side, the walk on it cut in two there - and to 0 deg, the middle of the foot.
+// Each body is sound and takes the volume of the same foot with its seam in the middle within 0.01,
+// the sides R sin a high. Reported behaviour: the walk on the edge stopped at the seam as at the
+// fold; the corner found no cut and the whole rounding fell back to the cut by the side up to R
+// (the third boss of a plate whose wall is one cylinder with the round corner of the plate).
+TEST(BRepFilletAPI_MakeFilletTest,
+     TheEndPastASlantedSideRollsToItsFoldWhereverTheSeamOfTheBossStands)
+{
+  for (const double anAngle : {37.0})
+  {
+    double aWant = 0.0;
+    for (const double aSeam : {0.0, -77.0, 77.0})
+    {
+      const TopoDS_Shape aBody = PlateLeavingABossAt(anAngle, aSeam);
+      GProp_GProps       aBefore;
+      BRepGProp::VolumeProperties(aBody, aBefore);
+      BRepFilletAPI_MakeFillet aFillet(aBody);
+      aFillet.SetOverflow(ChFi3d_KeepEdge);
+      for (TopExp_Explorer anExp(aBody, TopAbs_EDGE); anExp.More(); anExp.Next())
+      {
+        BRepAdaptor_Curve aCurve(TopoDS::Edge(anExp.Current()));
+        const gp_Pnt aMid = aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()));
+        if (aCurve.GetType() == GeomAbs_Circle && std::abs(aMid.Z() - 5.0) < 1.e-6
+            && aMid.X() > 0.0)
+        {
+          aFillet.Add(2.0, TopoDS::Edge(anExp.Current()));
+        }
+      }
+      aFillet.Build();
+      ASSERT_TRUE(aFillet.IsDone()) << "a " << anAngle << " seam " << aSeam;
+      EXPECT_TRUE(BRepCheck_Analyzer(aFillet.Shape()).IsValid())
+        << "a " << anAngle << " seam " << aSeam;
+      EXPECT_NEAR(TopOfTheSides(aFillet.Shape()),
+                  5.0 + 2.0 * std::sin(anAngle * M_PI / 180.0),
+                  1.e-3)
+        << "a " << anAngle << " seam " << aSeam;
+      GProp_GProps anAfter;
+      BRepGProp::VolumeProperties(aFillet.Shape(), anAfter);
+      const double anAdded = anAfter.Mass() - aBefore.Mass();
+      if (aSeam == 0.0)
+      {
+        aWant = anAdded;
+      }
+      else
+      {
+        EXPECT_NEAR(anAdded, aWant, 0.01) << "a " << anAngle << " seam " << aSeam;
+      }
     }
   }
 }
