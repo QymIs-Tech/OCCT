@@ -78,10 +78,15 @@ static thread_local int STATIC_SOLIDINDEX = 0;
 
 //=================================================================================================
 
+//! theShape, a face or a wire placed by theLocation, with every edge of it bound in theEdges put
+//! by what it is bound to: the edges are bound where they stand in the shape, their location
+//! composed with those of the face and the wire (a face of a part placed by a location holds its
+//! edges unplaced), and what replaces them is put back in the frame of the wire.
 static TopoDS_Shape SubstituteCoincidentEdges(
   const TopoDS_Shape&                                                             theShape,
   const NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher>& theEdges,
-  const TopOpeBRepDS_BuildTool&                                                   theBuildTool)
+  const TopOpeBRepDS_BuildTool&                                                   theBuildTool,
+  const TopLoc_Location&                                                          theLocation)
 {
   if (theShape.ShapeType() != TopAbs_FACE && theShape.ShapeType() != TopAbs_WIRE)
   {
@@ -94,20 +99,42 @@ static TopoDS_Shape SubstituteCoincidentEdges(
   // edge opposite)
   TopoDS_Shape aCopy      = theShape.EmptyCopied();
   aCopy.Orientation(TopAbs_FORWARD);
+  // and unplaced, placed as the shape at the end: the builder moves every child added to a placed
+  // parent into its frame, so a copy left placed moves the pieces put back in the frame of the
+  // shape twice (the top of a boss placed 10 up is laid at 0)
+  aCopy.Location(TopLoc_Location());
   bool         isModified = false;
   for (TopoDS_Iterator anIt(theShape, false, false); anIt.More(); anIt.Next())
   {
-    TopoDS_Shape aSubShape = anIt.Value();
-    if (aSubShape.ShapeType() == TopAbs_EDGE && theEdges.IsBound(aSubShape))
+    TopoDS_Shape       aSubShape = anIt.Value();
+    const TopoDS_Shape aPlaced   = aSubShape.Moved(theLocation);
+    if (aSubShape.ShapeType() == TopAbs_EDGE && theEdges.IsBound(aPlaced)
+        && theEdges(aPlaced).ShapeType() == TopAbs_WIRE && theShape.ShapeType() == TopAbs_WIRE)
+    {
+      // the edge cut in pieces at the ends of the curves that are parts of it: every piece, turned
+      // as the edge
+      const TopAbs_Orientation anOrientation = aSubShape.Orientation();
+      for (TopoDS_Iterator aPieceIt(theEdges(aPlaced)); aPieceIt.More(); aPieceIt.Next())
+      {
+        TopoDS_Shape aPiece = aPieceIt.Value().Moved(theLocation.Inverted());
+        aPiece.Orientation(TopAbs::Compose(aPiece.Orientation(), anOrientation));
+        theBuildTool.AddWireEdge(aCopy, aPiece);
+      }
+      isModified = true;
+      continue;
+    }
+    if (aSubShape.ShapeType() == TopAbs_EDGE && theEdges.IsBound(aPlaced)
+        && theEdges(aPlaced).ShapeType() == TopAbs_EDGE)
     {
       const TopAbs_Orientation anOrientation = aSubShape.Orientation();
-      aSubShape                              = theEdges(aSubShape);
+      aSubShape                              = theEdges(aPlaced).Moved(theLocation.Inverted());
       aSubShape.Orientation(anOrientation);
       isModified = true;
     }
     else if (aSubShape.ShapeType() == TopAbs_WIRE)
     {
-      TopoDS_Shape aNewWire = SubstituteCoincidentEdges(aSubShape, theEdges, theBuildTool);
+      TopoDS_Shape aNewWire =
+        SubstituteCoincidentEdges(aSubShape, theEdges, theBuildTool, aPlaced.Location());
       isModified            = isModified || !aNewWire.IsSame(aSubShape);
       aSubShape             = aNewWire;
     }
@@ -121,6 +148,7 @@ static TopoDS_Shape SubstituteCoincidentEdges(
       theBuildTool.AddWireEdge(aCopy, aSubShape);
     }
   }
+  aCopy.Location(theShape.Location());
   aCopy.Orientation(theShape.Orientation());
   return isModified ? aCopy : theShape;
 }
@@ -263,7 +291,8 @@ TopoDS_Shape TopOpeBRepBuild_Builder::Substituted(const TopoDS_Shape& theShape)
   {
     return *aRecorded;
   }
-  const TopoDS_Shape aShape = SubstituteCoincidentEdges(theShape, myCoincidentEdges, myBuildTool);
+  const TopoDS_Shape aShape =
+    SubstituteCoincidentEdges(theShape, myCoincidentEdges, myBuildTool, theShape.Location());
   if (aShape.ShapeType() == TopAbs_FACE && !aShape.IsSame(theShape))
   {
     myRebuiltFaces.Bind(theShape, aShape);
@@ -1998,7 +2027,7 @@ void TopOpeBRepBuild_Builder::SplitShapes(TopOpeBRepTool_ShapeExplorer& Ex,
       //----------------------- IFV
       for (; It.More(); It.Next())
       {
-        if (isConsumedFaceEdge)
+        if (isConsumedFaceEdge || myEatenPieces.IsBound(It.Value()))
         {
           continue;
         }
@@ -2169,7 +2198,10 @@ void TopOpeBRepBuild_Builder::FillShape(const TopoDS_Shape&                   S1
       if (keep)
       {
         newori    = Orient(myBuildTool.Orientation(aSubShape), RevOri);
-        aSubShape = SubstituteCoincidentEdges(aSubShape, myCoincidentEdges, myBuildTool);
+        aSubShape = SubstituteCoincidentEdges(aSubShape,
+                                              myCoincidentEdges,
+                                              myBuildTool,
+                                              aSubShape.Location());
         myBuildTool.Orientation(aSubShape, newori);
         aSet.AddShape(aSubShape);
       }
@@ -2206,7 +2238,38 @@ void TopOpeBRepBuild_Builder::FillFace(const TopoDS_Shape&                   F1,
   }
 #endif
   myListOfFace = LF2;
+  // the pieces of an existing edge of the face that curves on it, parts of the edge, run against:
+  // the band of the face along them is eaten up to the edge, the pieces go to the faces beyond
+  myEatenPieces.Clear();
+  for (TopOpeBRepDS_CurveIterator aCurves(myDataStructure->FaceCurves(F1)); aCurves.More();
+       aCurves.Next())
+  {
+    const TopOpeBRepDS_Curve& aCurve = myDataStructure->Curve(aCurves.Current());
+    if (!aCurve.IsExistingEdgePart())
+    {
+      continue;
+    }
+    TopAbs_Orientation anOnFace = Orient(aCurves.Orientation(ToBuild1), RevOri);
+    if (aCurve.IsExistingEdgeReversed())
+    {
+      anOnFace = TopAbs::Reverse(anOnFace);
+    }
+    for (TopExp_Explorer anEdgeIt(F1, TopAbs_EDGE); anEdgeIt.More(); anEdgeIt.Next())
+    {
+      if (anEdgeIt.Current().IsSame(aCurve.ExistingEdge())
+          && anEdgeIt.Current().Orientation() == TopAbs::Reverse(anOnFace))
+      {
+        for (NCollection_List<TopoDS_Shape>::Iterator aPieceIt(NewEdges(aCurves.Current()));
+             aPieceIt.More();
+             aPieceIt.Next())
+        {
+          myEatenPieces.Bind(aPieceIt.Value(), true);
+        }
+      }
+    }
+  }
   FillShape(F1, ToBuild1, LF2, ToBuild2, WES, RevOri);
+  myEatenPieces.Clear();
   myListOfFace.Clear();
 } // FillFace
 

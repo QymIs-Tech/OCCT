@@ -18,6 +18,8 @@
 #include <Geom_Curve.hxx>
 #include <Precision.hxx>
 #include <TopOpeBRepDS_Curve.hxx>
+#include <BRep_Tool.hxx>
+#include <algorithm>
 #include <TopOpeBRepDS_Dumper.hxx>
 #include <TopOpeBRepDS_Interference.hxx>
 #include <TopOpeBRepDS_SurfaceCurveInterference.hxx>
@@ -151,6 +153,41 @@ void TopOpeBRepDS_Curve::SetExistingEdge(const TopoDS_Edge& theEdge, const bool 
 {
   myExistingEdge           = theEdge;
   myIsExistingEdgeReversed = theIsReversed;
+  myIsExistingEdgePart     = false;
+}
+
+//=================================================================================================
+
+void TopOpeBRepDS_Curve::SetExistingEdge(const TopoDS_Edge& theEdge,
+                                         const bool         theIsReversed,
+                                         const double       theFirst,
+                                         const double       theLast)
+{
+  myExistingEdge           = theEdge;
+  myIsExistingEdgeReversed = theIsReversed;
+  myIsExistingEdgePart     = true;
+  myExistingFirst          = std::min(theFirst, theLast);
+  myExistingLast           = std::max(theFirst, theLast);
+}
+
+//=================================================================================================
+
+bool TopOpeBRepDS_Curve::IsExistingEdgePart() const
+{
+  return myIsExistingEdgePart;
+}
+
+//=================================================================================================
+
+void TopOpeBRepDS_Curve::ExistingEdgeRange(double& theFirst, double& theLast) const
+{
+  if (myIsExistingEdgePart)
+  {
+    theFirst = myExistingFirst;
+    theLast  = myExistingLast;
+    return;
+  }
+  BRep_Tool::Range(myExistingEdge, theFirst, theLast);
 }
 
 //=================================================================================================

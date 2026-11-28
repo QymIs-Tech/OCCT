@@ -160,7 +160,173 @@ bool TopOpeBRepBuild_FindCurveEnd(const occ::handle<TopOpeBRepDS_HDataStructure>
   }
   return aBestDistance <= Precision::PConfusion();
 }
+
+//! A cut of an existing edge at the end of a curve that is a part of it: its parameter on the edge
+//! and the vertex the pieces on either side share.
+struct TopOpeBRepBuild_EdgeCut
+{
+  double        Parameter;
+  TopoDS_Vertex Vertex;
+};
+
 } // namespace
+
+bool TopOpeBRepBuild_Builder::CutExistingEdge(
+  const TopoDS_Edge&                              theEdge,
+  const NCollection_List<int>&                    theCurves,
+  const occ::handle<TopOpeBRepDS_HDataStructure>& theHDS)
+{
+  double anEdgeFirst = 0.0, anEdgeLast = 0.0;
+  BRep_Tool::Range(theEdge, anEdgeFirst, anEdgeLast);
+  TopoDS_Vertex aFirstVertex, aLastVertex;
+  TopExp::Vertices(TopoDS::Edge(theEdge.Oriented(TopAbs_FORWARD)), aFirstVertex, aLastVertex);
+  const double aTolerance = Precision::PConfusion();
+
+  // the cuts: at each end of each curve, its vertex there and its parameter on the edge
+  NCollection_List<TopOpeBRepBuild_EdgeCut> aCuts;
+  const auto addCut = [&](const int theCurve, const bool theStart, const double theParameter) {
+    int  aGeometry = 0;
+    bool isPoint   = true;
+    if (!TopOpeBRepBuild_FindCurveEnd(theHDS, theCurve, theStart, aGeometry, isPoint))
+    {
+      return false;
+    }
+    TopoDS_Vertex aVertex;
+    if (std::abs(theParameter - anEdgeFirst) <= aTolerance)
+    {
+      aVertex = aFirstVertex;
+    }
+    else if (std::abs(theParameter - anEdgeLast) <= aTolerance)
+    {
+      aVertex = aLastVertex;
+    }
+    if (isPoint)
+    {
+      if (aVertex.IsNull())
+      {
+        aVertex = TopoDS::Vertex(NewVertex(aGeometry));
+      }
+      else
+      {
+        ChangeNewVertex(aGeometry) = aVertex;
+      }
+    }
+    else if (aVertex.IsNull())
+    {
+      aVertex = TopoDS::Vertex(theHDS->Shape(aGeometry));
+    }
+    if (aVertex.IsNull())
+    {
+      return false;
+    }
+    for (const TopOpeBRepBuild_EdgeCut& aCut : aCuts)
+    {
+      if (std::abs(aCut.Parameter - theParameter) <= aTolerance)
+      {
+        // two curves ending at one cut share its vertex
+        if (isPoint)
+        {
+          ChangeNewVertex(aGeometry) = aCut.Vertex;
+        }
+        return true;
+      }
+    }
+    aCuts.Append({theParameter, aVertex});
+    return true;
+  };
+  for (const int aCurve : theCurves)
+  {
+    const TopOpeBRepDS_Curve& aDSCurve = theHDS->Curve(aCurve);
+    double                    aFrom = 0.0, aTo = 0.0;
+    aDSCurve.ExistingEdgeRange(aFrom, aTo);
+    // the start of the curve stands at the low end of its part unless it runs against the edge
+    const bool isReversed = aDSCurve.IsExistingEdgeReversed();
+    if (!addCut(aCurve, !isReversed, aFrom) || !addCut(aCurve, isReversed, aTo))
+    {
+      return false;
+    }
+  }
+  bool hasFirst = false, hasLast = false;
+  for (const TopOpeBRepBuild_EdgeCut& aCut : aCuts)
+  {
+    hasFirst = hasFirst || std::abs(aCut.Parameter - anEdgeFirst) <= aTolerance;
+    hasLast  = hasLast || std::abs(aCut.Parameter - anEdgeLast) <= aTolerance;
+  }
+  if (!hasFirst)
+  {
+    aCuts.Append({anEdgeFirst, aFirstVertex});
+  }
+  if (!hasLast)
+  {
+    aCuts.Append({anEdgeLast, aLastVertex});
+  }
+  NCollection_Array1<TopOpeBRepBuild_EdgeCut> aSorted(1, aCuts.Extent());
+  int                                         anIndex = 1;
+  for (const TopOpeBRepBuild_EdgeCut& aCut : aCuts)
+  {
+    aSorted(anIndex++) = aCut;
+  }
+  std::sort(aSorted.begin(),
+            aSorted.end(),
+            [](const TopOpeBRepBuild_EdgeCut& theA, const TopOpeBRepBuild_EdgeCut& theB) {
+              return theA.Parameter < theB.Parameter;
+            });
+
+  // the pieces between the cuts, made as SplitEdge1 makes the pieces of a split edge: a pave set of
+  // the edge, each inner cut a pair of paves FORWARD and REVERSED so the pieces on both sides stay
+  TopoDS_Shape aForward = theEdge;
+  aForward.Orientation(TopAbs_FORWARD);
+  TopOpeBRepBuild_PaveSet aPaves(aForward);
+  for (int i = 1; i <= aSorted.Length(); ++i)
+  {
+    const bool isInner = aSorted(i).Parameter > anEdgeFirst + aTolerance
+                         && aSorted(i).Parameter < anEdgeLast - aTolerance;
+    if (!isInner)
+    {
+      continue;
+    }
+    for (const TopAbs_Orientation anOrientation : {TopAbs_FORWARD, TopAbs_REVERSED})
+    {
+      TopoDS_Shape aVertex = aSorted(i).Vertex;
+      myBuildTool.Orientation(aVertex, anOrientation);
+      aPaves.Append(new TopOpeBRepBuild_Pave(aVertex, aSorted(i).Parameter, false));
+    }
+  }
+  TopOpeBRepBuild_PaveClassifier  aClassifier(aForward);
+  TopOpeBRepBuild_EdgeBuilder     anEdgeBuilder(aPaves, aClassifier);
+  NCollection_List<TopoDS_Shape>& aSplits = ChangeSplit(theEdge, TopAbs_IN);
+  aSplits.Clear();
+  MakeEdges(aForward, anEdgeBuilder, aSplits);
+  if (aSplits.Extent() != aSorted.Length() - 1)
+  {
+    aSplits.Clear();
+    return false;
+  }
+  BRep_Builder aBuilder;
+  TopoDS_Wire  aPieces;
+  aBuilder.MakeWire(aPieces);
+  for (const TopoDS_Shape& aPiece : aSplits)
+  {
+    aBuilder.Add(aPieces, aPiece);
+    double aPieceFirst = 0.0, aPieceLast = 0.0;
+    BRep_Tool::Range(TopoDS::Edge(aPiece), aPieceFirst, aPieceLast);
+    for (const int aCurve : theCurves)
+    {
+      double aFrom = 0.0, aTo = 0.0;
+      theHDS->Curve(aCurve).ExistingEdgeRange(aFrom, aTo);
+      // every piece inside the part of the curve: parts that overlap share their common pieces
+      if (aPieceFirst >= aFrom - aTolerance && aPieceLast <= aTo + aTolerance)
+      {
+        TopoDS_Shape anOwn = aPiece;
+        anOwn.Orientation(TopAbs_FORWARD);
+        ChangeNewEdges(aCurve).Append(anOwn);
+      }
+    }
+  }
+  MarkSplit(theEdge, TopAbs_IN);
+  myCoincidentEdges.Bind(theEdge, aPieces);
+  return true;
+}
 
 //=================================================================================================
 
@@ -205,6 +371,22 @@ void TopOpeBRepBuild_Builder::BuildEdges(const int                              
     return;
   }
 
+  if (!C.ExistingEdge().IsNull() && C.IsExistingEdgePart())
+  {
+    // its piece of the edge is given by CutExistingEdge
+    return;
+  }
+  if (!C.ExistingEdge().IsNull() && myCoincidentEdges.IsBound(C.ExistingEdge())
+      && myCoincidentEdges(C.ExistingEdge()).ShapeType() == TopAbs_WIRE)
+  {
+    // the whole edge already cut in pieces for the parts of other curves: the curve takes them all
+    for (TopoDS_Iterator aPieceIt(myCoincidentEdges(C.ExistingEdge())); aPieceIt.More();
+         aPieceIt.Next())
+    {
+      ChangeNewEdges(iC).Append(aPieceIt.Value());
+    }
+    return;
+  }
   if (!C.ExistingEdge().IsNull())
   {
     if (!myCoincidentEdges.IsBound(C.ExistingEdge()))
@@ -613,6 +795,37 @@ void TopOpeBRepBuild_Builder::BuildEdges(const occ::handle<TopOpeBRepDS_HDataStr
       BDS.RemoveCurve(ic);
     }
     BDS.ChangeNbCurves(ick - 1);
+  }
+
+  // the existing edges curves are parts of are cut at the ends of those curves first: each curve
+  // takes its piece, the faces of the edge its pieces (the line of contact of a rounding along part
+  // of the edge round the top of a boss as high as its radius over the plate)
+  NCollection_DataMap<TopoDS_Shape, NCollection_List<int>, TopTools_ShapeMapHasher> aParts;
+  for (cex.Init(BDS, false); cex.More(); cex.Next())
+  {
+    const TopOpeBRepDS_Curve& aCurve = cex.Curve(cex.Index());
+    if (aCurve.Mother() == 0 && !aCurve.ExistingEdge().IsNull() && aCurve.IsExistingEdgePart())
+    {
+      if (!aParts.IsBound(aCurve.ExistingEdge()))
+      {
+        aParts.Bind(aCurve.ExistingEdge(), NCollection_List<int>());
+      }
+      aParts.ChangeFind(aCurve.ExistingEdge()).Append(cex.Index());
+    }
+  }
+  for (NCollection_DataMap<TopoDS_Shape, NCollection_List<int>, TopTools_ShapeMapHasher>::Iterator
+         aPartIt(aParts);
+       aPartIt.More();
+       aPartIt.Next())
+  {
+    if (!CutExistingEdge(TopoDS::Edge(aPartIt.Key()), aPartIt.Value(), HDS))
+    {
+      // an end with no geometry: the curves are built as edges of their own
+      for (const int aCurve : aPartIt.Value())
+      {
+        BDS.ChangeCurve(aCurve).SetExistingEdge(TopoDS_Edge());
+      }
+    }
   }
 
   for (cex.Init(BDS, false); cex.More(); cex.Next())

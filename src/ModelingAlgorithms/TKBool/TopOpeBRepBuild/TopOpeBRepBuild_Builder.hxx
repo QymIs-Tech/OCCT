@@ -768,6 +768,13 @@ public:
 protected:
   //! update the DS by creating new geometries.
   //! create edges on the new curve <Icurv>.
+  //! Cuts theEdge at the ends of theCurves, curves of the data structure that are parts of it:
+  //! marks the edge split into its pieces, gives each curve its piece and binds the edge to a wire
+  //! of the pieces in myCoincidentEdges. Returns false when a curve end has no geometry.
+  Standard_EXPORT bool CutExistingEdge(const TopoDS_Edge&                              theEdge,
+                                       const NCollection_List<int>&                    theCurves,
+                                       const occ::handle<TopOpeBRepDS_HDataStructure>& theHDS);
+
   Standard_EXPORT void BuildEdges(const int iC, const occ::handle<TopOpeBRepDS_HDataStructure>& DS);
 
   //! update the DS by creating new geometries.
@@ -904,6 +911,8 @@ protected:
   TopOpeBRepDS_BuildTool                                                   myBuildTool;
   occ::handle<NCollection_HArray1<TopoDS_Shape>>                           myNewVertices;
   NCollection_DataMap<int, NCollection_List<TopoDS_Shape>>                 myNewEdges;
+  //! An existing edge -> the edge a curve on it is: a copy of the whole edge, or a wire of the
+  //! pieces of the edge cut at the ends of the curves that are parts of it.
   NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher> myCoincidentEdges;
   //! The face theShape laid again with the coincident edges substituted, recorded where it is a
   //! face that changed ([`myRebuiltFaces`]).
@@ -917,6 +926,9 @@ protected:
   NCollection_Map<int>                                                     myCutStretches;
   NCollection_DataMap<TopoDS_Shape, bool, TopTools_ShapeMapHasher>         myConsumedFaces;
   NCollection_DataMap<TopoDS_Shape, bool, TopTools_ShapeMapHasher>         myConsumedFaceEdges;
+  //! The pieces of an existing edge the face being filled loses to curves that are parts of the
+  //! edge running against it (a band of the face eaten up to the edge): left out of its wires.
+  NCollection_DataMap<TopoDS_Shape, bool, TopTools_ShapeMapHasher>         myEatenPieces;
   occ::handle<NCollection_HArray1<NCollection_List<TopoDS_Shape>>>         myNewFaces;
   NCollection_DataMap<TopoDS_Shape, TopOpeBRepDS_ListOfShapeOn1State, TopTools_ShapeMapHasher>
     mySplitIN;

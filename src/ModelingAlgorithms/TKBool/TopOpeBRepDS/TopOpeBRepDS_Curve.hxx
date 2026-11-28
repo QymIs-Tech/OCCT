@@ -119,7 +119,22 @@ public:
   Standard_EXPORT void SetExistingEdge(const TopoDS_Edge& theEdge,
                                        const bool         theIsReversed = false);
 
+  //! Associates this intersection curve with the part [theFirst, theLast] of an existing edge, in
+  //! the parameters of the edge: the topology builder cuts the edge at both ends of the part and
+  //! uses the piece between them instead of constructing a duplicate.
+  Standard_EXPORT void SetExistingEdge(const TopoDS_Edge& theEdge,
+                                       const bool         theIsReversed,
+                                       const double       theFirst,
+                                       const double       theLast);
+
   Standard_EXPORT const TopoDS_Edge& ExistingEdge() const;
+
+  //! Returns true when this curve is a part of its existing edge, not the whole of it.
+  Standard_EXPORT bool IsExistingEdgePart() const;
+
+  //! The part of the existing edge this curve is, in the parameters of the edge (the whole range
+  //! of the edge when it is the whole).
+  Standard_EXPORT void ExistingEdgeRange(double& theFirst, double& theLast) const;
 
   //! Returns true when the existing edge has the opposite parameter direction to this curve.
   Standard_EXPORT bool IsExistingEdgeReversed() const;
@@ -150,6 +165,9 @@ private:
   int                                    myDSIndex;
   TopoDS_Edge                            myExistingEdge;
   bool                                   myIsExistingEdgeReversed    = false;
+  bool                                   myIsExistingEdgePart        = false;
+  double                                 myExistingFirst             = 0.0;
+  double                                 myExistingLast              = 0.0;
   int                                    myEquivalentCurve           = 0;
   bool                                   myIsEquivalentCurveReversed = false;
 };

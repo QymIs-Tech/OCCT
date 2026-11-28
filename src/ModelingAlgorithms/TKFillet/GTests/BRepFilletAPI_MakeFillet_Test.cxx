@@ -5242,3 +5242,52 @@ TEST(BRepFilletAPI_MakeFilletTest,
     }
   }
 }
+
+// THE FOOT OF A BOSS ROUNDED AS HIGH AS THE BOSS STANDS OVER THE PLATE KEEPS THE TOP OF THE BOSS:
+// the foot of the boss about (0, 30) of a plate whose sides run tangent into its bosses - the wall
+// of the boss and the round corner of the plate below it one cylinder, the boss 5 over the plate -
+// rounded R4.9, R4.99, R4.999 and R5, the last touching the wall along part of the edge round the
+// top of the boss. Each body is sound, keeps the top of the boss and adds more than the one before,
+// R5 no more than 0.05 over R4.999. Reported behaviour: at R5 the face of the wall was left with
+// its boundary running the whole period round the cylinder, the top of the boss dropped and the
+// body lighter than before the rounding (a hole in the body on screen).
+TEST(BRepFilletAPI_MakeFilletTest, TheFootOfABossRoundedAsHighAsTheBossStandsKeepsTheTopOfTheBoss)
+{
+  const TopoDS_Shape aBody = PlateRunningRoundItsBosses();
+  GProp_GProps       aBefore;
+  BRepGProp::VolumeProperties(aBody, aBefore);
+  const NCollection_List<TopoDS_Shape> aRoot = RootOf(aBody, gp_Pnt2d(0, 30));
+  ASSERT_FALSE(aRoot.IsEmpty());
+  double aPrevious = 0.0;
+  for (const double aRadius : {4.9, 4.99, 4.999, 5.0})
+  {
+    BRepFilletAPI_MakeFillet aFillet(aBody);
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(aRoot); anIt.More(); anIt.Next())
+    {
+      aFillet.Add(aRadius, TopoDS::Edge(anIt.Value()));
+    }
+    aFillet.Build();
+    ASSERT_TRUE(aFillet.IsDone()) << "R" << aRadius;
+    EXPECT_TRUE(BRepCheck_Analyzer(aFillet.Shape()).IsValid()) << "R" << aRadius;
+    // the top of the boss: a plane face at z 10
+    bool aTop = false;
+    for (TopExp_Explorer anExp(aFillet.Shape(), TopAbs_FACE); anExp.More(); anExp.Next())
+    {
+      BRepAdaptor_Surface aSurface(TopoDS::Face(anExp.Current()));
+      aTop = aTop
+             || (aSurface.GetType() == GeomAbs_Plane
+                 && std::abs(aSurface.Plane().Location().Z() - 10.0) < 1.e-6
+                 && std::abs(aSurface.Plane().Axis().Direction().Z()) > 1.0 - 1.e-9);
+    }
+    EXPECT_TRUE(aTop) << "R" << aRadius;
+    GProp_GProps anAfter;
+    BRepGProp::VolumeProperties(aFillet.Shape(), anAfter);
+    const double anAdded = anAfter.Mass() - aBefore.Mass();
+    EXPECT_GT(anAdded, aPrevious) << "R" << aRadius;
+    if (aRadius == 5.0)
+    {
+      EXPECT_LT(anAdded - aPrevious, 0.05) << "R" << aRadius;
+    }
+    aPrevious = anAdded;
+  }
+}

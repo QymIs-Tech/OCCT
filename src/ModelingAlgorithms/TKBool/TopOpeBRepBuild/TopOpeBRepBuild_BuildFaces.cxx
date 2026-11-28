@@ -124,7 +124,11 @@ void TopOpeBRepBuild_Builder::BuildFaces(const int                              
       }
       // modified by NIZNHY-PKV Mon Dec 13 10:09:43 2010f
       TopAbs_Orientation ori = SCurves.Orientation(TopAbs_IN);
-      if (CDS.IsEquivalentCurveReversed())
+      // the edge of a curve that is an equivalent curve or an existing edge running against it is
+      // laid along the other: its orientation on the face is turned with it (the line of contact of
+      // a ball along the edge round the top of a boss whose wall runs down its axis)
+      if (CDS.IsEquivalentCurveReversed()
+          != (!CDS.ExistingEdge().IsNull() && CDS.IsExistingEdgeReversed()))
       {
         ori = TopAbs::Reverse(ori);
       }

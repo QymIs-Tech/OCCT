@@ -763,12 +763,27 @@ static void FillSD(TopOpeBRepDS_DataStructure&                               DSt
   }
 }
 
+//! Whether theCP stands on the seam of theFace: the line of contact there passes the seam and stays
+//! on the face, it does not leave it (a ball on a boss as high as its radius over the plate, its
+//! contact on the edge round the top of the boss starting at the end of the seam, where SearchFace
+//! finds no face beyond).
+static bool ChFi3d_OnTheSeamOf(const ChFiDS_CommonPoint& theCP, const TopoDS_Face& theFace)
+{
+  return theCP.IsOnArc() && !theFace.IsNull() && BRep_Tool::IsClosed(theCP.Arc(), theFace);
+}
+
 //=================================================================================================
 
 struct ChFi3d_CoincidentDomainEdge
 {
   TopoDS_Edge Edge;
   bool        IsReversed = false;
+  //! the ends of the domain on the hatching and on the edge, to carry a part of the domain onto
+  //! the edge
+  double HatchingFirst = 0.0;
+  double HatchingLast  = 0.0;
+  double EdgeFirst     = 0.0;
+  double EdgeLast      = 0.0;
 };
 
 //=================================================================================================
@@ -817,7 +832,12 @@ static ChFi3d_CoincidentDomainEdge CoincidentDomainEdge(
       {
         const double aHatchingDelta = aSecond.Parameter() - aFirst.Parameter();
         const double anElementDelta = aSecondOnElement.Parameter() - aFirstOnElement.Parameter();
-        return {anElement->Edge(), aHatchingDelta * anElementDelta < 0.0};
+        return {anElement->Edge(),
+                aHatchingDelta * anElementDelta < 0.0,
+                aFirst.Parameter(),
+                aSecond.Parameter(),
+                aFirstOnElement.Parameter(),
+                aSecondOnElement.Parameter()};
       }
     }
   }
@@ -826,23 +846,57 @@ static ChFi3d_CoincidentDomainEdge CoincidentDomainEdge(
 
 //=================================================================================================
 
+//! The curve of theInterference marked as the edge its domain coincides with: the whole edge when
+//! the piece [thePieceFirst, thePieceLast] of the hatching is the whole domain [theDomainFirst,
+//! theDomainLast], else the part of
+//! the edge the piece runs along - the line of contact of a ball on part of the edge round the top
+//! of a boss as high as its radius over the plate, whose rest stays the edge of the top.
 static void SetCoincidentDomainEdge(
   TopOpeBRepDS_DataStructure&                                     theDS,
   const ChFiDS_FaceInterference&                                  theInterference,
   const NCollection_DataMap<int, occ::handle<Adaptor2d_Curve2d>>& theElements,
   const HatchGen_Domain&                                          theDomain,
-  const bool                                                      theWholeDomain)
+  const double                                                    theDomainFirst,
+  const double                                                    theDomainLast,
+  const double                                                    thePieceFirst,
+  const double                                                    thePieceLast,
+  const double                                                    theTolerance)
 {
-  if (!theWholeDomain)
+  // the domain's ends taken where the piece is measured (shifted by a period on a closed face)
+  ChFi3d_CoincidentDomainEdge aCoincidentEdge = CoincidentDomainEdge(theElements, theDomain);
+  aCoincidentEdge.HatchingFirst               = theDomainFirst;
+  aCoincidentEdge.HatchingLast                = theDomainLast;
+  if (aCoincidentEdge.Edge.IsNull())
   {
     return;
   }
-  const ChFi3d_CoincidentDomainEdge aCoincidentEdge = CoincidentDomainEdge(theElements, theDomain);
-  if (!aCoincidentEdge.Edge.IsNull())
+  const double aSpan  = aCoincidentEdge.HatchingLast - aCoincidentEdge.HatchingFirst;
+  const bool   aWhole = std::abs(thePieceFirst - aCoincidentEdge.HatchingFirst) <= theTolerance
+                        && std::abs(thePieceLast - aCoincidentEdge.HatchingLast) <= theTolerance;
+  if (aWhole)
   {
     theDS.ChangeCurve(theInterference.LineIndex())
       .SetExistingEdge(aCoincidentEdge.Edge, aCoincidentEdge.IsReversed);
+    return;
   }
+  if (std::abs(aSpan) <= theTolerance
+      || thePieceFirst < aCoincidentEdge.HatchingFirst - theTolerance
+      || thePieceLast > aCoincidentEdge.HatchingLast + theTolerance)
+  {
+    return;
+  }
+  // the hatching and the edge run linearly together along the domain: a part of it is the part of
+  // the edge between the images of its ends
+  const auto onTheEdge = [&](const double theOnHatching) {
+    return aCoincidentEdge.EdgeFirst
+           + (theOnHatching - aCoincidentEdge.HatchingFirst)
+               * (aCoincidentEdge.EdgeLast - aCoincidentEdge.EdgeFirst) / aSpan;
+  };
+  theDS.ChangeCurve(theInterference.LineIndex())
+    .SetExistingEdge(aCoincidentEdge.Edge,
+                     aCoincidentEdge.IsReversed,
+                     onTheEdge(thePieceFirst),
+                     onTheEdge(thePieceLast));
 }
 
 //=================================================================================================
@@ -1224,7 +1278,15 @@ bool ChFi3d_Builder::SplitKPart(const occ::handle<ChFiDS_SurfData>&             
       const HatchGen_Domain& Dom2 = H2.Domain(iH2, Ind2(i));
       FillSD(DStr, CD, M2, Dom2, Dom2.FirstPoint().Parameter(), true, 2, pitol, bout1);
       FillSD(DStr, CD, M2, Dom2, Dom2.SecondPoint().Parameter(), false, 2, pitol, bout2);
-      SetCoincidentDomainEdge(DStr, CD->InterferenceOnS2(), M2, Dom2, true);
+      SetCoincidentDomainEdge(DStr,
+                              CD->InterferenceOnS2(),
+                              M2,
+                              Dom2,
+                              Dom2.FirstPoint().Parameter(),
+                              Dom2.SecondPoint().Parameter(),
+                              Dom2.FirstPoint().Parameter(),
+                              Dom2.SecondPoint().Parameter(),
+                              pitol);
       SetData.Append(CD);
       CD = CpSD(DStr, CD);
     }
@@ -1279,7 +1341,15 @@ bool ChFi3d_Builder::SplitKPart(const occ::handle<ChFiDS_SurfData>&             
       const HatchGen_Domain& Dom1 = H1.Domain(iH1, Ind1(i));
       FillSD(DStr, CD, M1, Dom1, Dom1.FirstPoint().Parameter(), true, 1, pitol, bout1);
       FillSD(DStr, CD, M1, Dom1, Dom1.SecondPoint().Parameter(), false, 1, pitol, bout2);
-      SetCoincidentDomainEdge(DStr, CD->InterferenceOnS1(), M1, Dom1, true);
+      SetCoincidentDomainEdge(DStr,
+                              CD->InterferenceOnS1(),
+                              M1,
+                              Dom1,
+                              Dom1.FirstPoint().Parameter(),
+                              Dom1.SecondPoint().Parameter(),
+                              Dom1.FirstPoint().Parameter(),
+                              Dom1.SecondPoint().Parameter(),
+                              pitol);
       SetData.Append(CD);
       CD = CpSD(DStr, CD);
     }
@@ -1402,14 +1472,20 @@ bool ChFi3d_Builder::SplitKPart(const occ::handle<ChFiDS_SurfData>&             
                                       CD->InterferenceOnS1(),
                                       M1,
                                       Dom1,
-                                      std::abs(aFirst - f1) <= tol2d
-                                        && std::abs(aLast - l1) <= tol2d);
+                                      f1,
+                                      l1,
+                                      aFirst,
+                                      aLast,
+                                      tol2d);
               SetCoincidentDomainEdge(DStr,
                                       CD->InterferenceOnS2(),
                                       M2,
                                       Dom2,
-                                      std::abs(aFirst - f2) <= tol2d
-                                        && std::abs(aLast - l2) <= tol2d);
+                                      f2,
+                                      l2,
+                                      aFirst,
+                                      aLast,
+                                      tol2d);
               SetData.Append(CD);
               CD = CpSD(DStr, CD);
               ion1.Append(i);
@@ -1497,7 +1573,8 @@ bool ChFi3d_Builder::SplitKPart(const occ::handle<ChFiDS_SurfData>&             
                  2,
                  pitol,
                  bout1);
-          if (!CP2.IsOnArc() || (CP2.IsOnArc() && SearchFace(Spine, CP2, F2, FBID)))
+          if (!CP2.IsOnArc() || (CP2.IsOnArc() && SearchFace(Spine, CP2, F2, FBID))
+              || ChFi3d_OnTheSeamOf(CP2, F2))
           {
             CP2 = sov;
             if (aFirstStatus != ChFiDS_OnSame)
@@ -1526,7 +1603,8 @@ bool ChFi3d_Builder::SplitKPart(const occ::handle<ChFiDS_SurfData>&             
                  1,
                  pitol,
                  bout1);
-          if (!CP1.IsOnArc() || (CP1.IsOnArc() && SearchFace(Spine, CP1, F1, FBID)))
+          if (!CP1.IsOnArc() || (CP1.IsOnArc() && SearchFace(Spine, CP1, F1, FBID))
+              || ChFi3d_OnTheSeamOf(CP1, F1))
           {
             CP1 = sov;
             if (aFirstStatus != ChFiDS_OnSame)
@@ -1633,7 +1711,8 @@ bool ChFi3d_Builder::SplitKPart(const occ::handle<ChFiDS_SurfData>&             
                  2,
                  pitol,
                  bout2);
-          if (!CP2.IsOnArc() || (CP2.IsOnArc() && SearchFace(Spine, CP2, F2, FBID)))
+          if (!CP2.IsOnArc() || (CP2.IsOnArc() && SearchFace(Spine, CP2, F2, FBID))
+              || ChFi3d_OnTheSeamOf(CP2, F2))
           {
             CP2 = sov;
             if (aLastStatus != ChFiDS_OnSame)
@@ -1662,7 +1741,8 @@ bool ChFi3d_Builder::SplitKPart(const occ::handle<ChFiDS_SurfData>&             
                  1,
                  pitol,
                  bout2);
-          if (!CP1.IsOnArc() || (CP1.IsOnArc() && SearchFace(Spine, CP1, F1, FBID)))
+          if (!CP1.IsOnArc() || (CP1.IsOnArc() && SearchFace(Spine, CP1, F1, FBID))
+              || ChFi3d_OnTheSeamOf(CP1, F1))
           {
             CP1 = sov;
             if (aLastStatus != ChFiDS_OnSame)
