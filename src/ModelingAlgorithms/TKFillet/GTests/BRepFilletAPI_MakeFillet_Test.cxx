@@ -5028,3 +5028,156 @@ TEST(BRepFilletAPI_MakeFilletTest, ABevelAndARoundingOfAVaryingRadiusDoNotRunOut
   }
   EXPECT_NEAR(aVolumes[0], aVolumes[1], 1.e-6) << "varying";
 }
+
+//! A plate 5 thick whose two sides leave a boss of R5, 10 high, about the Z axis at (0, -5) and
+//! (0, 5), each at theAngle deg to the wall of the boss (0: tangent to it).
+static TopoDS_Shape PlateLeavingABossAt(const double theAngle)
+{
+  const double               aTan = std::tan(theAngle * M_PI / 180.0);
+  BRepBuilderAPI_MakePolygon aPolygon;
+  aPolygon.Add(gp_Pnt(0, -5, 0));
+  aPolygon.Add(gp_Pnt(30, -5 - 30 * aTan, 0));
+  aPolygon.Add(gp_Pnt(30, 5 + 30 * aTan, 0));
+  aPolygon.Add(gp_Pnt(0, 5, 0));
+  aPolygon.Add(gp_Pnt(-4, 0, 0));
+  aPolygon.Close();
+  const TopoDS_Shape aPlate =
+    BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(aPolygon.Wire()).Face(), gp_Vec(0, 0, 5)).Shape();
+  const TopoDS_Shape aBoss =
+    BRepPrimAPI_MakeCylinder(gp_Ax2(gp::Origin(), gp::DZ()), 5, 10).Shape();
+  ShapeUpgrade_UnifySameDomain aUnify(BRepAlgoAPI_Fuse(aPlate, aBoss).Shape());
+  aUnify.Build();
+  return aUnify.Shape();
+}
+
+// THE END OF A FOOT KEPT ON ITS EDGE PAST A SLANTED SIDE ROLLS ON THE TOP EDGE OF THE SIDE AND IS
+// CUT BY IT LOW: the foot of a boss whose plate sides leave it at 5, 12, 20, 37 and 60 deg, rounded
+// R1, R2 and R4 kept on its edge. The ball rolls on the top edge of each side until it touches the
+// side, where the side cuts it: the body is sound, each side rises R sin a over the top of the
+// plate instead of R, and it takes the volume of a quadrature of the balls rolled so and cut by the
+// side, within 0.01 (the largest off are 0.0072 at R1, 20 deg and 0.0093 at R4, 60 deg: the fold,
+// where no approximation follows the walk, is left out of the faces by one step). Kept on its
+// surface the end is cut by the side up to R. Reported behaviour: the end was cut by a slanted side
+// up to R whether kept on its edge or on its surface.
+TEST(BRepFilletAPI_MakeFilletTest,
+     TheEndOfAFootKeptOnItsEdgePastASlantedSideRollsOnTheTopEdgeOfTheSideAndIsCutByItLow)
+{
+  struct Row
+  {
+    double radius;
+    double angle;
+    double half; //!< the volume added at one end
+  };
+
+  const Row aRows[] = {{1, 5, 1.41407},
+                       {1, 12, 1.50279},
+                       {1, 20, 1.57226},
+                       {1, 37, 1.65998},
+                       {1, 60, 1.72245},
+                       {2, 5, 5.26198},
+                       {2, 12, 5.68831},
+                       {2, 20, 6.06400},
+                       {2, 37, 6.60832},
+                       {2, 60, 7.04766},
+                       {4, 5, 19.34557},
+                       {4, 12, 21.38803},
+                       {4, 20, 23.35525},
+                       {4, 37, 26.56235},
+                       {4, 60, 29.50931}};
+  for (const Row& aRow : aRows)
+  {
+    const TopoDS_Shape aBody = PlateLeavingABossAt(aRow.angle);
+    GProp_GProps       aBefore;
+    BRepGProp::VolumeProperties(aBody, aBefore);
+    // the root: the arc of the boss at z 5 on the side of +X
+    TopoDS_Edge aRoot;
+    for (TopExp_Explorer anExp(aBody, TopAbs_EDGE); anExp.More(); anExp.Next())
+    {
+      BRepAdaptor_Curve aCurve(TopoDS::Edge(anExp.Current()));
+      const gp_Pnt aMid = aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()));
+      if (aCurve.GetType() == GeomAbs_Circle && std::abs(aMid.Z() - 5.0) < 1.e-6 && aMid.X() > 3.0)
+      {
+        aRoot = TopoDS::Edge(anExp.Current());
+      }
+    }
+    ASSERT_FALSE(aRoot.IsNull()) << "a " << aRow.angle;
+    for (const ChFi3d_Overflow aKept : {ChFi3d_KeepEdge, ChFi3d_KeepSurface})
+    {
+      BRepFilletAPI_MakeFillet aFillet(aBody);
+      aFillet.SetOverflow(aKept);
+      aFillet.Add(aRow.radius, aRoot);
+      aFillet.Build();
+      ASSERT_TRUE(aFillet.IsDone()) << "R" << aRow.radius << " a " << aRow.angle;
+      EXPECT_TRUE(BRepCheck_Analyzer(aFillet.Shape()).IsValid())
+        << "R" << aRow.radius << " a " << aRow.angle;
+      const double aSine = std::sin(aRow.angle * M_PI / 180.0);
+      if (aKept == ChFi3d_KeepEdge)
+      {
+        GProp_GProps anAfter;
+        BRepGProp::VolumeProperties(aFillet.Shape(), anAfter);
+        EXPECT_NEAR(0.5 * (anAfter.Mass() - aBefore.Mass()), aRow.half, 0.01)
+          << "R" << aRow.radius << " a " << aRow.angle;
+        EXPECT_NEAR(TopOfTheSides(aFillet.Shape()), 5.0 + aRow.radius * aSine, 1.e-3)
+          << "R" << aRow.radius << " a " << aRow.angle;
+      }
+      else
+      {
+        EXPECT_NEAR(TopOfTheSides(aFillet.Shape()), 5.0 + aRow.radius, 1.e-3)
+          << "R" << aRow.radius << " a " << aRow.angle;
+      }
+    }
+  }
+}
+
+// A CONVEX EDGE ENDING ON A SLANTED END FACE IS CUT BY IT KEPT ON ITS EDGE: the top edge
+// of a bar 30 long, 10 wide and 10 high whose end face leans 12, 37 and 60 deg, rounded R1, R2 and
+// R4 kept on its edge and kept on its surface - the end of a convex rounding meets no side it can
+// roll on. Both bodies are sound and of the same volume: the run-out past a slanted side is for the
+// concave foot of a boss only.
+TEST(BRepFilletAPI_MakeFilletTest, AConvexEdgeEndingOnASlantedEndFaceIsCutByItKeptOnItsEdge)
+{
+  for (const double anAngle : {12.0, 37.0, 60.0})
+  {
+    const double               aShift = 10.0 * std::tan(anAngle * M_PI / 180.0);
+    BRepBuilderAPI_MakePolygon aPolygon;
+    aPolygon.Add(gp_Pnt(0, 0, 0));
+    aPolygon.Add(gp_Pnt(30, 0, 0));
+    aPolygon.Add(gp_Pnt(30 + aShift, 0, 10));
+    aPolygon.Add(gp_Pnt(0, 0, 10));
+    aPolygon.Close();
+    const TopoDS_Shape aBar =
+      BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(aPolygon.Wire()).Face(), gp_Vec(0, 10, 0))
+        .Shape();
+    // the top edge along X at y 0
+    TopoDS_Edge aTop;
+    for (TopExp_Explorer anExp(aBar, TopAbs_EDGE); anExp.More(); anExp.Next())
+    {
+      BRepAdaptor_Curve aCurve(TopoDS::Edge(anExp.Current()));
+      const gp_Pnt aMid = aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()));
+      if (std::abs(aMid.Z() - 10.0) < 1.e-6 && std::abs(aMid.Y()) < 1.e-6)
+      {
+        aTop = TopoDS::Edge(anExp.Current());
+      }
+    }
+    ASSERT_FALSE(aTop.IsNull());
+    for (const double aRadius : {1.0, 2.0, 4.0})
+    {
+      double aVolumes[2] = {0.0, 0.0};
+      int    aKept       = 0;
+      for (const ChFi3d_Overflow anOverflow : {ChFi3d_KeepEdge, ChFi3d_KeepSurface})
+      {
+        BRepFilletAPI_MakeFillet aFillet(aBar);
+        aFillet.SetOverflow(anOverflow);
+        aFillet.Add(aRadius, aTop);
+        aFillet.Build();
+        ASSERT_TRUE(aFillet.IsDone()) << "R" << aRadius << " a " << anAngle;
+        EXPECT_TRUE(BRepCheck_Analyzer(aFillet.Shape()).IsValid())
+          << "R" << aRadius << " a " << anAngle;
+        GProp_GProps aProps;
+        BRepGProp::VolumeProperties(aFillet.Shape(), aProps);
+        aVolumes[aKept++] = aProps.Mass();
+      }
+      EXPECT_NEAR(aVolumes[0], aVolumes[1], 1.e-6) << "R" << aRadius << " a " << anAngle;
+    }
+  }
+}

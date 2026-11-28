@@ -1556,6 +1556,55 @@ bool ChFi3d_FilBuilder::PerformFirstSection(const occ::handle<ChFiDS_Spine>&    
   }
 }
 
+//! Whether an end of theSpine stands past a side slanted to a support (theCuts, RunOutSide): a
+//! walk on the top edge of the side there ends at its fold, where the side cuts it.
+static bool ChFi3d_EndsAtAFold(
+  const occ::handle<ChFiDS_Spine>&                              theSpine,
+  const NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>& theCuts)
+{
+  return !theSpine.IsNull() && !theCuts.IsEmpty()
+         && ((!theSpine->FirstVertex().IsNull() && theCuts.Contains(theSpine->FirstVertex()))
+             || (!theSpine->LastVertex().IsNull() && theCuts.Contains(theSpine->LastVertex())));
+}
+
+//! A walk on the top edge of a slanted side that stops at its fold - the ball touching the side -
+//! holds the fold as its first or last point: the section there has no tangent and the walk comes
+//! to it as the square root of its parameter (the point on the support rises 0.025 over 8e-4 of
+//! the guide at 12 deg, R2), which no approximation follows. The fold is dropped and the ends of
+//! the line moved to the point next to it: the side cuts the piece there. A section pinched to a
+//! point (narrower than theWide) is no fold and is kept.
+static void ChFi3d_DropTheFold(const occ::handle<BRepBlend_Line>& theLine, const double theWide)
+{
+  for (int anEnd = 0; anEnd < 2 && theLine->NbPoints() > 3; ++anEnd)
+  {
+    const bool         isFirst = anEnd == 0;
+    const int          anIndex = isFirst ? 1 : theLine->NbPoints();
+    const Blend_Point& aPoint  = theLine->Point(anIndex);
+    if (!aPoint.IsTangencyPoint() || aPoint.PointOnS().Distance(aPoint.PointOnC()) <= theWide)
+    {
+      continue;
+    }
+    theLine->Remove(anIndex, anIndex);
+    const Blend_Point& aNext = theLine->Point(isFirst ? 1 : theLine->NbPoints());
+    double             aU = 0.0, aV = 0.0;
+    aNext.ParametersOnS(aU, aV);
+    BRepBlend_Extremity anOnS, anOnC;
+    anOnS.SetValue(aNext.PointOnS(), aU, aV, aNext.Parameter(), Precision::Confusion());
+    anOnC.SetValue(aNext.PointOnC(),
+                   aNext.ParameterOnC(),
+                   aNext.Parameter(),
+                   Precision::Confusion());
+    if (isFirst)
+    {
+      theLine->SetStartPoints(anOnS, anOnC);
+    }
+    else
+    {
+      theLine->SetEndPoints(anOnS, anOnC);
+    }
+  }
+}
+
 //=================================================================================================
 
 bool ChFi3d_FilBuilder::PerformSurf(NCollection_Sequence<occ::handle<ChFiDS_SurfData>>& SeqData,
@@ -1785,6 +1834,10 @@ void ChFi3d_FilBuilder::PerformSurf(NCollection_Sequence<occ::handle<ChFiDS_Surf
     func.Set(HSref1, PCref1);
     occ::handle<Adaptor3d_CurveOnSurface> HC = new Adaptor3d_CurveOnSurface();
     HC->Load(PC1, HS1);
+    // past a slanted side the walk on its top edge ends at the fold, cut there by the side
+    const bool aToTheFold = ChFi3d_EndsAtAFold(Spine, myRunOutCuts);
+    func.Set(aToTheFold ? BRepBlend_SurfRstConstRad::Fold::WithoutTangent
+                        : BRepBlend_SurfRstConstRad::Fold::AsAnyOther);
     BRepBlend_SurfCurvConstRadInv  finvc(HS2, HC, HGuide);
     BRepBlend_SurfPointConstRadInv finvp(HS2, HGuide);
     BRepBlend_ConstRadInv          finv(HS2, HSref1, HGuide);
@@ -1839,6 +1892,10 @@ void ChFi3d_FilBuilder::PerformSurf(NCollection_Sequence<occ::handle<ChFiDS_Surf
       throw Standard_Failure("PerformSurf : Failed processing!");
     }
     TopAbs_Orientation Or = HS2->Face().Orientation();
+    if (aToTheFold)
+    {
+      ChFi3d_DropTheFold(lin, 10.0 * tolesp);
+    }
     done                  = CompleteData(Data, func, lin, HS1, HS2, Or, true);
     if (!done)
     {
@@ -1960,6 +2017,10 @@ void ChFi3d_FilBuilder::PerformSurf(NCollection_Sequence<occ::handle<ChFiDS_Surf
     func.Set(HSref2, PCref2);
     occ::handle<Adaptor3d_CurveOnSurface> HC = new Adaptor3d_CurveOnSurface();
     HC->Load(PC2, HS2);
+    // past a slanted side the walk on its top edge ends at the fold, cut there by the side
+    const bool aToTheFold = ChFi3d_EndsAtAFold(Spine, myRunOutCuts);
+    func.Set(aToTheFold ? BRepBlend_SurfRstConstRad::Fold::WithoutTangent
+                        : BRepBlend_SurfRstConstRad::Fold::AsAnyOther);
     BRepBlend_SurfCurvConstRadInv  finvc(HS1, HC, HGuide);
     BRepBlend_SurfPointConstRadInv finvp(HS1, HGuide);
     BRepBlend_ConstRadInv          finv(HS1, HSref2, HGuide);
@@ -2014,6 +2075,10 @@ void ChFi3d_FilBuilder::PerformSurf(NCollection_Sequence<occ::handle<ChFiDS_Surf
       throw Standard_Failure("PerformSurf : Failed processing!");
     }
     TopAbs_Orientation Or = HS1->Face().Orientation();
+    if (aToTheFold)
+    {
+      ChFi3d_DropTheFold(lin, 10.0 * tolesp);
+    }
     done                  = CompleteData(Data, func, lin, HS1, HS2, Or, false);
     if (!done)
     {

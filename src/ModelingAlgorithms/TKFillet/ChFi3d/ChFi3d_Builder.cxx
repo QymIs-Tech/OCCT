@@ -565,6 +565,7 @@ static TopoDS_Shape ChFi3d_FlatOnPlanes(const TopoDS_Shape&                   th
 void ChFi3d_Builder::Compute()
 {
   myRunOutSides.Clear();
+  myRunOutCuts.Clear();
   Compute(Message_ProgressRange());
 }
 
@@ -1536,6 +1537,7 @@ void ChFi3d_Builder::PerformFilletOnVertex(const int Index)
 void ChFi3d_Builder::Reset()
 {
   myRunOutSides.Clear();
+  myRunOutCuts.Clear();
   done   = false;
   myWork = ChFi3d_WorkDone();
   myFaceTools.Clear();

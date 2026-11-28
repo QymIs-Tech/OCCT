@@ -813,6 +813,8 @@ void ChFi3d_Builder::PerformOneCorner(const int Index, const bool thePrepareOnSa
   //  gp_Pnt2d UVf1,UVl1,UVf2,UVl2;
   //  double Du,Dv,Step;
   bool inters  = true;
+  // the end of a piece rolled on the edge of a slanted side, cut by the side at its fold
+  bool aRolledCut = false;
   // an end of a side laid on the ridge of two roundings stands on no arc (ChFi3d_LayRidges)
   bool isOffArc1 = false, isOffArc2 = false;
   int  IFadArc = 1, IFopArc = 2;
@@ -913,6 +915,20 @@ void ChFi3d_Builder::PerformOneCorner(const int Index, const bool thePrepareOnSa
       }
     }
 
+    // a piece rolled on the edge of a side slanted to a support, cut at its fold
+    // (ChFi3d_EndAtTheFold): the face on that side of it is the side, the edge its own; the side
+    // cuts it, the face beyond the edge is the one along it
+    if (myRunOutCuts.Contains(Vtx) && (IFadArc == 1 ? Fd->IsOnCurve1() : Fd->IsOnCurve2()))
+    {
+      const int anOn = IFadArc == 1 ? Fd->IndexOfC1() : Fd->IndexOfC2();
+      if (DStr.Shape(anOn).IsSame(Arcpiv))
+      {
+        const TopoDS_Face aSide = Fad;
+        Fad                     = Fv;
+        Fv                      = aSide;
+        aRolledCut              = true;
+      }
+    }
     if (Fv.IsNull())
     {
       throw StdFail_NotDone("OneCorner : face at end not found");
@@ -1011,7 +1027,8 @@ void ChFi3d_Builder::PerformOneCorner(const int Index, const bool thePrepareOnSa
     occ::handle<BRepAdaptor_Curve2d> pced = new BRepAdaptor_Curve2d();
     pced->Initialize(CPadArc.Arc(), Fv);
     // in the case of degenerated Fi, parameter difference can be even negative (eap, occ293)
-    if ((FiadArc.LastParameter() - FiadArc.FirstParameter()) > 10 * tolesp)
+    // the side of a piece rolled on its edge is that edge: there is nothing to find on it
+    if ((FiadArc.LastParameter() - FiadArc.FirstParameter()) > 10 * tolesp && !aRolledCut)
     {
       Update(HBs, pced, HGs, FiadArc, CPadArc, isfirst);
     }
@@ -1301,6 +1318,11 @@ void ChFi3d_Builder::PerformOneCorner(const int Index, const bool thePrepareOnSa
       {
         occ::handle<ChFiDS_SurfData> aData = aSeqData->Value(iPart);
         Geom2dAdaptor_Curve          anOtherPCurve;
+        // the piece cut at its fold borders the side along the edge the cut touches at its end
+        if (aRolledCut && aData == Fd)
+        {
+          continue;
+        }
         if (IShape == aData->IndexOfS1())
         {
           const occ::handle<Geom2d_Curve>& aPCurve = aData->InterferenceOnS1().PCurveOnFace();

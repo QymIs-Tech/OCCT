@@ -44,6 +44,13 @@ namespace
 //! R0.5 and 1.5e-2 at R3, above that width, and some three hundred times under the width of a
 //! section rolling on an edge that does not run out (R sqrt 2 at a right angle).
 constexpr double PINCHED_SHARE = 5.e-3;
+//! The sine of the angle between the ball's radius to its point on the edge and the normal of the
+//! face of the edge under which the section is at its fold, taken without a tangent of its own when
+//! the walk is set so (Fold::WithoutTangent: the top edge of a side slanted to a support): the
+//! system is singular there (math_Gauss fails, the SVD gives a false tangent). With 1e-2 the table
+//! of sides at 0 to 60 deg and R1, R2, R4 comes to the fold and builds within 0.01 of the
+//! quadrature; without it R1 at 20 deg and R4 at 37 deg fail.
+constexpr double FOLD = 1.e-2;
 } // namespace
 
 #define Eps 1.e-15
@@ -333,6 +340,20 @@ bool BRepBlend_SurfRstConstRad::IsSolution(const math_Vector& Sol, const double 
   if (pts.Distance(ptrst) < PINCHED_SHARE * std::abs(ray))
   {
     istangent = true;
+  }
+  // a section at its fold - the ball touching the face of the edge at its point on the edge - has
+  // no tangent of its own either
+  if (myFold == Fold::WithoutTangent && !istangent && aBall.V.SquareMagnitude() > gp::Resolution())
+  {
+    gp_Pnt aOnRst;
+    gp_Vec aDu, aDv;
+    surfrst->D1(pt2drst.X(), pt2drst.Y(), aOnRst, aDu, aDv);
+    const gp_Vec aNormal = aDu.Crossed(aDv);
+    if (aNormal.SquareMagnitude() > gp::Resolution()
+        && aBall.V.Normalized().Crossed(aNormal.Normalized()).Magnitude() < FOLD)
+    {
+      istangent = true;
+    }
   }
 
   if (!istangent)

@@ -1951,6 +1951,152 @@ static TopoDS_Face ChFi3d_TangentAtTheEnd(const ChFiDS_Map&    theEFMap,
   return TopoDS_Face();
 }
 
+//! The outward normal of theFace at theVertex, or a null vector where it is not defined there.
+static gp_Vec ChFi3d_OutwardAt(const TopoDS_Face& theFace, const TopoDS_Vertex& theVertex)
+{
+  const gp_Pnt2d      aUV = BRep_Tool::Parameters(theVertex, theFace);
+  BRepAdaptor_Surface aSurface(theFace);
+  BRepLProp_SLProps   aProps(aSurface, aUV.X(), aUV.Y(), 1, Precision::Confusion());
+  if (!aProps.IsNormalDefined())
+  {
+    return gp_Vec();
+  }
+  gp_Vec aNormal(aProps.Normal());
+  if (theFace.Orientation() == TopAbs_REVERSED)
+  {
+    aNormal.Reverse();
+  }
+  return aNormal;
+}
+
+//! Whether theEdge bounds theFace (false for a null face).
+static bool ChFi3d_EdgeOfFace(const TopoDS_Edge& theEdge, const TopoDS_Face& theFace)
+{
+  if (theFace.IsNull() || theEdge.IsNull())
+  {
+    return false;
+  }
+  for (TopExp_Explorer anExp(theFace, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    if (anExp.Current().IsSame(theEdge))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+//! The edge theSide shares with theFace through theVertex, or a null edge.
+static TopoDS_Edge ChFi3d_EdgeOfBoth(const ChFiDS_Map&    theEFMap,
+                                     const TopoDS_Face&   theSide,
+                                     const TopoDS_Face&   theFace,
+                                     const TopoDS_Vertex& theVertex)
+{
+  for (TopExp_Explorer anExp(theSide, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    bool aThrough = false;
+    for (TopExp_Explorer aVx(anExp.Current(), TopAbs_VERTEX); aVx.More() && !aThrough; aVx.Next())
+    {
+      aThrough = aVx.Current().IsSame(theVertex);
+    }
+    if (!aThrough || !theEFMap.Contains(anExp.Current()))
+    {
+      continue;
+    }
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(theEFMap(anExp.Current())); anIt.More();
+         anIt.Next())
+    {
+      if (anIt.Value().IsSame(theFace))
+      {
+        return TopoDS::Edge(anExp.Current());
+      }
+    }
+  }
+  return TopoDS_Edge();
+}
+
+//! The face a rounding of theRadius along theSpineEdge between theOn and theOther overflows at
+//! theEnd, past a face slanted to one support: the spine edge is concave (the foot of a boss);
+//! theEnd stands on three faces, the third neither support; the ball touching both supports at
+//! theEnd touches one of them past the plane of the third face by more than theReach and the other
+//! on it within theReach; the edge of that support and the third face is convex, the edge the ball
+//! rolls on. The overshoot is R cos a for a side at a to the wall of a boss, 0 on the wall. Null
+//! when there is none: a convex spine edge, or a concave edge of the side, ends there.
+static TopoDS_Face ChFi3d_SlantedAtTheEnd(const ChFiDS_Map&    theEFMap,
+                                          const ChFiDS_Map&    theVFMap,
+                                          const TopoDS_Edge&   theSpineEdge,
+                                          const TopoDS_Vertex& theEnd,
+                                          const TopoDS_Face&   theOn,
+                                          const TopoDS_Face&   theOther,
+                                          const double         theRadius,
+                                          const double         theReach)
+{
+  if (!theVFMap.Contains(theEnd)
+      || ChFi3d::DefineConnectType(theSpineEdge, theOn, theOther, Precision::Angular(), false)
+           != ChFiDS_Concave)
+  {
+    return TopoDS_Face();
+  }
+  // the faces of the vertex: the map lists a face once for each of its edges through it
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aFaces;
+  for (NCollection_List<TopoDS_Shape>::Iterator anIt(theVFMap(theEnd)); anIt.More(); anIt.Next())
+  {
+    aFaces.Add(anIt.Value());
+  }
+  TopoDS_Face aSide;
+  for (int i = 1; i <= aFaces.Extent(); ++i)
+  {
+    if (!aFaces(i).IsSame(theOn) && !aFaces(i).IsSame(theOther))
+    {
+      aSide = TopoDS::Face(aFaces(i));
+    }
+  }
+  if (aFaces.Extent() != 3 || aSide.IsNull())
+  {
+    return TopoDS_Face();
+  }
+  const gp_Vec aN1 = ChFi3d_OutwardAt(theOn, theEnd);
+  const gp_Vec aN2 = ChFi3d_OutwardAt(theOther, theEnd);
+  const gp_Vec aNs = ChFi3d_OutwardAt(aSide, theEnd);
+  if (aNs.SquareMagnitude() < 0.5 || aN1.SquareMagnitude() < 0.5 || aN2.SquareMagnitude() < 0.5
+      || 1.0 + aN1.Dot(aN2) < Precision::Angular())
+  {
+    return TopoDS_Face();
+  }
+  // the centre of the ball touching both supports at the vertex, and its points of contact
+  const gp_Vec aCentre  = (aN1 + aN2) * (theRadius / (1.0 + aN1.Dot(aN2)));
+  const double aPastOn  = aNs.Dot(aCentre - aN1 * theRadius);
+  const double aPastOth = aNs.Dot(aCentre - aN2 * theRadius);
+  TopoDS_Face  aPast;
+  if (aPastOn > theReach && std::abs(aPastOth) <= theReach)
+  {
+    aPast = theOn;
+  }
+  else if (aPastOth > theReach && std::abs(aPastOn) <= theReach)
+  {
+    aPast = theOther;
+  }
+  if (aPast.IsNull())
+  {
+    return TopoDS_Face();
+  }
+  const TopoDS_Edge aRolled = ChFi3d_EdgeOfBoth(theEFMap, aSide, aPast, theEnd);
+  return !aRolled.IsNull()
+             && ChFi3d::DefineConnectType(aRolled, aSide, aPast, Precision::Angular(), false)
+                  == ChFiDS_Convex
+           ? aSide
+           : TopoDS_Face();
+}
+
+namespace
+{
+//! The sine of the angle between a side and the support it meets along an edge through the end of
+//! a rounding under which the end runs out to a point: the end section at the vertex is sqrt 2 R
+//! sin a wide, pinched below 5e-3 R (BRepBlend_SurfRstConstRad) for sin a under 3.5e-3, some
+//! 0.2 deg; a side at 5 deg is cut at its fold.
+constexpr double PINCHED_AT_THE_VERTEX = 3.5e-3;
+} // namespace
+
 TopoDS_Face ChFi3d_Builder::RunOutSide(const occ::handle<ChFiDS_Spine>& theSpine,
                                        const bool                       theIsFirst) const
 {
@@ -1998,10 +2144,50 @@ TopoDS_Face ChFi3d_Builder::RunOutSide(const occ::handle<ChFiDS_Spine>& theSpine
   }
   if (!aShared && myEFMap.Contains(anEdge) && myEFMap(anEdge).Extent() == 2)
   {
-    aSide = ChFi3d_TangentAtTheEnd(myEFMap,
-                                   anEnd,
-                                   TopoDS::Face(myEFMap(anEdge).First()),
-                                   TopoDS::Face(myEFMap(anEdge).Last()));
+    const TopoDS_Face aFirst = TopoDS::Face(myEFMap(anEdge).First());
+    const TopoDS_Face aLast  = TopoDS::Face(myEFMap(anEdge).Last());
+    aSide                    = ChFi3d_TangentAtTheEnd(myEFMap, anEnd, aFirst, aLast);
+    // a side tangent within the angular tolerance of the tangency test (some 6 deg) narrows the
+    // end section at the vertex to sqrt 2 R sin a: it pinches to a point only under
+    // PINCHED_AT_THE_VERTEX, past that it is cut at its fold like a slanted side
+    if (!aSide.IsNull())
+    {
+      const gp_Vec aNs = ChFi3d_OutwardAt(aSide, anEnd);
+      // a normal not defined at the vertex keeps the end running out to a point
+      double aSine  = 0.0;
+      bool   aKnown = false;
+      for (const TopoDS_Face& aSupport : {aFirst, aLast})
+      {
+        const gp_Vec aN = ChFi3d_OutwardAt(aSupport, anEnd);
+        if (aN.SquareMagnitude() > 0.5 && aNs.SquareMagnitude() > 0.5)
+        {
+          const double aThis = aN.Crossed(aNs).Magnitude();
+          aSine              = aKnown ? std::min(aSine, aThis) : aThis;
+          aKnown             = true;
+        }
+      }
+      if (aSine > PINCHED_AT_THE_VERTEX)
+      {
+        myRunOutCuts.Add(anEnd);
+      }
+    }
+    if (aSide.IsNull())
+    {
+      // past a side slanted to a support the rounding rolls on the edge of the side to the fold
+      // where the ball touches the side, and is cut by it there
+      aSide = ChFi3d_SlantedAtTheEnd(myEFMap,
+                                     myVFMap,
+                                     anEdge,
+                                     anEnd,
+                                     aFirst,
+                                     aLast,
+                                     aFillet->Radius(),
+                                     10.0 * tolesp);
+      if (!aSide.IsNull())
+      {
+        myRunOutCuts.Add(anEnd);
+      }
+    }
   }
   myRunOutSides.Bind(anEnd, aSide);
   return aSide;
@@ -2847,6 +3033,9 @@ void ChFi3d_Builder::PerformSetOfSurfOnElSpine(const occ::handle<ChFiDS_ElSpine>
   occ::handle<BRepAdaptor_Curve2d> HCref1   = new BRepAdaptor_Curve2d();
   occ::handle<BRepAdaptor_Curve2d> HCref2   = new BRepAdaptor_Curve2d();
   bool                             decroch1 = false, decroch2 = false;
+  // a piece rolled on the top edge of the slanted side of the end it walks to: it ends at the fold,
+  // where the ball touches the side
+  bool        aRolledOnTheEdge = false;
   bool        RecP1 = false, RecS1 = false, RecRst1 = false, obstacleon1 = false;
   bool        RecP2 = false, RecS2 = false, RecRst2 = false, obstacleon2 = false;
   gp_Pnt2d    pp1, pp2, pp3, pp4;
@@ -2999,6 +3188,7 @@ void ChFi3d_Builder::PerformSetOfSurfOnElSpine(const occ::handle<ChFiDS_ElSpine>
   int aWalkedOnF = 0, aWalkedOnL = 0;
   while (!fini)
   {
+    aRolledOnTheEdge = false;
     // are these the ends (no extension on periodic).
     Ok1 = true, Ok2 = true;
     if (!Spine->IsPeriodic())
@@ -3317,6 +3507,7 @@ void ChFi3d_Builder::PerformSetOfSurfOnElSpine(const occ::handle<ChFiDS_ElSpine>
       }
       SD->ChangeIndexOfS1(DStr.AddShape(HS1->Face()));
       SD->ChangeIndexOfS2(DStr.AddShape(HS2->Face()));
+      aRolledOnTheEdge = ChFi3d_EdgeOfFace(HC1->Edge(), RunOutSide(Spine, !forward));
       decroch2 = false;
     }
     else if (obstacleon2)
@@ -3388,6 +3579,7 @@ void ChFi3d_Builder::PerformSetOfSurfOnElSpine(const occ::handle<ChFiDS_ElSpine>
       }
       SD->ChangeIndexOfS1(DStr.AddShape(HS1->Face()));
       SD->ChangeIndexOfS2(DStr.AddShape(HS2->Face()));
+      aRolledOnTheEdge = ChFi3d_EdgeOfFace(HC2->Edge(), RunOutSide(Spine, !forward));
       decroch1 = false;
     }
     else
@@ -3530,7 +3722,8 @@ void ChFi3d_Builder::PerformSetOfSurfOnElSpine(const occ::handle<ChFiDS_ElSpine>
       // piece of a spine of one edge) where a side of the piece last laid stands on an arc into an
       // obstacle it is kept on its surface past walks on once, so a second obstacle on that edge is
       // not walked
-      if (aWalkedOnL > 0 || RanOutAlongTheEdge(Stripe, false))
+      if (aWalkedOnL > 0 || RanOutAlongTheEdge(Stripe, false)
+          || (aRolledOnTheEdge && myRunOutCuts.Contains(Spine->LastVertex())))
       {
         fini = true;
       }
@@ -3596,7 +3789,8 @@ void ChFi3d_Builder::PerformSetOfSurfOnElSpine(const occ::handle<ChFiDS_ElSpine>
     {
       fini     = ((First - wf) <= 10. * tolesp || (intf && !(obstacleon1 || obstacleon2)));
       // the same at the first end
-      if (aWalkedOnF > 0 || RanOutAlongTheEdge(Stripe, true))
+      if (aWalkedOnF > 0 || RanOutAlongTheEdge(Stripe, true)
+          || (aRolledOnTheEdge && myRunOutCuts.Contains(Spine->FirstVertex())))
       {
         fini = true;
       }
@@ -4647,6 +4841,80 @@ static void ChFi3d_EndAtTheVertex(const occ::handle<ChFiDS_SurfData>& theSD,
     aCV.SetPoint(aPV);
     aCV.SetParameter(theParam);
     aCV.SetTolerance(std::max(theGap, BRep_Tool::Tolerance(theVertex)));
+  }
+}
+
+//=======================================================================
+// function : ChFi3d_EndAtTheFold
+// purpose  : AN END ROLLED PAST A SLANTED SIDE ENDS ON THE EDGE OF THE SIDE. The piece rolled on
+//            the top edge of a side slanted to a support stops at the fold, where the ball touches
+//            the side: its point on that edge is put on the edge, the stretch of the edge it ate
+//            ending there, so the corner at the vertex cuts the piece by the side.
+//=======================================================================
+
+static void ChFi3d_EndAtTheFold(occ::handle<ChFiDS_Stripe>&       Stripe,
+                                const TopOpeBRepDS_DataStructure& DStr,
+                                const bool                        theFirst,
+                                const bool                        theLast)
+{
+  if (Stripe->SetOfSurfData().IsNull() || Stripe->SetOfSurfData()->Sequence().IsEmpty())
+  {
+    return;
+  }
+  NCollection_Sequence<occ::handle<ChFiDS_SurfData>>& aSeq =
+    Stripe->ChangeSetOfSurfData()->ChangeSequence();
+  for (int aSide = 0; aSide < 2; aSide++)
+  {
+    const bool isFirst = aSide == 0;
+    if (!(isFirst ? theFirst : theLast))
+    {
+      continue;
+    }
+    const occ::handle<ChFiDS_SurfData>& anEndSD = isFirst ? aSeq.First() : aSeq.Last();
+    for (int aOnS = 1; aOnS <= 2; aOnS++)
+    {
+      const bool onCurve = aOnS == 1 ? anEndSD->IsOnCurve1() : anEndSD->IsOnCurve2();
+      if (!onCurve)
+      {
+        continue;
+      }
+      const TopoDS_Edge anEdge =
+        TopoDS::Edge(DStr.Shape(aOnS == 1 ? anEndSD->IndexOfC1() : anEndSD->IndexOfC2()));
+      ChFiDS_CommonPoint&       anEnd  = anEndSD->ChangeVertex(isFirst, aOnS);
+      const ChFiDS_CommonPoint& aStart = anEndSD->Vertex(!isFirst, aOnS);
+      // the edge is the one the piece rolled on from where it began on it, to the end vertex
+      const TopoDS_Vertex aVertex =
+        isFirst ? Stripe->Spine()->FirstVertex() : Stripe->Spine()->LastVertex();
+      bool aThrough = false;
+      for (TopExp_Explorer aVx(anEdge, TopAbs_VERTEX); aVx.More() && !aThrough; aVx.Next())
+      {
+        aThrough = aVx.Current().IsSame(aVertex);
+      }
+      if (anEdge.IsNull() || anEnd.IsOnArc() || !aThrough || !aStart.IsOnArc()
+          || !aStart.Arc().IsSame(anEdge))
+      {
+        continue;
+      }
+      double                        aFirstPrm = 0.0, aLastPrm = 0.0;
+      const occ::handle<Geom_Curve> aCurve = BRep_Tool::Curve(anEdge, aFirstPrm, aLastPrm);
+      if (aCurve.IsNull())
+      {
+        continue;
+      }
+      GeomAPI_ProjectPointOnCurve aProject(anEnd.Point(), aCurve, aFirstPrm, aLastPrm);
+      if (aProject.NbPoints() < 1 || aProject.LowerDistance() > RUN_OUT_REACH)
+      {
+        continue;
+      }
+      // the stretch the piece ate ends here; the transition on the edge tells the side of the edge
+      // the piece stands on, the same along it as where it began on the edge (the reverse leaves
+      // both sides of a plate at 37 deg not sound)
+      const TopAbs_Orientation aTransition = aStart.TransitionOnArc();
+      anEnd.SetArc(std::max(anEnd.Tolerance(), aProject.LowerDistance()),
+                   anEdge,
+                   aProject.LowerDistanceParameter(),
+                   aTransition);
+    }
   }
 }
 
@@ -6576,6 +6844,10 @@ void ChFi3d_Builder::PerformSetOfSurf(occ::handle<ChFiDS_Stripe>& Stripe, const 
     ChFi3d_EndRanOutToPoint(Stripe,
                             RanOutAlongTheEdge(Stripe, true),
                             RanOutAlongTheEdge(Stripe, false));
+    ChFi3d_EndAtTheFold(Stripe,
+                        DStr,
+                        myRunOutCuts.Contains(Stripe->Spine()->FirstVertex()),
+                        myRunOutCuts.Contains(Stripe->Spine()->LastVertex()));
     ChFi3d_PerformStoppedEnd(Stripe, DStr, myEFMap, myVDataMap, myEVIMap, tolesp, tolapp3d, tol2d, myCapSurfaces);
     ChFi3d_MakeExtremities(Stripe, DStr, myEFMap, tolapp3d, tol2d);
   }

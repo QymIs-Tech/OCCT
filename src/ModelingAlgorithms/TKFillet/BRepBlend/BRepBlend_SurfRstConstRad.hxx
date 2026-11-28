@@ -133,6 +133,18 @@ public:
   //! curvature-continuous curve between the same contact points.
   Standard_EXPORT void Set(const BlendFunc_SectionFamily& Family);
 
+  //! How a section at its fold - the ball touching the face of the edge at its point on the edge -
+  //! is taken: as any other (the default), or as a section of no tangent of its own, for a walk on
+  //! the top edge of a side slanted to a support that ends at the fold, cut there by the side.
+  enum class Fold
+  {
+    AsAnyOther,
+    WithoutTangent
+  };
+
+  //! Sets how a section at its fold is taken (Fold).
+  void Set(const Fold theFold) { myFold = theFold; }
+
   Standard_EXPORT void Section(const double Param,
                                const double U,
                                const double V,
@@ -243,6 +255,7 @@ private:
   double                         theD;
   occ::handle<Adaptor3d_Surface> surfref;
   occ::handle<Adaptor2d_Curve2d> rstref;
+  Fold                           myFold = Fold::AsAnyOther;
   double                         maxang;
   double                         minang;
   double                         distmin;

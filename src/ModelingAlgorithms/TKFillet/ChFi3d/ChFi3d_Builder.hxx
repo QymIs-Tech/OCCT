@@ -875,6 +875,9 @@ protected:
   //! The end vertex of a spine -> the face its rounding runs out along there, a null face when it
   //! does not (RunOutSide); emptied at each computation.
   mutable NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher>  myRunOutSides;
+  //! The end vertices whose rounding runs out past a side slanted to a support: cut by that side
+  //! at the fold where the ball touches it, not run to a point (RunOutSide).
+  mutable NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>                    myRunOutCuts;
   NCollection_List<ChFiDS_Regul>                                                    myRegul;
   NCollection_List<occ::handle<ChFiDS_Stripe>>                                      badstripes;
   NCollection_List<TopoDS_Shape>                                                    badvertices;
