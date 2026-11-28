@@ -1170,6 +1170,14 @@ bool ChFi3d_Builder::SplitKPart(const occ::handle<ChFiDS_SurfData>&             
     F2 = bhs->Face();
   }
   TopoDS_Face FBID;
+  // an end that runs out along an edge is no end on the same face here: the stripe of the torus is
+  // cut where its contact leaves the face, and the rest is walked rolling on the edge to the
+  // vertex. The spine keeps its status for the corners: the end comes to a point at the vertex
+  // (ChFi3d_EndRanOutToPoint), which PerformFilletOnVertex takes for a singular corner
+  const ChFiDS_State aFirstStatus =
+    !RunOutSide(Spine, true).IsNull() ? ChFiDS_OnDiff : Spine->FirstStatus();
+  const ChFiDS_State aLastStatus =
+    !RunOutSide(Spine, false).IsNull() ? ChFiDS_OnDiff : Spine->LastStatus();
 
   // Restriction of SurfDatas by cut lines.
   TopOpeBRepDS_DataStructure&  DStr = myDS->ChangeDS();
@@ -1224,7 +1232,7 @@ bool ChFi3d_Builder::SplitKPart(const occ::handle<ChFiDS_SurfData>&             
     {
       occ::handle<ChFiDS_SurfData>& sd  = SetData.ChangeValue(1);
       ChFiDS_CommonPoint&           CP2 = sd->ChangeVertexFirstOnS2();
-      if (CP2.IsOnArc() && Spine->FirstStatus() == ChFiDS_OnSame)
+      if (CP2.IsOnArc() && aFirstStatus == ChFiDS_OnSame)
       {
         intf = !SearchFace(Spine, CP2, F2, FBID);
       }
@@ -1237,7 +1245,7 @@ bool ChFi3d_Builder::SplitKPart(const occ::handle<ChFiDS_SurfData>&             
     {
       occ::handle<ChFiDS_SurfData>& sd  = SetData.ChangeValue(SetData.Length());
       ChFiDS_CommonPoint&           CP2 = sd->ChangeVertexLastOnS2();
-      if (CP2.IsOnArc() && Spine->LastStatus() == ChFiDS_OnSame)
+      if (CP2.IsOnArc() && aLastStatus == ChFiDS_OnSame)
       {
         intl = !SearchFace(Spine, CP2, F2, FBID);
       }
@@ -1279,7 +1287,7 @@ bool ChFi3d_Builder::SplitKPart(const occ::handle<ChFiDS_SurfData>&             
     {
       occ::handle<ChFiDS_SurfData>& sd  = SetData.ChangeValue(1);
       ChFiDS_CommonPoint&           CP1 = sd->ChangeVertexFirstOnS1();
-      if (CP1.IsOnArc() && Spine->FirstStatus() == ChFiDS_OnSame)
+      if (CP1.IsOnArc() && aFirstStatus == ChFiDS_OnSame)
       {
         intf = !SearchFace(Spine, CP1, F1, FBID);
       }
@@ -1292,7 +1300,7 @@ bool ChFi3d_Builder::SplitKPart(const occ::handle<ChFiDS_SurfData>&             
     {
       occ::handle<ChFiDS_SurfData>& sd  = SetData.ChangeValue(SetData.Length());
       ChFiDS_CommonPoint&           CP1 = sd->ChangeVertexLastOnS1();
-      if (CP1.IsOnArc() && Spine->LastStatus() == ChFiDS_OnSame)
+      if (CP1.IsOnArc() && aLastStatus == ChFiDS_OnSame)
       {
         intl = !SearchFace(Spine, CP1, F1, FBID);
       }
@@ -1492,7 +1500,7 @@ bool ChFi3d_Builder::SplitKPart(const occ::handle<ChFiDS_SurfData>&             
           if (!CP2.IsOnArc() || (CP2.IsOnArc() && SearchFace(Spine, CP2, F2, FBID)))
           {
             CP2 = sov;
-            if (Spine->FirstStatus() != ChFiDS_OnSame)
+            if (aFirstStatus != ChFiDS_OnSame)
             {
               CD2->ChangeInterference(2).SetParameter(CD2->Interference(1).Parameter(true), true);
               intf = false;
@@ -1521,7 +1529,7 @@ bool ChFi3d_Builder::SplitKPart(const occ::handle<ChFiDS_SurfData>&             
           if (!CP1.IsOnArc() || (CP1.IsOnArc() && SearchFace(Spine, CP1, F1, FBID)))
           {
             CP1 = sov;
-            if (Spine->FirstStatus() != ChFiDS_OnSame)
+            if (aFirstStatus != ChFiDS_OnSame)
             {
               CD2->ChangeInterference(1).SetParameter(CD2->Interference(2).Parameter(true), true);
               intf = false;
@@ -1536,7 +1544,7 @@ bool ChFi3d_Builder::SplitKPart(const occ::handle<ChFiDS_SurfData>&             
       // select <onS> switcher so that to get on spine params from
       // Interference with a face where both edges at corner are OnSame
       // eap occ293
-      if (intf && Spine->FirstStatus() == ChFiDS_OnSame)
+      if (intf && aFirstStatus == ChFiDS_OnSame)
       {
         TopoDS_Edge threeE[3];
         ChFi3d_cherche_element(bout1, support, F1, threeE[0], boutemp);
@@ -1628,7 +1636,7 @@ bool ChFi3d_Builder::SplitKPart(const occ::handle<ChFiDS_SurfData>&             
           if (!CP2.IsOnArc() || (CP2.IsOnArc() && SearchFace(Spine, CP2, F2, FBID)))
           {
             CP2 = sov;
-            if (Spine->LastStatus() != ChFiDS_OnSame)
+            if (aLastStatus != ChFiDS_OnSame)
             {
               CD4->ChangeInterference(2).SetParameter(CD4->Interference(1).Parameter(false), false);
               intl = false;
@@ -1657,7 +1665,7 @@ bool ChFi3d_Builder::SplitKPart(const occ::handle<ChFiDS_SurfData>&             
           if (!CP1.IsOnArc() || (CP1.IsOnArc() && SearchFace(Spine, CP1, F1, FBID)))
           {
             CP1 = sov;
-            if (Spine->LastStatus() != ChFiDS_OnSame)
+            if (aLastStatus != ChFiDS_OnSame)
             {
               CD4->ChangeInterference(1).SetParameter(CD4->Interference(2).Parameter(false), false);
               intl = false;
@@ -1673,7 +1681,7 @@ bool ChFi3d_Builder::SplitKPart(const occ::handle<ChFiDS_SurfData>&             
       // select <onS> switcher so that to get on spine params from
       // Interference with a face where both edges at corner are OnSame
       // eap occ293
-      if (intl && Spine->LastStatus() == ChFiDS_OnSame)
+      if (intl && aLastStatus == ChFiDS_OnSame)
       {
         TopoDS_Edge threeE[3];
         ChFi3d_cherche_element(bout2, support, F1, threeE[0], boutemp);

@@ -18,6 +18,7 @@
 #include <Blend_Point.hxx>
 #include <BlendFunc.hxx>
 #include <BRepBlend_SurfRstConstRad.hxx>
+
 #include <BlendFunc_NormalJet.hxx>
 #include <ElCLib.hxx>
 #include <GeomFill.hxx>
@@ -32,6 +33,18 @@
 #include <Precision.hxx>
 #include <Standard_DomainError.hxx>
 #include <Standard_NotImplemented.hxx>
+
+namespace
+{
+//! The share of the radius under which the gap between the points of a section on the face and on
+//! the edge is a section pinched to a point. A rounding running out along an edge to the vertex
+//! where the edge touches the face narrows to 1e-4 there, and the deflection of the walk on the
+//! edge (CheckDeflectionOnRst) normalises a direction of no length as the width goes to nothing
+//! (R0.5 to R3 of a foot along the top edge of a side tangent to its boss). 5e-3 R is 2.5e-3 at
+//! R0.5 and 1.5e-2 at R3, above that width, and some three hundred times under the width of a
+//! section rolling on an edge that does not run out (R sqrt 2 at a right angle).
+constexpr double PINCHED_SHARE = 5.e-3;
+} // namespace
 
 #define Eps 1.e-15
 
@@ -313,6 +326,13 @@ bool BRepBlend_SurfRstConstRad::IsSolution(const math_Vector& Sol, const double 
     {
       istangent = true;
     }
+  }
+  // a section pinched to a point - the ball touching the face and the edge where the edge touches
+  // the face, a rounding running out along an edge - has no tangent of its own: the walk steps on
+  // without one
+  if (pts.Distance(ptrst) < PINCHED_SHARE * std::abs(ray))
+  {
+    istangent = true;
   }
 
   if (!istangent)

@@ -694,6 +694,21 @@ protected:
                                   const TopoDS_Face&               FRef,
                                   TopoDS_Face&                     FVoi) const;
 
+  //! The face a rounding's end runs out along, or a null face: kept on its edge, at the first or
+  //! last vertex of theSpine (a fillet of one radius, open, its end not stopped, no other spine
+  //! through that vertex) a face that is no support meets a support tangent along an edge through
+  //! the vertex - the side of a plate tangent to a boss at the end of the foot of the boss. The
+  //! rounding then rolls on the edge of that face its contact runs onto, to the vertex, its width
+  //! going to nothing, instead of being cut by the face. Decided once for each end of a
+  //! computation (myRunOutSides).
+  Standard_EXPORT TopoDS_Face RunOutSide(const occ::handle<ChFiDS_Spine>& theSpine,
+                                         const bool                       theIsFirst) const;
+
+  //! Returns true when the stripe's piece at its first or last end ran out along an edge to the
+  //! vertex there (RunOutSide): both points of its end section stand at the vertex.
+  Standard_EXPORT bool RanOutAlongTheEdge(const occ::handle<ChFiDS_Stripe>& theStripe,
+                                          const bool                        theIsFirst) const;
+
   Standard_EXPORT bool StripeOrientations(const occ::handle<ChFiDS_Spine>& Sp,
                                           TopAbs_Orientation&              Or1,
                                           TopAbs_Orientation&              Or2,
@@ -857,6 +872,9 @@ protected:
   occ::handle<TopOpeBRepBuild_HBuilder>                                             myCoup;
   NCollection_List<occ::handle<ChFiDS_Stripe>>                                      myListStripe;
   ChFiDS_StripeMap                                                                  myVDataMap;
+  //! The end vertex of a spine -> the face its rounding runs out along there, a null face when it
+  //! does not (RunOutSide); emptied at each computation.
+  mutable NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher>  myRunOutSides;
   NCollection_List<ChFiDS_Regul>                                                    myRegul;
   NCollection_List<occ::handle<ChFiDS_Stripe>>                                      badstripes;
   NCollection_List<TopoDS_Shape>                                                    badvertices;

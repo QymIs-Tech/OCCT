@@ -979,6 +979,9 @@ TEST(BRepFilletAPI_MakeFilletTest, RootOfABossOnARoundCornerEndsAgainstTheFlatSi
       if (aRow.round)
       {
         BRepFilletAPI_MakeFillet aBlend(aBody);
+        // cut by the side, kept on its surface: kept on its edge the end runs out along the side's
+        // edge
+        aBlend.SetOverflow(ChFi3d_KeepSurface);
         for (NCollection_List<TopoDS_Shape>::Iterator anIt(aRoot); anIt.More(); anIt.Next())
         {
           aBlend.Add(aRow.size, TopoDS::Edge(anIt.Value()));
@@ -2055,6 +2058,9 @@ static void RootsRoundAndBevel(const TopoDS_Shape& theBody, const char* theForm)
         if (aRow.round)
         {
           BRepFilletAPI_MakeFillet aBlend(theBody);
+          // cut by the side, kept on its surface: kept on its edge the end runs out along the
+          // side's edge
+          aBlend.SetOverflow(ChFi3d_KeepSurface);
           for (NCollection_List<TopoDS_Shape>::Iterator anIt(aRoot); anIt.More(); anIt.Next())
           {
             aBlend.Add(aRow.size, asHanded(anIt.Value()));
@@ -2501,6 +2507,8 @@ TEST(BRepFilletAPI_MakeFilletTest, TheRootOfABossRoundedAfterAnotherIsRoundedAsO
   const TopoDS_Shape aPart = ShapeOfHex(THE_PART_OF_A_DOCUMENT);
   ASSERT_FALSE(aPart.IsNull());
   BRepFilletAPI_MakeFillet             aFirst(aPart);
+  // cut by the side, kept on its surface: kept on its edge the end runs out along the side's edge
+  aFirst.SetOverflow(ChFi3d_KeepSurface);
   const NCollection_List<TopoDS_Shape> aRootOfB = RootOf(aPart, gp_Pnt2d(15, 0));
   ASSERT_FALSE(aRootOfB.IsEmpty()) << "the root of (15, 0)";
   for (NCollection_List<TopoDS_Shape>::Iterator anIt(aRootOfB); anIt.More(); anIt.Next())
@@ -2517,6 +2525,9 @@ TEST(BRepFilletAPI_MakeFilletTest, TheRootOfABossRoundedAfterAnotherIsRoundedAsO
     if (theRound)
     {
       BRepFilletAPI_MakeFillet aBlend(theBody);
+      // cut by the side, kept on its surface: kept on its edge the end runs out along the side's
+      // edge
+      aBlend.SetOverflow(ChFi3d_KeepSurface);
       for (NCollection_List<TopoDS_Shape>::Iterator anIt(aRoot); anIt.More(); anIt.Next())
       {
         aBlend.Add(theSize, TopoDS::Edge(anIt.Value()));
@@ -4757,4 +4768,263 @@ TEST(BRepFilletAPI_MakeFilletTest, CornerOfThreeCurvatureContinuousRoundingsMeet
     EXPECT_LE(aJump, aSetback > 0.0 ? 3.5e-2 : 1.5e-2) << "set back " << aSetback;
     EXPECT_LE(aKink, 0.1) << "set back " << aSetback;
   }
+}
+
+//! A plate 5 thick whose outline runs round three circles of R5 about (-15, 0), (15, 0) and
+//! (0, 30) - each side tangent to two of them - with a boss of R5, 10 high, on each: at each end
+//! of the foot of a boss the side of the plate is tangent to the boss.
+static TopoDS_Shape PlateRunningRoundItsBosses(const double theSeamOfTheFirst = -1.0)
+{
+  const double            aR    = 5.0;
+  const gp_Pnt            aC[3] = {gp_Pnt(-15, 0, 0), gp_Pnt(15, 0, 0), gp_Pnt(0, 30, 0)};
+  BRepBuilderAPI_MakeWire aWire;
+  gp_Vec                  anOut[3];
+  for (int i = 0; i < 3; ++i)
+  {
+    gp_Vec aD(aC[i], aC[(i + 1) % 3]);
+    aD.Normalize();
+    anOut[i] = gp_Vec(aD.Y(), -aD.X(), 0) * aR;
+  }
+  for (int i = 0; i < 3; ++i)
+  {
+    const int j = (i + 1) % 3;
+    aWire.Add(BRepBuilderAPI_MakeEdge(
+                GC_MakeSegment(aC[i].Translated(anOut[i]), aC[j].Translated(anOut[i])).Value())
+                .Edge());
+    gp_Vec aMid = anOut[i] + anOut[j];
+    aMid.Normalize();
+    aWire.Add(BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(aC[j].Translated(anOut[i]),
+                                                         aC[j].Translated(aMid * aR),
+                                                         aC[j].Translated(anOut[j]))
+                                        .Value())
+                .Edge());
+  }
+  TopoDS_Shape aBody =
+    BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(aWire.Wire()).Face(), gp_Vec(0, 0, 5)).Shape();
+  for (int i = 0; i < 3; ++i)
+  {
+    // the seam of the first boss at theSeamOfTheFirst deg about its axis, when one is given
+    const gp_Ax2     anAxis = i == 0 && theSeamOfTheFirst >= 0.0
+                                ? gp_Ax2(aC[i],
+                                         gp::DZ(),
+                                         gp_Dir(std::cos(theSeamOfTheFirst * M_PI / 180.0),
+                                                std::sin(theSeamOfTheFirst * M_PI / 180.0),
+                                                0))
+                                : gp_Ax2(aC[i], gp::DZ());
+    BRepAlgoAPI_Fuse aFuse(aBody, BRepPrimAPI_MakeCylinder(anAxis, aR, 10).Shape());
+    aFuse.SimplifyResult();
+    aBody = aFuse.Shape();
+  }
+  return aBody;
+}
+
+//! The highest point of the upright planes of theShape: the sides of the plate.
+static double TopOfTheSides(const TopoDS_Shape& theShape)
+{
+  double aTop = -1.e100;
+  for (TopExp_Explorer anExp(theShape, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    const TopoDS_Face&  aFace = TopoDS::Face(anExp.Current());
+    BRepAdaptor_Surface aSurface(aFace);
+    if (aSurface.GetType() != GeomAbs_Plane
+        || std::abs(aSurface.Plane().Axis().Direction().Z()) > 1.e-6)
+    {
+      continue;
+    }
+    Bnd_Box aBox;
+    BRepBndLib::AddOptimal(aFace, aBox, false, false);
+    double x0, y0, z0, x1, y1, z1;
+    aBox.Get(x0, y0, z0, x1, y1, z1);
+    aTop = std::max(aTop, z1);
+  }
+  return aTop;
+}
+
+// THE END OF A FOOT KEPT ON ITS EDGE RUNS OUT ALONG THE TOP EDGE OF A SIDE TANGENT TO THE BOSS: the
+// foot of the boss about (-15, 0) of a plate whose sides run tangent into its bosses, rounded R0.5,
+// R1, R2 and R3. Kept on its edge, each end rolls the ball on the top edge of the side to the
+// vertex where the side touches the boss, its width going to nothing: the body is sound, the sides
+// stand no higher than the top of the plate, and it takes the volume of the balls rolled so, by a
+// quadrature of their envelope (1.01201, 3.89634, 14.951, 32.900, within 0.02). Kept on its surface
+// it is cut by the side: a cap on the side as high as the plate and the radius, the
+// volume of the torus cut by it. Reported behaviour: either way the foot was cut by the side, a cap
+// rising on it, where other modellers keep the edge of the side and run the rounding out to it.
+TEST(BRepFilletAPI_MakeFilletTest,
+     TheEndOfAFootKeptOnItsEdgeRunsOutAlongTheTopEdgeOfASideTangentToTheBoss)
+{
+  struct Row
+  {
+    double radius;
+    double runOut;
+    double cut;
+  };
+
+  const Row          aRows[] = {{0.5, 1.01201, 1.061048},
+                                {1.0, 3.89634, 4.163383},
+                                {2.0, 14.951, 16.363876},
+                                {3.0, 32.900, 36.585285}};
+  const TopoDS_Shape aBody   = PlateRunningRoundItsBosses();
+  GProp_GProps       aBefore;
+  BRepGProp::VolumeProperties(aBody, aBefore);
+  // the arc of the foot from the end tangent to the side below, (-15, -5), to (-10, 0)
+  const NCollection_List<TopoDS_Shape> aRoot = RootOf(aBody, gp_Pnt2d(-15, 0));
+  TopoDS_Edge                          aFoot;
+  for (NCollection_List<TopoDS_Shape>::Iterator anIt(aRoot); anIt.More(); anIt.Next())
+  {
+    BRepAdaptor_Curve aCurve(TopoDS::Edge(anIt.Value()));
+    const gp_Pnt      aMid = aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()));
+    if (aMid.Distance(gp_Pnt(-11.465005, -3.534995, 5.0)) < 1.e-3)
+    {
+      aFoot = TopoDS::Edge(anIt.Value());
+    }
+  }
+  ASSERT_FALSE(aFoot.IsNull());
+  for (const Row& aRow : aRows)
+  {
+    for (const ChFi3d_Overflow aKept : {ChFi3d_KeepEdge, ChFi3d_KeepSurface})
+    {
+      BRepFilletAPI_MakeFillet aFillet(aBody);
+      aFillet.SetOverflow(aKept);
+      aFillet.Add(aRow.radius, aFoot);
+      aFillet.Build();
+      ASSERT_TRUE(aFillet.IsDone()) << "R" << aRow.radius << " kept " << aKept;
+      EXPECT_TRUE(BRepCheck_Analyzer(aFillet.Shape()).IsValid()) << "R" << aRow.radius;
+      GProp_GProps anAfter;
+      BRepGProp::VolumeProperties(aFillet.Shape(), anAfter);
+      const double anAdded = anAfter.Mass() - aBefore.Mass();
+      if (aKept == ChFi3d_KeepEdge)
+      {
+        EXPECT_NEAR(anAdded, aRow.runOut, 0.02) << "R" << aRow.radius;
+        EXPECT_NEAR(TopOfTheSides(aFillet.Shape()), 5.0, 1.e-6) << "R" << aRow.radius;
+      }
+      else
+      {
+        EXPECT_NEAR(anAdded, aRow.cut, 1.e-3) << "R" << aRow.radius;
+        EXPECT_NEAR(TopOfTheSides(aFillet.Shape()), 5.0 + aRow.radius, 1.e-3) << "R" << aRow.radius;
+      }
+    }
+  }
+}
+
+// THE FOOT RUNS OUT AT BOTH ENDS WHEREVER THE SEAM OF ITS BOSS STANDS: the whole foot of the boss
+// about (-15, 0) of a plate whose sides run tangent into its bosses, rounded R0.5 to R3 kept on its
+// edge, the seam of the boss turned to stand on the end (-15, -5) and 3.4, 15, 26.6, 33.4 and 45
+// deg from it - inside and past the stretch where the ball rolls on the top edge of the side,
+// acos(5 / (5 + R)) of the arc from the end - and as far from that end on the other side of the
+// other end. The body is sound and takes the volume of the same foot whose seam stands in the
+// middle of the arc, within 0.02: the faces of a run-out are laid within 0.008 of the envelope of
+// the balls (the quadrature of the foot on its own), two run-outs laid apart by their seam twice
+// that. Reported behaviour: with the seam inside the stretch the run-out
+// came in two pieces, the second cutting the top edge of the side once more where they met, an
+// extra face left in the body and the root dropped.
+TEST(BRepFilletAPI_MakeFilletTest, TheFootRunsOutAtBothEndsWhereverTheSeamOfItsBossStands)
+{
+  // the foot runs over the plate from the end at -90 deg, tangent to the side below, through
+  // 33.69 deg towards (0, 10) to the end at 153.43 deg, tangent to the side towards (0, 30)
+  const double aMiddle     = 31.715;
+  const double anOffsets[] = {0.0, 3.4, 15.0, 26.6, 33.4, 45.0};
+  const double anEnds[]    = {-90.0, 153.435};
+  for (const double aRadius : {0.5, 1.0, 2.0, 3.0})
+  {
+    const auto aRounded = [&](const double theSeam, double& theAdded) {
+      const TopoDS_Shape aBody = PlateRunningRoundItsBosses(std::fmod(theSeam + 360.0, 360.0));
+      GProp_GProps       aBefore;
+      BRepGProp::VolumeProperties(aBody, aBefore);
+      BRepFilletAPI_MakeFillet aFillet(aBody);
+      aFillet.SetOverflow(ChFi3d_KeepEdge);
+      const NCollection_List<TopoDS_Shape> aRoot = RootOf(aBody, gp_Pnt2d(-15, 0));
+      for (NCollection_List<TopoDS_Shape>::Iterator anIt(aRoot); anIt.More(); anIt.Next())
+      {
+        aFillet.Add(aRadius, TopoDS::Edge(anIt.Value()));
+      }
+      aFillet.Build();
+      if (!aFillet.IsDone() || !BRepCheck_Analyzer(aFillet.Shape()).IsValid())
+      {
+        return false;
+      }
+      GProp_GProps anAfter;
+      BRepGProp::VolumeProperties(aFillet.Shape(), anAfter);
+      theAdded = anAfter.Mass() - aBefore.Mass();
+      return true;
+    };
+    double aWant = 0.0;
+    ASSERT_TRUE(aRounded(aMiddle, aWant)) << "R" << aRadius << " seam in the middle";
+    // the foot with its seam in the middle takes the volume of the quadrature of its run-outs
+    const double aQuadrature = aRadius == 0.5   ? 1.01201
+                               : aRadius == 1.0 ? 3.89634
+                               : aRadius == 2.0 ? 14.951
+                                                : 32.900;
+    EXPECT_NEAR(aWant, aQuadrature, 0.02) << "R" << aRadius << " seam in the middle";
+    for (const double anEnd : anEnds)
+    {
+      for (const double anOffset : anOffsets)
+      {
+        const double aSeam  = anEnd < 0.0 ? anEnd + anOffset : anEnd - anOffset;
+        double       aGot   = 0.0;
+        const bool   aSound = aRounded(aSeam, aGot);
+        EXPECT_TRUE(aSound) << "R" << aRadius << " seam at " << aSeam << " deg";
+        if (aSound)
+        {
+          EXPECT_NEAR(aGot, aWant, 0.02) << "R" << aRadius << " seam at " << aSeam << " deg";
+        }
+      }
+    }
+  }
+}
+
+// A BEVEL AND A ROUNDING OF A VARYING RADIUS DO NOT RUN OUT: the foot of the boss about (-15, 0) of
+// a plate whose sides run tangent into its bosses, bevelled 0.5 to 2 and rounded from R0.5 to R1.5
+// along it, kept on its edge. Neither runs out along the top edge of the side - a bevel has no
+// ball, a radius that varies is not walked to a point - each is cut by the side as kept on its
+// surface: the body sound, the same volume both ways, the side rising above the top of the plate.
+TEST(BRepFilletAPI_MakeFilletTest, ABevelAndARoundingOfAVaryingRadiusDoNotRunOut)
+{
+  const TopoDS_Shape                   aBody = PlateRunningRoundItsBosses();
+  const NCollection_List<TopoDS_Shape> aRoot = RootOf(aBody, gp_Pnt2d(-15, 0));
+  ASSERT_FALSE(aRoot.IsEmpty());
+  for (const double aSize : {0.5, 1.0, 2.0})
+  {
+    double aVolumes[2] = {0.0, 0.0};
+    int    aRow        = 0;
+    for (const ChFi3d_Overflow aKept : {ChFi3d_KeepEdge, ChFi3d_KeepSurface})
+    {
+      BRepFilletAPI_MakeChamfer aChamfer(aBody);
+      aChamfer.SetOverflow(aKept);
+      for (NCollection_List<TopoDS_Shape>::Iterator anIt(aRoot); anIt.More(); anIt.Next())
+      {
+        aChamfer.Add(aSize, TopoDS::Edge(anIt.Value()));
+      }
+      aChamfer.Build();
+      ASSERT_TRUE(aChamfer.IsDone()) << "bevel " << aSize << " kept " << aKept;
+      EXPECT_TRUE(BRepCheck_Analyzer(aChamfer.Shape()).IsValid()) << "bevel " << aSize;
+      EXPECT_GT(TopOfTheSides(aChamfer.Shape()), 5.0 + 0.1) << "bevel " << aSize;
+      GProp_GProps aProps;
+      BRepGProp::VolumeProperties(aChamfer.Shape(), aProps);
+      aVolumes[aRow++] = aProps.Mass();
+    }
+    EXPECT_NEAR(aVolumes[0], aVolumes[1], 1.e-6) << "bevel " << aSize;
+  }
+  double aVolumes[2] = {0.0, 0.0};
+  int    aRow        = 0;
+  for (const ChFi3d_Overflow aKept : {ChFi3d_KeepEdge, ChFi3d_KeepSurface})
+  {
+    BRepFilletAPI_MakeFillet aFillet(aBody);
+    aFillet.SetOverflow(aKept);
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(aRoot); anIt.More(); anIt.Next())
+    {
+      aFillet.Add(0.5, 1.5, TopoDS::Edge(anIt.Value()));
+    }
+    aFillet.Build();
+    if (!aFillet.IsDone())
+    {
+      // a varying rounding the kernel does not lay here is no run-out either
+      aVolumes[aRow++] = 0.0;
+      continue;
+    }
+    EXPECT_TRUE(BRepCheck_Analyzer(aFillet.Shape()).IsValid()) << "varying, kept " << aKept;
+    GProp_GProps aProps;
+    BRepGProp::VolumeProperties(aFillet.Shape(), aProps);
+    aVolumes[aRow++] = aProps.Mass();
+  }
+  EXPECT_NEAR(aVolumes[0], aVolumes[1], 1.e-6) << "varying";
 }

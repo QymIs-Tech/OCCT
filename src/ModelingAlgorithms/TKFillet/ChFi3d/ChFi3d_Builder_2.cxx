@@ -1772,6 +1772,12 @@ bool ChFi3d_Builder::StartSol(
             break;
           }
         }
+        // an end that runs out along an edge rolls on that edge to the vertex: the arc through the
+        // vertex into the face it runs out along stays the obstacle
+        if (!c1obstacle && Fv.IsSame(RunOutSide(Spine, isfirst)))
+        {
+          c1obstacle = true;
+        }
       }
       if (c1obstacle && OverflowOf(Spine) == ChFi3d_KeepSurface)
       {
@@ -1867,7 +1873,180 @@ bool ChFi3d_Builder::StartSol(
   return true;
 }
 
+//! Where two pieces of a stripe both roll on side theSide on the same edge of an obstacle and
+//! meet on that edge, their common point is inside the stretch of the edge they eat: it is made a
+//! point of no arc on both, so the edge is cut only where the stretch ends.
+static void ChFi3d_InsideTheEdgeRolledOn(const TopOpeBRepDS_DataStructure&   theDS,
+                                         const occ::handle<ChFiDS_SurfData>& theCur,
+                                         const occ::handle<ChFiDS_SurfData>& theNext,
+                                         ChFiDS_CommonPoint&                 theLast,
+                                         ChFiDS_CommonPoint&                 theFirst,
+                                         const int                           theSide)
+{
+  const bool onCurves = theSide == 1 ? theCur->IsOnCurve1() && theNext->IsOnCurve1()
+                                     : theCur->IsOnCurve2() && theNext->IsOnCurve2();
+  if (!onCurves || !theLast.IsOnArc() || !theFirst.IsOnArc() || theLast.IsVertex()
+      || theFirst.IsVertex())
+  {
+    return;
+  }
+  const int aCur  = theSide == 1 ? theCur->IndexOfC1() : theCur->IndexOfC2();
+  const int aNext = theSide == 1 ? theNext->IndexOfC1() : theNext->IndexOfC2();
+  if (aCur != aNext || !theLast.Arc().IsSame(theDS.Shape(aCur))
+      || !theFirst.Arc().IsSame(theDS.Shape(aCur)))
+  {
+    return;
+  }
+  // Reset keeps the point, the parameter on the spine and the vector; the tolerance is set anew
+  // by the caller from the boxes of both pieces
+  for (ChFiDS_CommonPoint* aPoint : {&theLast, &theFirst})
+  {
+    const double aTol = aPoint->Tolerance();
+    aPoint->Reset();
+    aPoint->SetTolerance(aTol);
+  }
+}
+
 //=================================================================================================
+
+//! The face a rounding of theSpine runs out along at theEnd, the vertex of its end, its supports
+//! theOn and theOther there: a face that is no support, meeting a support tangent along an edge
+//! through theEnd; the tangency read off the geometry, a seam of a cylinder and a plane tangent to
+//! it is flagged C0. Null when there is none.
+static TopoDS_Face ChFi3d_TangentAtTheEnd(const ChFiDS_Map&    theEFMap,
+                                          const TopoDS_Vertex& theEnd,
+                                          const TopoDS_Face&   theOn,
+                                          const TopoDS_Face&   theOther)
+{
+  for (const TopoDS_Face& aSupport : {theOn, theOther})
+  {
+    for (TopExp_Explorer anExp(aSupport, TopAbs_EDGE); anExp.More(); anExp.Next())
+    {
+      const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+      if (!theEFMap.Contains(anEdge))
+      {
+        continue;
+      }
+      bool aThroughEnd = false;
+      for (TopExp_Explorer aVx(anEdge, TopAbs_VERTEX); aVx.More() && !aThroughEnd; aVx.Next())
+      {
+        aThroughEnd = aVx.Current().IsSame(theEnd);
+      }
+      if (!aThroughEnd)
+      {
+        continue;
+      }
+      for (NCollection_List<TopoDS_Shape>::Iterator anIt(theEFMap(anEdge)); anIt.More();
+           anIt.Next())
+      {
+        const TopoDS_Face aFace = TopoDS::Face(anIt.Value());
+        if (!aFace.IsSame(theOn) && !aFace.IsSame(theOther)
+            && ChFi3d::IsTangentFaces(anEdge, aSupport, aFace))
+        {
+          return aFace;
+        }
+      }
+    }
+  }
+  return TopoDS_Face();
+}
+
+TopoDS_Face ChFi3d_Builder::RunOutSide(const occ::handle<ChFiDS_Spine>& theSpine,
+                                       const bool                       theIsFirst) const
+{
+  // the run-out is walked for a rounding of one radius: BRepBlend_SurfRstEvolRad has no pinch, a
+  // radius that varies is cut by the face. A corner set back is no reason to stop: the end of a
+  // run-out is no corner of three, and the roots of a boss rounded so hold the volume of the plain
+  // rounding to the last digit
+  const occ::handle<ChFiDS_FilSpine> aFillet = occ::down_cast<ChFiDS_FilSpine>(theSpine);
+  if (aFillet.IsNull() || !aFillet->IsConstant() || theSpine->IsPeriodic()
+      || OverflowOf(theSpine) != ChFi3d_KeepEdge || theSpine->IsStoppedExtremity(theIsFirst)
+      || theSpine->NbEdges() < 1)
+  {
+    return TopoDS_Face();
+  }
+  const TopoDS_Vertex anEnd = theIsFirst ? theSpine->FirstVertex() : theSpine->LastVertex();
+  if (anEnd.IsNull())
+  {
+    return TopoDS_Face();
+  }
+  if (myRunOutSides.IsBound(anEnd))
+  {
+    return TopoDS::Face(myRunOutSides(anEnd));
+  }
+  TopoDS_Face aSide;
+  // the supports are those of the edge of the spine at that end
+  const TopoDS_Edge& anEdge  = theSpine->Edges(theIsFirst ? 1 : theSpine->NbEdges());
+  bool               aShared = false;
+  // another spine through the vertex makes it a corner, not an end that runs out
+  for (NCollection_List<occ::handle<ChFiDS_Stripe>>::Iterator anIt(myListStripe);
+       anIt.More() && !aShared;
+       anIt.Next())
+  {
+    const occ::handle<ChFiDS_Spine>& anOther = anIt.Value()->Spine();
+    if (anOther.IsNull() || anOther == theSpine)
+    {
+      continue;
+    }
+    for (int i = 1; i <= anOther->NbEdges() && !aShared; ++i)
+    {
+      for (TopExp_Explorer aVx(anOther->Edges(i), TopAbs_VERTEX); aVx.More(); aVx.Next())
+      {
+        aShared = aShared || aVx.Current().IsSame(anEnd);
+      }
+    }
+  }
+  if (!aShared && myEFMap.Contains(anEdge) && myEFMap(anEdge).Extent() == 2)
+  {
+    aSide = ChFi3d_TangentAtTheEnd(myEFMap,
+                                   anEnd,
+                                   TopoDS::Face(myEFMap(anEdge).First()),
+                                   TopoDS::Face(myEFMap(anEdge).Last()));
+  }
+  myRunOutSides.Bind(anEnd, aSide);
+  return aSide;
+}
+
+namespace
+{
+//! How near the vertex at the end of a spine both points of the section at the end of a piece
+//! stand for the piece to have run out to that vertex: a rounding rolling on an edge to the vertex
+//! where the edge touches the other face comes to a width of 1e-4 there, short of it by the
+//! approximation (1e-3 at R2, 2e-4 at R0.5): ten times the largest gap measured. The common points
+//! moved to the vertex take the gap they stand at as their tolerance, not this reach.
+constexpr double RUN_OUT_REACH = 1.e-2;
+} // namespace
+
+//! Whether the piece theSD ran out to theEnd at its first or last section: both points of that
+//! section stand at the vertex, the width gone, so the walk past it has nothing to walk.
+static bool ChFi3d_RanOutAt(const occ::handle<ChFiDS_SurfData>& theSD,
+                            const bool                          theIsFirst,
+                            const TopoDS_Vertex&                theEnd)
+{
+  if (theSD.IsNull() || theEnd.IsNull())
+  {
+    return false;
+  }
+  const gp_Pnt anEnd = BRep_Tool::Pnt(theEnd);
+  return theSD->Vertex(theIsFirst, 1).Point().Distance(anEnd) < RUN_OUT_REACH
+         && theSD->Vertex(theIsFirst, 2).Point().Distance(anEnd) < RUN_OUT_REACH;
+}
+
+bool ChFi3d_Builder::RanOutAlongTheEdge(const occ::handle<ChFiDS_Stripe>& theStripe,
+                                        const bool                        theIsFirst) const
+{
+  if (theStripe.IsNull() || theStripe->SetOfSurfData().IsNull()
+      || theStripe->SetOfSurfData()->Sequence().IsEmpty()
+      || RunOutSide(theStripe->Spine(), theIsFirst).IsNull())
+  {
+    return false;
+  }
+  const occ::handle<ChFiDS_Spine>& aSpine = theStripe->Spine();
+  return ChFi3d_RanOutAt(theIsFirst ? theStripe->SetOfSurfData()->Sequence().First()
+                                    : theStripe->SetOfSurfData()->Sequence().Last(),
+                         theIsFirst,
+                         theIsFirst ? aSpine->FirstVertex() : aSpine->LastVertex());
+}
 
 bool ChFi3d_Builder::SearchFace(const occ::handle<ChFiDS_Spine>& Spine,
                                 const ChFiDS_CommonPoint&        Pc,
@@ -3351,7 +3530,7 @@ void ChFi3d_Builder::PerformSetOfSurfOnElSpine(const occ::handle<ChFiDS_ElSpine>
       // piece of a spine of one edge) where a side of the piece last laid stands on an arc into an
       // obstacle it is kept on its surface past walks on once, so a second obstacle on that edge is
       // not walked
-      if (aWalkedOnL > 0)
+      if (aWalkedOnL > 0 || RanOutAlongTheEdge(Stripe, false))
       {
         fini = true;
       }
@@ -3417,7 +3596,7 @@ void ChFi3d_Builder::PerformSetOfSurfOnElSpine(const occ::handle<ChFiDS_ElSpine>
     {
       fini     = ((First - wf) <= 10. * tolesp || (intf && !(obstacleon1 || obstacleon2)));
       // the same at the first end
-      if (aWalkedOnF > 0)
+      if (aWalkedOnF > 0 || RanOutAlongTheEdge(Stripe, true))
       {
         fini = true;
       }
@@ -4295,6 +4474,13 @@ void ChFi3d_Builder::PerformSetOfKGen(occ::handle<ChFiDS_Stripe>& Stripe, const 
         }
       }
 
+      // two pieces rolling on one edge of an obstacle - a run-out cut where the other side crosses
+      // the seam of its face - meet inside the stretch of that edge they eat: their common point
+      // is no end of it, else the edge is cut there once for each piece and a face of no area is
+      // left between the cuts (the foot of a boss whose seam stands inside the run-out)
+      ChFi3d_InsideTheEdgeRolledOn(DStr, cursd, nextsd, curp1, nextp1, 1);
+      ChFi3d_InsideTheEdgeRolledOn(DStr, cursd, nextsd, curp2, nextp2, 2);
+
       curp1.SetTolerance(tol1);
       nextp1.SetTolerance(tol1);
       curp2.SetTolerance(tol2);
@@ -4443,6 +4629,67 @@ void ChFi3d_Builder::PerformSetOfKGen(occ::handle<ChFiDS_Stripe>& Stripe, const 
   }
 }
 
+//! Both common points of the section at the first or last end of theSD made theVertex, at
+//! theParam on the spine: an end run to a point, its tolerance the gap of the section from the
+//! vertex or the vertex's own, whichever is larger.
+static void ChFi3d_EndAtTheVertex(const occ::handle<ChFiDS_SurfData>& theSD,
+                                  const bool                          theIsFirst,
+                                  const TopoDS_Vertex&                theVertex,
+                                  const double                        theParam,
+                                  const double                        theGap)
+{
+  const gp_Pnt aPV = BRep_Tool::Pnt(theVertex);
+  for (int aOnS = 1; aOnS <= 2; aOnS++)
+  {
+    ChFiDS_CommonPoint& aCV = theSD->ChangeVertex(theIsFirst, aOnS);
+    aCV.Reset();
+    aCV.SetVertex(theVertex);
+    aCV.SetPoint(aPV);
+    aCV.SetParameter(theParam);
+    aCV.SetTolerance(std::max(theGap, BRep_Tool::Tolerance(theVertex)));
+  }
+}
+
+//=======================================================================
+// function : ChFi3d_EndRanOutToPoint
+// purpose  : AN END RUN OUT ALONG AN EDGE ENDS AT ITS VERTEX. A rounding rolling on the edge a side
+//            meets its other support along comes to a width of nothing at the vertex where the edge
+//            touches that support, short of it by the approximation (1e-3 at R2 on a foot of a boss
+//            whose plate side is tangent to it): both common points of its end become the vertex,
+//            and the end is singular, not a corner of a face.
+//=======================================================================
+
+static void ChFi3d_EndRanOutToPoint(occ::handle<ChFiDS_Stripe>& Stripe,
+                                    const bool                  theRanFirst,
+                                    const bool                  theRanLast)
+{
+  const occ::handle<ChFiDS_Spine>& sp = Stripe->Spine();
+  if (sp.IsNull() || sp->IsPeriodic() || Stripe->SetOfSurfData().IsNull())
+  {
+    return;
+  }
+  NCollection_Sequence<occ::handle<ChFiDS_SurfData>>& aSeq =
+    Stripe->ChangeSetOfSurfData()->ChangeSequence();
+  if (aSeq.IsEmpty())
+  {
+    return;
+  }
+  for (int aSide = 0; aSide < 2; aSide++)
+  {
+    const bool                          isFirst = aSide == 0;
+    const occ::handle<ChFiDS_SurfData>& aEndSD  = isFirst ? aSeq.First() : aSeq.Last();
+    const TopoDS_Vertex                 aVtx    = isFirst ? sp->FirstVertex() : sp->LastVertex();
+    if (!(isFirst ? theRanFirst : theRanLast))
+    {
+      continue;
+    }
+    const gp_Pnt aPV  = BRep_Tool::Pnt(aVtx);
+    const double aGap = std::max(aPV.Distance(aEndSD->Vertex(isFirst, 1).Point()),
+                                 aPV.Distance(aEndSD->Vertex(isFirst, 2).Point()));
+    ChFi3d_EndAtTheVertex(aEndSD, isFirst, aVtx, aEndSD->Vertex(isFirst, 1).Parameter(), aGap);
+  }
+}
+
 //=======================================================================
 // function : ChFi3d_EndStoppedAtPoint
 // purpose  : A STOPPED END RUN OUT TO A POINT. Where the spine stops though its tangent chain goes on, the faces go
@@ -4560,15 +4807,7 @@ static void ChFi3d_EndStoppedAtPoint(occ::handle<ChFiDS_Stripe>& Stripe,
     const gp_Pnt        aPV  = BRep_Tool::Pnt(aVtx);
     const double        aGap =
       std::max(aPV.Distance(aSurf->Value(u0, aT)), aPV.Distance(aSurf->Value(u1, aT)));
-    for (int aOnS = 1; aOnS <= 2; aOnS++)
-    {
-      ChFiDS_CommonPoint& aCV = aEndSD->ChangeVertex(isFirst, aOnS);
-      aCV.Reset();
-      aCV.SetVertex(aVtx);
-      aCV.SetPoint(aPV);
-      aCV.SetParameter(aT);
-      aCV.SetTolerance(std::max(aGap, BRep_Tool::Tolerance(aVtx)));
-    }
+    ChFi3d_EndAtTheVertex(aEndSD, isFirst, aVtx, aT, aGap);
   }
 }
 
@@ -6334,6 +6573,9 @@ void ChFi3d_Builder::PerformSetOfSurf(occ::handle<ChFiDS_Stripe>& Stripe, const 
   {
     ChFi3d_LayOnBeyond(Stripe, DStr, myEFMap, myOverflowed, tolapp3d, tol2d);
     ChFi3d_EndStoppedAtPoint(Stripe, DStr, tolesp, tolapp3d);
+    ChFi3d_EndRanOutToPoint(Stripe,
+                            RanOutAlongTheEdge(Stripe, true),
+                            RanOutAlongTheEdge(Stripe, false));
     ChFi3d_PerformStoppedEnd(Stripe, DStr, myEFMap, myVDataMap, myEVIMap, tolesp, tolapp3d, tol2d, myCapSurfaces);
     ChFi3d_MakeExtremities(Stripe, DStr, myEFMap, tolapp3d, tol2d);
   }
