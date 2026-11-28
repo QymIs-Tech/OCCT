@@ -184,6 +184,7 @@ void BRepBlend_Walking::Perform(Blend_Function&    Func,
                                 const bool         Appro)
 {
   done               = false;
+  myStopped          = false;
   iscomplete         = false;
   comptra            = false;
   bool doextremities = true;
@@ -305,7 +306,7 @@ void BRepBlend_Walking::Perform(Blend_Function&    Func,
 
   InternalPerform(Func, FuncInv, Pmax);
 
-  done = true;
+  done = !myStopped;
 }
 
 bool BRepBlend_Walking::PerformFirstSection(Blend_Function& Func,
@@ -1972,6 +1973,13 @@ void BRepBlend_Walking::InternalPerform(Blend_Function& Func,
 
   while (!Arrive)
   {
+    // the walk of one stripe takes its time step by step: a stop asked is heard at the next step,
+    // not only once the stripe ends
+    if (myBreak != nullptr && myBreak->UserBreak())
+    {
+      myStopped = true;
+      return;
+    }
 #ifdef OCCT_DEBUG
     sectioncalculee = 0;
     nbcomputedsection++;

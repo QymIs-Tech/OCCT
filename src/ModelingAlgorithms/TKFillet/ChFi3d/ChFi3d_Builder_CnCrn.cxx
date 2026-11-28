@@ -116,6 +116,7 @@
 #include <TopTools_ShapeMapHasher.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <ChFi3d.hxx>
+#include <Standard_Failure.hxx>
 
 // performances
 #ifdef OCCT_DEBUG
@@ -3565,6 +3566,12 @@ void ChFi3d_Builder::PerformMoreThreeCorner(const int Jndex, const int nconges)
 #endif
 
   PSurf.Perform();
+  // a stop asked while the plate was built is heard once it is built
+  if (myBreak != nullptr && myBreak->UserBreak())
+  {
+    myStopped = true;
+    throw Standard_Failure("stopped");
+  }
 
 #ifdef OCCT_DEBUG
   ChFi3d_ResultChron(ch, t_plate); // result performances for plate

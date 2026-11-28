@@ -24,6 +24,7 @@
 #include <StdFail_NotDone.hxx>
 #include <TopAbs_State.hxx>
 #include <math_Vector.hxx>
+#include <Message_ProgressScope.hxx>
 
 class BRepBlend_Line;
 class Adaptor3d_TopolTool;
@@ -114,6 +115,13 @@ public:
 
   inline bool IsDone() const { return done; }
 
+  //! Sets the scope whose break stops the walk at its next step; none (the default), the walk is
+  //! not stopped. The scope is not owned and must outlive the walk.
+  void SetBreak(const Message_ProgressScope* theBreak) { myBreak = theBreak; }
+
+  //! Returns true when the last walk was stopped by the break of its scope: it is then not done.
+  bool IsStopped() const { return myStopped; }
+
   inline const occ::handle<BRepBlend_Line>& Line() const
   {
     if (!done)
@@ -198,6 +206,8 @@ private:
   double                            param;
   double                            sens;
   bool                              done;
+  const Message_ProgressScope*      myBreak   = nullptr;
+  bool                              myStopped = false;
   bool                              rebrou;
   bool                              iscomplete;
   bool                              comptra;

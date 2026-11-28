@@ -21,6 +21,7 @@
 #include <ChFiDS_CommonPoint.hxx>
 #include <ChFi3d_WorkDone.hxx>
 #include <Message_ProgressRange.hxx>
+#include <Message_ProgressScope.hxx>
 #include <ChFi3d_Overflow.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
@@ -865,6 +866,9 @@ protected:
   ChFi3d_RunOff myRunOff = ChFi3d_RunOff::OntoTheFaceExtended;
   ChFi3d_Overflow                                                                   myOverflow = ChFi3d_KeepEdge;
   bool                                                                        myStopped = false;
+  //! The scope of the work being computed (the stripes, then the corners): its break stops a walk
+  //! at its next step. Not owned; set by Compute for the time of each share and none outside it.
+  Message_ProgressScope* myBreak = nullptr;
   //! The tools of the faces of the build: their UV bounds and classifiers, made once a face; a
   //! memory of the build, filled by its const questions too, so two threads asking one builder at
   //! once race on it (builders of their own share nothing).

@@ -598,6 +598,15 @@ void ChFi3d_Builder::Compute(const Message_ProgressRange& theRange)
     hasresult = false;
   };
 
+  // the scope a walk hears the stop of lives in this call: cleared on every way out of it, an
+  // exception too, so no later walk (a simulation after a build not done) asks a scope gone
+  struct BreakCleared
+  {
+    Message_ProgressScope*& myBreakOf;
+
+    ~BreakCleared() { myBreakOf = nullptr; }
+  } aBreakCleared{myBreak};
+
 #ifdef OCCT_DEBUG // perf
   t_total              = 0;
   t_extent             = 0;
@@ -685,10 +694,14 @@ void ChFi3d_Builder::Compute(const Message_ProgressRange& theRange)
 
   // Construction of the stripe of fillet on each stripe.
   Message_ProgressScope aStripes(aWork.Next(), "Stripes", std::max(1, myListStripe.Extent()));
+  // a walk of a stripe hears the stop at its every step: a long stripe is let go at once, not once
+  // it ends
+  myBreak = &aStripes;
   for (itel.Initialize(myListStripe); itel.More(); itel.Next(), aStripes.Next())
   {
     if (!aStripes.More())
     {
+      myBreak = nullptr;
       aStop();
       return;
     }
@@ -700,6 +713,12 @@ void ChFi3d_Builder::Compute(const Message_ProgressRange& theRange)
     }
     catch (Standard_Failure const& anException)
     {
+      if (myStopped || !aStripes.More())
+      {
+        myBreak = nullptr;
+        aStop();
+        return;
+      }
 #ifdef OCCT_DEBUG
       std::cout << "EXCEPTION Stripe compute " << anException << std::endl;
 #endif
@@ -752,6 +771,7 @@ void ChFi3d_Builder::Compute(const Message_ProgressRange& theRange)
 
   // construct fillets on each vertex + feed the Ds
   Message_ProgressScope aCorners(aWork.Next(), "Corners", std::max(1, myVDataMap.Extent()));
+  myBreak = &aCorners;
   if (done)
   {
     int j;
@@ -759,6 +779,7 @@ void ChFi3d_Builder::Compute(const Message_ProgressRange& theRange)
     {
       if (!aCorners.More())
       {
+        myBreak = nullptr;
         aStop();
         return;
       }
@@ -769,6 +790,12 @@ void ChFi3d_Builder::Compute(const Message_ProgressRange& theRange)
       }
       catch (Standard_Failure const& anException)
       {
+        if (myStopped || !aCorners.More())
+        {
+          myBreak = nullptr;
+          aStop();
+          return;
+        }
 #ifdef OCCT_DEBUG
         std::cout << "EXCEPTION Corner compute " << anException << std::endl;
 #endif
@@ -815,6 +842,7 @@ void ChFi3d_Builder::Compute(const Message_ProgressRange& theRange)
     int i1;
     std::vector<std::vector<int>>           aPartnersOf;
     std::vector<occ::handle<ChFiDS_Stripe>> aStripeAt;
+    myBreak = nullptr;
     Message_ProgressScope aPairs(aWork.Next(), "Pairs", std::max(1, myListStripe.Extent()));
     for (itel.Initialize(myListStripe), i1 = 0; itel.More(); itel.Next(), i1++, aPairs.Next())
     {

@@ -3451,6 +3451,61 @@ TEST(BRepFilletAPI_MakeFilletTest, AStraightLawOfTheRadiusTakesExactlyTheSection
   EXPECT_NEAR(aBefore.Mass() - anAfter.Mass(), aWant, 1.e-4);
 }
 
+// A ROUNDING OF ONE STRIPE HEARS THE STOP AT THE STEPS OF ITS WALK: the top front edge of a box 40
+// x 30 x 10 rounded by a straight law R2-R4-R2 (one stripe, walked) asks the stop more than ten
+// times, against the few asks of the shares of the work alone; stopped at any ask from the second
+// on it is not done, says it was stopped, and asks no more than four times past the ask that
+// stopped it. Reported behaviour: a long rounding let go with Esc held the kernel to the end of its
+// stripe, the stop heard only between stripes.
+TEST(BRepFilletAPI_MakeFilletTest, ARoundingOfOneStripeHearsTheStopAtTheStepsOfItsWalk)
+{
+  const TopoDS_Shape aBox = BRepPrimAPI_MakeBox(40.0, 30.0, 10.0).Shape();
+  TopoDS_Edge        aFront;
+  for (TopExp_Explorer anExp(aBox, TopAbs_EDGE); anExp.More() && aFront.IsNull(); anExp.Next())
+  {
+    BRepAdaptor_Curve aCurve(TopoDS::Edge(anExp.Current()));
+    const gp_Pnt      aMid = aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()));
+    if (std::abs(aMid.Y()) < 1.e-9 && std::abs(aMid.Z() - 10.0) < 1.e-9)
+    {
+      aFront = TopoDS::Edge(anExp.Current());
+    }
+  }
+  ASSERT_FALSE(aFront.IsNull());
+
+  struct Came
+  {
+    bool done;
+    bool stopped;
+  };
+
+  const auto aRound = [&aBox, &aFront](const occ::handle<CountingStop>& theStop) {
+    NCollection_Array1<gp_Pnt2d> aLaw(1, 3);
+    aLaw(1) = gp_Pnt2d(0.0, 2.0);
+    aLaw(2) = gp_Pnt2d(0.5, 4.0);
+    aLaw(3) = gp_Pnt2d(1.0, 2.0);
+    BRepFilletAPI_MakeFillet aFillet(aBox);
+    aFillet.Add(aFront);
+    aFillet.SetRadius(aLaw, 1, 1);
+    aFillet.SetRadiusTransition(ChFiDS_RadiusTransition::Straight, 1);
+    aFillet.Build(theStop->Start());
+    return Came{aFillet.IsDone(), aFillet.IsStopped()};
+  };
+  occ::handle<CountingStop> aNever = new CountingStop(INT_MAX);
+  const auto                aWhole = aRound(aNever);
+  ASSERT_TRUE(aWhole.done);
+  const int aAll = aNever->Asks();
+  ASSERT_GT(aAll, 10) << "the walk of the stripe asked the stop " << aAll << " times";
+  for (int aFrom = 2; aFrom <= aAll; ++aFrom)
+  {
+    occ::handle<CountingStop> aStop = new CountingStop(aFrom);
+    const auto                aCame = aRound(aStop);
+    EXPECT_FALSE(aCame.done) << "stopped at ask " << aFrom;
+    EXPECT_TRUE(aCame.stopped) << "stopped at ask " << aFrom;
+    EXPECT_LE(aStop->Asks() - aFrom, 4)
+      << "stopped at ask " << aFrom << ", asked " << aStop->Asks();
+  }
+}
+
 // A rounding kept on its edge wider than its face rolls on the far edge: the ball touches the
 // other face and rolls along the far edge of the narrow one, the narrow face eaten whole; past both
 // far edges the arc runs through both. Each of the four parallel edges of a box is rounded alone,

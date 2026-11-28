@@ -43,6 +43,7 @@
 #include <BRepTopAdaptor_TopolTool.hxx>
 #include <BSplCLib.hxx>
 #include <ChFi3d_Builder.hxx>
+#include <Standard_Failure.hxx>
 #include <ChFi3d_Builder_0.hxx>
 #include <ChFiDS_CommonPoint.hxx>
 #include <ChFiDS_FaceInterference.hxx>
@@ -1946,6 +1947,7 @@ bool ChFi3d_Builder::ComputeData(occ::handle<ChFiDS_SurfData>&           Data,
   int    nbptmin  = 4;
 
   BRepBlend_Walking TheWalk(S1, S2, I1, I2, HGuide);
+  TheWalk.SetBreak(myBreak);
 
   // Start of removal, 2D path controls
   // that qui s'accomodent mal des surfaces a parametrages non homogenes
@@ -2078,6 +2080,12 @@ bool ChFi3d_Builder::ComputeData(occ::handle<ChFiDS_SurfData>&           Data,
       }
     }
     TheWalk.Perform(Func, FInv, NewFirst, Target, MS, tolapp3d, TolGuide, ParSol, Fleche, Appro);
+    if (TheWalk.IsStopped())
+    {
+      // a stop heard inside the walk leaves every try of the stripe, not only this one
+      myStopped = true;
+      throw Standard_Failure("stopped");
+    }
     if (!TheWalk.IsDone())
     {
 #ifdef OCCT_DEBUG
@@ -2104,6 +2112,11 @@ bool ChFi3d_Builder::ComputeData(occ::handle<ChFiDS_SurfData>&           Data,
     if (Inside)
     {
       complmnt = TheWalk.Complete(Func, FInv, SpLast);
+      if (TheWalk.IsStopped())
+      {
+        myStopped = true;
+        throw Standard_Failure("stopped");
+      }
     }
     if (!complmnt)
     {
@@ -2325,6 +2338,11 @@ bool ChFi3d_Builder::ComputeData(occ::handle<ChFiDS_SurfData>&           Data,
       TheWalk.ClassificationOnS2(!debarc2);
       TheWalk.Check2d(true); // It should be strict (PMN)
       TheWalk.Continu(Func, FInv, Target);
+      if (TheWalk.IsStopped())
+      {
+        myStopped = true;
+        throw Standard_Failure("stopped");
+      }
       TheWalk.ClassificationOnS1(true);
       TheWalk.ClassificationOnS2(true);
       TheWalk.Check2d(false);
@@ -2467,6 +2485,11 @@ bool ChFi3d_Builder::ComputeData(occ::handle<ChFiDS_SurfData>&           Data,
       TheWalk.ClassificationOnS2(!finarc2);
       TheWalk.Check2d(true); // It should be strict (PMN)
       TheWalk.Continu(Func, FInv, Target);
+      if (TheWalk.IsStopped())
+      {
+        myStopped = true;
+        throw Standard_Failure("stopped");
+      }
       TheWalk.ClassificationOnS1(true);
       TheWalk.ClassificationOnS2(true);
       TheWalk.Check2d(false);
@@ -2787,6 +2810,7 @@ bool ChFi3d_Builder::SimulData(occ::handle<ChFiDS_SurfData>& /*Data*/,
                                const bool                              RecOnS2)
 {
   BRepBlend_Walking TheWalk(S1, S2, I1, I2, HGuide);
+  TheWalk.SetBreak(myBreak);
   TheWalk.Check2d(false);
 
   double MS       = MaxStep;
@@ -2852,6 +2876,11 @@ bool ChFi3d_Builder::SimulData(occ::handle<ChFiDS_SurfData>& /*Data*/,
     }
 
     TheWalk.Perform(Func, FInv, NewFirst, Target, MS, tolapp3d, TolGuide, ParSol, Fleche, Appro);
+    if (TheWalk.IsStopped())
+    {
+      myStopped = true;
+      throw Standard_Failure("stopped");
+    }
 
     if (!TheWalk.IsDone())
     {
@@ -2879,6 +2908,11 @@ bool ChFi3d_Builder::SimulData(occ::handle<ChFiDS_SurfData>& /*Data*/,
       if (Inside)
       {
         complmnt = TheWalk.Complete(Func, FInv, SpLast);
+        if (TheWalk.IsStopped())
+        {
+          myStopped = true;
+          throw Standard_Failure("stopped");
+        }
       }
       if (!complmnt)
       {
