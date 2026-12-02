@@ -59,6 +59,7 @@ void ChFiDS_FilSpine::Reset(const bool AllData)
   {
     parandrad.Clear();
     section    = BlendFunc_SectionFamily();
+    secondLeg  = 0.0;
     transition = ChFiDS_RadiusTransition::Smooth;
   }
   else // Complete parandrad
@@ -128,6 +129,12 @@ void ChFiDS_FilSpine::UnSetRadius(const TopoDS_Edge& E)
 
 void ChFiDS_FilSpine::SetRadius(const double Radius, const TopoDS_Vertex& V)
 {
+  // a fillet of two legs has one size along its contour: no radius of a vertex, a point or a law
+  if (secondLeg > 0.0)
+  {
+    throw Standard_DomainError(
+      "ChFiDS_FilSpine::SetRadius: a fillet of two legs takes no law of its radius");
+  }
   double npar = Absc(V);
   gp_XY  UandR(npar, Radius);
   SetRadius(UandR, 0);
@@ -148,6 +155,12 @@ void ChFiDS_FilSpine::SetRadius(const double Radius)
 
 void ChFiDS_FilSpine::SetRadius(const gp_XY& UandR, const int IinC)
 {
+  // a fillet of two legs has one size along its contour: no radius of a vertex, a point or a law
+  if (secondLeg > 0.0)
+  {
+    throw Standard_DomainError(
+      "ChFiDS_FilSpine::SetRadius: a fillet of two legs takes no law of its radius");
+  }
   double W;
   if (IinC == 0)
   {
@@ -240,6 +253,12 @@ void ChFiDS_FilSpine::UnSetRadius(const TopoDS_Vertex& V)
 
 void ChFiDS_FilSpine::SetRadius(const occ::handle<Law_Function>& C, const int /*IinC*/)
 {
+  // a fillet of two legs has one size along its contour: no radius of a vertex, a point or a law
+  if (secondLeg > 0.0)
+  {
+    throw Standard_DomainError(
+      "ChFiDS_FilSpine::SetRadius: a fillet of two legs takes no law of its radius");
+  }
   splitdone                                          = false;
   occ::handle<Law_Composite>                   prout = new Law_Composite();
   NCollection_List<occ::handle<Law_Function>>& lst   = prout->ChangeLaws();
@@ -1090,7 +1109,13 @@ void ChFiDS_FilSpine::SetSection(const BlendFunc_SectionFamily& Family)
   {
     throw Standard_DomainError("ChFiDS_FilSpine::SetSection: the leg of a curvature-continuous section out of (0, 0.5)");
   }
-  section = Family;
+  if (secondLeg > 0.0 && Family.Kind == BlendFunc_CurvatureContinuousSection)
+  {
+    throw Standard_DomainError(
+      "ChFiDS_FilSpine::SetSection: a fillet of two legs has no curvature-continuous section");
+  }
+  section         = Family;
+  section.TwoLegs = secondLeg > 0.0;
 }
 
 //=================================================================================================
@@ -1098,6 +1123,30 @@ void ChFiDS_FilSpine::SetSection(const BlendFunc_SectionFamily& Family)
 const BlendFunc_SectionFamily& ChFiDS_FilSpine::Section() const
 {
   return section;
+}
+
+//=================================================================================================
+
+void ChFiDS_FilSpine::SetSecondLeg(const double Second)
+{
+  if (Second < 0.0)
+  {
+    throw Standard_DomainError("ChFiDS_FilSpine::SetSecondLeg: a leg below nought");
+  }
+  if (Second > 0.0 && (section.Kind == BlendFunc_CurvatureContinuousSection || !IsConstant()))
+  {
+    throw Standard_DomainError(
+      "ChFiDS_FilSpine::SetSecondLeg: two legs for a constant arc or conic section only");
+  }
+  secondLeg       = Second;
+  section.TwoLegs = Second > 0.0;
+}
+
+//=================================================================================================
+
+double ChFiDS_FilSpine::SecondLeg() const
+{
+  return secondLeg;
 }
 
 //=================================================================================================

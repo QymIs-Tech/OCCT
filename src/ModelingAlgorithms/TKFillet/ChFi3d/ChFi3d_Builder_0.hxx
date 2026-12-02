@@ -22,6 +22,8 @@
 #include <TopOpeBRepDS_CurvePointInterference.hxx>
 #include <TopOpeBRepDS_DataStructure.hxx>
 #include <BRepBlend_Extremity.hxx>
+#include <BlendFunc_GenChamfer.hxx>
+#include <math_Vector.hxx>
 #include <ChFiDS_Stripe.hxx>
 #include <ChFiDS_SurfData.hxx>
 #include <ChFiDS_Spine.hxx>
@@ -507,6 +509,28 @@ void ChFi3d_TrimCurve(const occ::handle<Geom_Curve>&  gc,
                       const gp_Pnt&                   FirstP,
                       const gp_Pnt&                   LastP,
                       occ::handle<Geom_TrimmedCurve>& gtc);
+
+//! What a walk of two distances starts from: the surfaces, the distances from the guide on the
+//! first and on the second, the side of the blend and the tolerance a point is projected back at.
+struct ChFi3d_TwoDistances
+{
+  occ::handle<Adaptor3d_Surface> S1;
+  occ::handle<Adaptor3d_Surface> S2;
+  double                         Dist1;
+  double                         Dist2;
+  int                            Choix;
+  double                         Tolerance;
+};
+
+//! THE START OF A WALK OF TWO DISTANCES at the parameter Par of the guide: the points Dist1 and
+//! Dist2 from the guide along the tangents of the faces at the solution SolDep, turned to the side
+//! Choix, projected back onto their surfaces - the solution a chamfer, and a fillet of two legs,
+//! start their walk from. The one door of this start.
+Standard_EXPORT void ChFi3d_TwoDistancesStart(BlendFunc_GenChamfer&              Func,
+                                              const occ::handle<ChFiDS_ElSpine>& HGuide,
+                                              const double                       Par,
+                                              const ChFi3d_TwoDistances&         Ask,
+                                              math_Vector&                       SolDep);
 
 Standard_EXPORT void ChFi3d_PerformElSpine(occ::handle<ChFiDS_ElSpine>& HES,
                                            occ::handle<ChFiDS_Spine>&   Spine,

@@ -10,6 +10,8 @@ set(OCCT_BlendFunc_FILES
   BlendFunc_GenChamfInv.hxx
   BlendFunc_Chamfer.cxx
   BlendFunc_Chamfer.hxx
+  BlendFunc_Legs.cxx
+  BlendFunc_Legs.hxx
   BlendFunc_ChamfInv.cxx
   BlendFunc_ChamfInv.hxx
   BlendFunc_ChAsym.cxx

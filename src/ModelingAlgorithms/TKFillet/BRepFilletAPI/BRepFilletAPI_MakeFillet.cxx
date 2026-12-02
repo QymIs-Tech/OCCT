@@ -192,6 +192,16 @@ void BRepFilletAPI_MakeFillet::SetAskedRadii(const int IC)
 
 //=================================================================================================
 
+void BRepFilletAPI_MakeFillet::AddLegs(const double       First,
+                                       const double       Second,
+                                       const TopoDS_Edge& E,
+                                       const TopoDS_Face& F)
+{
+  myBuilder.AddLegs(First, Second, E, F);
+}
+
+//=================================================================================================
+
 void BRepFilletAPI_MakeFillet::Add(const double R1, const double R2, const TopoDS_Edge& E)
 {
   myAskedRadii.Bind(E, gp_XY(R1, R2));
@@ -1300,7 +1310,45 @@ static bool LaidAsALip(const TopoDS_Shape&      theBody,
   return false;
 }
 
+//! Whether a contour of theBuilder is a fillet of two legs: the ways of laying a rounding other
+//! than the walk (a lip laid exactly, a contour built again in parts) know one radius, and lose the
+//! second leg.
+static bool HasTwoLegs(const ChFi3d_FilBuilder& theBuilder)
+{
+  for (int IC = 1; IC <= theBuilder.NbElements(); ++IC)
+  {
+    const occ::handle<ChFiDS_FilSpine> aSpine =
+      occ::down_cast<ChFiDS_FilSpine>(theBuilder.Value(IC));
+    if (!aSpine.IsNull() && aSpine->SecondLeg() > 0.0)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
 void BRepFilletAPI_MakeFillet::Build(const Message_ProgressRange& theRange)
+{
+  // a fillet of two legs is walked, and laid no other way
+  const LaysOtherwise aLaysOtherwise = myLaysOtherwise;
+  if (HasTwoLegs(myBuilder))
+  {
+    myLaysOtherwise = LaysOtherwise::No;
+  }
+
+  // the switch is given back however the build ends, an exception of the kernel included
+  struct Restore
+  {
+    LaysOtherwise& Switch;
+    LaysOtherwise  Was;
+
+    ~Restore() { Switch = Was; }
+  } aRestore{myLaysOtherwise, aLaysOtherwise};
+
+  BuildLaid(theRange);
+}
+
+void BRepFilletAPI_MakeFillet::BuildLaid(const Message_ProgressRange& theRange)
 {
   myLaid.Clear();
   myLaidOnSurface.Clear();

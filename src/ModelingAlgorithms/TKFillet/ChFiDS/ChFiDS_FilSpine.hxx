@@ -106,6 +106,13 @@ public:
   //! The curve of the sections of the fillet along this spine.
   Standard_EXPORT const BlendFunc_SectionFamily& Section() const;
 
+  //! Sets the second leg of a constant fillet: its line of contact on the second face of the walk
+  //! stands Second from the edge, on the first the radius. 0 stands both a radius apart.
+  Standard_EXPORT void SetSecondLeg(const double Second);
+
+  //! The second leg of a constant fillet; 0 when it stands a radius from the edge on both faces.
+  Standard_EXPORT double SecondLeg() const;
+
   //! Sets how the radius runs between the radii given at points along this spine.
   Standard_EXPORT void SetTransition(const ChFiDS_RadiusTransition theTransition);
 
@@ -122,6 +129,7 @@ private:
   NCollection_Sequence<gp_XY>                 parandrad;
   NCollection_List<occ::handle<Law_Function>> laws;
   BlendFunc_SectionFamily                     section;
+  double                                      secondLeg  = 0.0;
   ChFiDS_RadiusTransition                     transition = ChFiDS_RadiusTransition::Smooth;
 };
 

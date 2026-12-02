@@ -1361,64 +1361,7 @@ bool ChFi3d_ChBuilder::PerformFirstSection(const occ::handle<ChFiDS_Spine>&     
     BRepBlend_Walking TheWalk(S1, S2, I1, I2, HGuide);
 
     // calculate an approximate starting solution
-    gp_Vec TgF, TgL, tmp1, tmp2, d1gui;
-    gp_Pnt pt1, pt2, ptgui;
-    gp_XYZ temp;
-
-    HGuide->D1(Par, ptgui, d1gui);
-    //  ptgui = S1->Value(SolDep(1),SolDep(2));
-
-    pFunc->Set(Par);
-    pFunc->Tangent(SolDep(1), SolDep(2), SolDep(3), SolDep(4), TgF, TgL, tmp1, tmp2);
-
-    bool   rev1 = false;
-    bool   rev2 = false;
-    double sign = (TgF.Crossed(d1gui)).Dot(TgL);
-
-    if (Choix % 2 == 1)
-    {
-      rev1 = true;
-    }
-    else
-    {
-      rev2 = true;
-    }
-
-    if (sign < 0.)
-    {
-      rev1 = !rev1;
-      rev2 = !rev2;
-    }
-
-    if (rev1)
-    {
-      TgF.Reverse();
-    }
-    if (rev2)
-    {
-      TgL.Reverse();
-    }
-
-    temp = (TgF.XYZ()).Multiplied(dis);
-    pt1.SetXYZ((ptgui.XYZ()).Added(temp));
-    temp = (TgL.XYZ()).Multiplied(dis);
-    pt2.SetXYZ((ptgui.XYZ()).Added(temp));
-
-    double tol = tolesp * 1.e2;
-    //    double u,v;
-    Extrema_GenLocateExtPS proj1(*S1, tol, tol);
-    proj1.Perform(pt1, SolDep(1), SolDep(2));
-    Extrema_GenLocateExtPS proj2(*S2, tol, tol);
-    proj2.Perform(pt2, SolDep(3), SolDep(4));
-
-    if (proj1.IsDone())
-    {
-      (proj1.Point()).Parameter(SolDep(1), SolDep(2));
-    }
-    if (proj2.IsDone())
-    {
-      (proj2.Point()).Parameter(SolDep(3), SolDep(4));
-    }
+    ChFi3d_TwoDistancesStart(*pFunc, HGuide, Par, {S1, S2, dis, dis, Choix, tolesp * 1.e2}, SolDep);
 
     return TheWalk.PerformFirstSection(*pFunc, Par, SolDep, tolapp3d, TolGuide, Pos1, Pos2);
   }
@@ -1460,81 +1403,11 @@ bool ChFi3d_ChBuilder::PerformFirstSection(const occ::handle<ChFiDS_Spine>&     
     BRepBlend_Walking TheWalk(S1, S2, I1, I2, HGuide);
 
     // calculate an approximate starting solution
-    gp_Vec TgF, TgL, tmp1, tmp2, d1gui;
-    gp_Pnt pt1, pt2, ptgui;
-    gp_XYZ temp;
-
-    HGuide->D1(Par, ptgui, d1gui);
-    //  ptgui = S1->Value(SolDep(1),SolDep(2));
-
-    pFunc->Set(Par);
-    pFunc->Tangent(SolDep(1), SolDep(2), SolDep(3), SolDep(4), TgF, TgL, tmp1, tmp2);
-
-    bool   rev1 = false;
-    bool   rev2 = false;
-    double sign = (TgF.Crossed(d1gui)).Dot(TgL);
-
-    if (Choix % 2 == 1)
-    {
-      rev1 = true;
-    }
-    else
-    {
-      rev2 = true;
-    }
-
-    if (sign < 0.)
-    {
-      rev1 = !rev1;
-      rev2 = !rev2;
-    }
-
-    if (rev1)
-    {
-      TgF.Reverse();
-    }
-    if (rev2)
-    {
-      TgL.Reverse();
-    }
-
-    double aDist1 = dis1, aDist2 = dis2;
-    if (chsp->Mode() == ChFiDS_ConstThroatWithPenetrationChamfer)
-    {
-      /*
-      double Alpha = TgF.Angle(TgL);
-      double SinAlpha = std::sin(Alpha);
-      double CosAlpha = std::cos(Alpha);
-      double TanAlpha = std::tan(Alpha);
-      double dis1dis1 = dis1*dis1, dis2dis2 = dis2*dis2;
-      aDist2 = sqrt(dis1dis1 - dis2dis2) - dis2/TanAlpha;
-      double CosBeta = sqrt(1-dis2dis2/dis1dis1)*CosAlpha + dis2/dis1*SinAlpha;
-      double FullDist1 = dis1/CosBeta;
-      aDist1 = FullDist1 - dis2/SinAlpha;
-      */
-    }
-
-    temp = (TgF.XYZ()).Multiplied(aDist1);
-    pt1.SetXYZ((ptgui.XYZ()).Added(temp));
-    temp = (TgL.XYZ()).Multiplied(aDist2);
-    pt2.SetXYZ((ptgui.XYZ()).Added(temp));
-
-    double tol = tolesp * 1.e2;
-    //    double u,v;
-
-    Extrema_GenLocateExtPS proj1(*S1, tol, tol);
-    proj1.Perform(pt1, SolDep(1), SolDep(2));
-    Extrema_GenLocateExtPS proj2(*S2, tol, tol);
-    proj2.Perform(pt2, SolDep(3), SolDep(4));
-
-    if (proj1.IsDone())
-    {
-      (proj1.Point()).Parameter(SolDep(1), SolDep(2));
-    }
-    if (proj2.IsDone())
-    {
-      (proj2.Point()).Parameter(SolDep(3), SolDep(4));
-    }
+    ChFi3d_TwoDistancesStart(*pFunc,
+                             HGuide,
+                             Par,
+                             {S1, S2, dis1, dis2, Choix, tolesp * 1.e2},
+                             SolDep);
 
     return TheWalk.PerformFirstSection(*pFunc, Par, SolDep, tolapp3d, TolGuide, Pos1, Pos2);
   }

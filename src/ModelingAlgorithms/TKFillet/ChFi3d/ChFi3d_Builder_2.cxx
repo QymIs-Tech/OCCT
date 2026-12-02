@@ -2118,9 +2118,10 @@ TopoDS_Face ChFi3d_Builder::RunOutSide(const occ::handle<ChFiDS_Spine>& theSpine
   // run-out is no corner of three, and the roots of a boss rounded so hold the volume of the plain
   // rounding to the last digit
   const occ::handle<ChFiDS_FilSpine> aFillet = occ::down_cast<ChFiDS_FilSpine>(theSpine);
-  if (aFillet.IsNull() || !aFillet->IsConstant() || theSpine->IsPeriodic()
-      || OverflowOf(theSpine) != ChFi3d_KeepEdge || theSpine->IsStoppedExtremity(theIsFirst)
-      || theSpine->NbEdges() < 1)
+  // a fillet of two legs rolls on no edge: its end is cut by the face, as that of a varying radius
+  if (aFillet.IsNull() || !aFillet->IsConstant() || aFillet->SecondLeg() > 0.0
+      || theSpine->IsPeriodic() || OverflowOf(theSpine) != ChFi3d_KeepEdge
+      || theSpine->IsStoppedExtremity(theIsFirst) || theSpine->NbEdges() < 1)
   {
     return TopoDS_Face();
   }

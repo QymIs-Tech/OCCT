@@ -31,6 +31,7 @@
 #include <ChFiDS_FilSpine.hxx>
 #include <ElCLib.hxx>
 #include <ElSLib.hxx>
+#include <Extrema_GenLocateExtPS.hxx>
 #include <Extrema_LocateExtCC.hxx>
 #include <GCPnts_AbscissaPoint.hxx>
 #include <Geom2dInt_GInter.hxx>
@@ -6722,4 +6723,50 @@ bool ChFi3d_MeetTangent(const TopoDS_Edge& theEdge, const TopoDS_Face& theF1, co
   aNormals[0].Normalize();
   aNormals[1].Normalize();
   return aNormals[0].Crossed(aNormals[1]).SquareMagnitude() < aSeuil * aSeuil;
+}
+
+//=================================================================================================
+
+void ChFi3d_TwoDistancesStart(BlendFunc_GenChamfer&              Func,
+                              const occ::handle<ChFiDS_ElSpine>& HGuide,
+                              const double                       Par,
+                              const ChFi3d_TwoDistances&         Ask,
+                              math_Vector&                       SolDep)
+{
+  gp_Vec TgF, TgL, tmp1, tmp2, d1gui;
+  gp_Pnt ptgui;
+  HGuide->D1(Par, ptgui, d1gui);
+  Func.Set(Par);
+  Func.Tangent(SolDep(1), SolDep(2), SolDep(3), SolDep(4), TgF, TgL, tmp1, tmp2);
+  // the tangents point to the side of the blend: the first turned for an odd side, the second for
+  // an even one, both the other way round where they and the guide make a left-handed triple
+  bool rev1 = Ask.Choix % 2 == 1;
+  bool rev2 = !rev1;
+  if ((TgF.Crossed(d1gui)).Dot(TgL) < 0.)
+  {
+    rev1 = !rev1;
+    rev2 = !rev2;
+  }
+  if (rev1)
+  {
+    TgF.Reverse();
+  }
+  if (rev2)
+  {
+    TgL.Reverse();
+  }
+  const gp_Pnt           pt1(ptgui.XYZ() + TgF.XYZ() * Ask.Dist1);
+  const gp_Pnt           pt2(ptgui.XYZ() + TgL.XYZ() * Ask.Dist2);
+  Extrema_GenLocateExtPS proj1(*Ask.S1, Ask.Tolerance, Ask.Tolerance);
+  proj1.Perform(pt1, SolDep(1), SolDep(2));
+  Extrema_GenLocateExtPS proj2(*Ask.S2, Ask.Tolerance, Ask.Tolerance);
+  proj2.Perform(pt2, SolDep(3), SolDep(4));
+  if (proj1.IsDone())
+  {
+    (proj1.Point()).Parameter(SolDep(1), SolDep(2));
+  }
+  if (proj2.IsDone())
+  {
+    (proj2.Point()).Parameter(SolDep(3), SolDep(4));
+  }
 }

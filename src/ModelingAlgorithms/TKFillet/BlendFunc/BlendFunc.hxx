@@ -73,6 +73,13 @@ public:
                                                    const double                   AngleMax,
                                                    NCollection_Array1<double>&    Weights);
 
+  //! The span of a fillet of two legs where it touches its faces as C says: its contact points,
+  //! the meeting of the tangents of the faces in the plane of the section between them, and the
+  //! weight of the arc of one span turning its tangent by the angle between them - the arc
+  //! stretched to the legs, its affine image - with their derivatives along the spine to C.Order
+  //! (0 or 1). Faces meeting tangent give the chord, of weight 1.
+  Standard_EXPORT static BlendFunc_CircleSpan LegsSpanOf(const BlendFunc_LegsContacts& C);
+
   //! The arc of one span in `Poles` and `Weights` (and their first and second derivatives where
   //! given, both of an order) as the span a section family is laid over.
   Standard_EXPORT static BlendFunc_CircleSpan CircleSpanOf(

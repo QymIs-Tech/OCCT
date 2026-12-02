@@ -338,6 +338,13 @@ Jet ContactCurvature(const BlendFunc_SectionContact& C,
   }
   return second / (first * cs);
 }
+
+//! Whether the section of Family is laid as a conic on the three poles of the arc: a conic of a
+//! shoulder, or the arc of a fillet of two legs stretched to them.
+bool OfThreePoles(const BlendFunc_SectionFamily& Family)
+{
+  return Family.Kind != BlendFunc_CurvatureContinuousSection;
+}
 } // namespace
 
 void BlendFunc::FamilyShape(const BlendFunc_SectionFamily& Family,
@@ -346,7 +353,7 @@ void BlendFunc::FamilyShape(const BlendFunc_SectionFamily& Family,
                             int&                           Degree,
                             Convert_ParameterisationType&  TypeConv)
 {
-  NbPoles  = Family.Kind == BlendFunc_ConicSection ? 3 : 5;
+  NbPoles  = OfThreePoles(Family) ? 3 : 5;
   NbKnots  = 2;
   Degree   = NbPoles - 1;
   TypeConv = Convert_TgtThetaOver2_1;
@@ -356,7 +363,7 @@ void BlendFunc::FamilyShape(const BlendFunc_SectionFamily& Family,
 
 void BlendFunc::FamilyMults(const BlendFunc_SectionFamily& Family, NCollection_Array1<int>& TMults)
 {
-  const int ends         = Family.Kind == BlendFunc_ConicSection ? 3 : 5;
+  const int ends         = OfThreePoles(Family) ? 3 : 5;
   TMults(TMults.Lower()) = ends;
   TMults(TMults.Upper()) = ends;
 }
@@ -370,6 +377,8 @@ void BlendFunc::FamilyMinimalWeights(const BlendFunc_SectionFamily& Family,
   Weights.Init(1.0);
   if (Family.Kind == BlendFunc_ConicSection)
     Weights(Weights.Lower() + 1) = Family.Rho / (1.0 - Family.Rho);
+  else if (Family.Kind == BlendFunc_CircleSection)
+    Weights(Weights.Lower() + 1) = std::cos(0.5 * AngleMax);
   else
     Weights(Weights.Lower() + 2) = QuarticWeight(Family.Leg, std::cos(0.5 * AngleMax));
 }
@@ -407,6 +416,65 @@ BlendFunc_CircleSpan BlendFunc::CircleSpanOf(const NCollection_Array1<gp_Pnt>& P
 
 //=================================================================================================
 
+//! The slant of the second face to the tangent of the first below which a fillet of two legs has
+//! no meeting of the tangents and is laid on its chord: 1e-6 rad, a meeting 1e6 legs away - the
+//! angular tolerance of the kernel (1e-12) would send it 1e12 legs away first.
+static constexpr double THE_LEGS_SLANT = 1.0e-6;
+
+BlendFunc_CircleSpan BlendFunc::LegsSpanOf(const BlendFunc_LegsContacts& C)
+{
+  const int  order = C.Order >= 1 ? 1 : 0;
+  const auto jet   = [order](const gp_XYZ& V, const gp_XYZ& D) {
+    return VJet{V, order >= 1 ? D : gp_XYZ(), gp_XYZ()};
+  };
+  const VJet p1 = jet(C.P1.XYZ(), C.DP1.XYZ());
+  const VJet p2 = jet(C.P2.XYZ(), C.DP2.XYZ());
+  const VJet n1 = jet(C.N1.XYZ(), C.DN1.XYZ());
+  const VJet n2 = jet(C.N2.XYZ(), C.DN2.XYZ());
+  const VJet np = jet(C.Plane.XYZ(), C.DPlane.XYZ());
+  // the tangent of the first face in the plane of the section, and how slanted the second face is
+  // to it
+  const VJet           u1    = Cross(np, n1);
+  const Jet            slant = Dot(u1, n2);
+  BlendFunc_CircleSpan arc;
+  arc.Order = order;
+  VJet t    = Jet{0.5, 0.0, 0.0} * (p1 + p2);
+  Jet  w{1.0, 0.0, 0.0};
+  // faces meeting tangent (or a face of no normal) have no meeting of their tangents: the section
+  // is the chord, weight 1
+  if (std::abs(slant.V) >= THE_LEGS_SLANT)
+  {
+    t             = p1 + (Dot(p2 - p1, n2) / slant) * u1;
+    const VJet a  = t - p1;
+    const VJet b  = p2 - t;
+    const Jet  aa = Dot(a, a);
+    const Jet  bb = Dot(b, b);
+    // the arc turns its tangent by the angle between a and b; the weight of its one span is the
+    // cosine of half of it, sqrt((1 + cos) / 2)
+    if (aa.V > Precision::SquareConfusion() && bb.V > Precision::SquareConfusion())
+    {
+      const Jet cosine = Dot(a, b) / Sqrt(aa * bb);
+      const Jet square = 0.5 * (Jet{1.0, 0.0, 0.0} + cosine);
+      // a turn of nearly pi (faces meeting at a knife edge) leaves a weight of nearly nought, whose
+      // root has no derivative there: held at its value
+      w = square.V > THE_LEGS_SLANT * THE_LEGS_SLANT
+            ? Sqrt(square)
+            : Jet{std::sqrt(std::max(square.V, 0.0)), 0.0, 0.0};
+    }
+  }
+  const VJet poles[3] = {p1, t, p2};
+  for (int i = 0; i < 3; i++)
+  {
+    arc.Poles[i]  = gp_Pnt(poles[i].V);
+    arc.DPoles[i] = gp_Vec(poles[i].D);
+  }
+  arc.Weight  = w.V;
+  arc.DWeight = w.D;
+  return arc;
+}
+
+//=================================================================================================
+
 void BlendFunc::FamilySection(const BlendFunc_SectionFamily&   Family,
                               const BlendFunc_CircleSpan&      Arc,
                               NCollection_Array1<gp_Pnt>&      Poles,
@@ -420,21 +488,25 @@ void BlendFunc::FamilySection(const BlendFunc_SectionFamily&   Family,
   const int  l      = Poles.Lower();
   const bool first  = Arc.Order >= 1 && DPoles != nullptr && DWeights != nullptr;
   const bool second = Arc.Order >= 2 && D2Poles != nullptr && D2Weights != nullptr;
-  if (Family.Kind == BlendFunc_ConicSection)
+  if (OfThreePoles(Family))
   {
+    // a conic holds its shoulder all along; the arc of two legs (the circle reaches here only for
+    // them) keeps the weight of the arc, which runs with the angle between the faces
+    const bool   conic = Family.Kind == BlendFunc_ConicSection;
+    const double w     = conic ? Family.Rho / (1.0 - Family.Rho) : Arc.Weight;
     for (int i = 0; i < 3; i++)
     {
       Poles(l + i)   = Arc.Poles[i];
-      Weights(l + i) = i == 1 ? Family.Rho / (1.0 - Family.Rho) : 1.0;
+      Weights(l + i) = i == 1 ? w : 1.0;
       if (first)
       {
         (*DPoles)(l + i)   = Arc.DPoles[i];
-        (*DWeights)(l + i) = 0.0;
+        (*DWeights)(l + i) = i == 1 && !conic ? Arc.DWeight : 0.0;
       }
       if (second)
       {
         (*D2Poles)(l + i)   = Arc.D2Poles[i];
-        (*D2Weights)(l + i) = 0.0;
+        (*D2Weights)(l + i) = i == 1 && !conic ? Arc.D2Weight : 0.0;
       }
     }
     return;

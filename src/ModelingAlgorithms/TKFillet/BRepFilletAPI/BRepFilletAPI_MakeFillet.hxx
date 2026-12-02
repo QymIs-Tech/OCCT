@@ -104,6 +104,16 @@ public:
   //! the first and last vertex of the spine.
   Standard_EXPORT void Add(const double R1, const double R2, const TopoDS_Edge& E);
 
+  //! Adds a fillet of two legs on the contour of tangent edges begun on E: its line of contact on
+  //! the face F stands First from the edge, on the other face Second, and its section is the arc
+  //! stretched to them (on faces at 90 deg a quarter of an ellipse; a conic of `SetSection` on the
+  //! same three poles). A fillet of two legs is walked between two faces only: one rolled on an
+  //! edge at an end is not built.
+  Standard_EXPORT void AddLegs(const double       First,
+                               const double       Second,
+                               const TopoDS_Edge& E,
+                               const TopoDS_Face& F);
+
   //! Adds a fillet description in the builder
   //! - builds a contour of tangent edges,
   //! - sest the radius evolution law.
@@ -539,6 +549,10 @@ private:
   std::optional<Params> myParams;
   //! The continuity given, replayed likewise; empty where none was given.
   std::optional<Continuity> myContinuity;
+
+  //! The build of `Build`, the ways of laying a refused rounding otherwise as `myLaysOtherwise`
+  //! says.
+  Standard_EXPORT void BuildLaid(const Message_ProgressRange& theRange);
 
   //! Whether a fillet refused by the walk of the blends is laid otherwise.
   enum class LaysOtherwise

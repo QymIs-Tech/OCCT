@@ -691,6 +691,9 @@ void ChFi3d_FilBuilder::PerformThreeCorner(const int Jndex)
     occ::handle<ChFiDS_FilSpine> fs = occ::down_cast<ChFiDS_FilSpine>(CD[ii]->Spine());
     if (!fs.IsNull() && !fs->Section().IsCircle())
       c1spheric = c1toric = false;
+    // a fillet of two legs meets no ball of one radius: its corner is filled
+    if (!fs.IsNull() && fs->SecondLeg() > 0.0)
+      filling = true;
   }
 
 #ifdef OCCT_DEBUG

@@ -70,6 +70,13 @@ public:
   //! initialisation of the constant vector the corresponding 1st edge.
   Standard_EXPORT void Add(const double Radius, const TopoDS_Edge& E);
 
+  //! A contour begun on the edge E with its first face F: a constant fillet whose line of contact
+  //! on F stands First from the edge and on the other face Second.
+  Standard_EXPORT void AddLegs(const double       First,
+                               const double       Second,
+                               const TopoDS_Edge& E,
+                               const TopoDS_Face& F);
+
   //! Set the radius of the contour of index IC.
   Standard_EXPORT void SetRadius(const occ::handle<Law_Function>& C, const int IC, const int IinC);
 

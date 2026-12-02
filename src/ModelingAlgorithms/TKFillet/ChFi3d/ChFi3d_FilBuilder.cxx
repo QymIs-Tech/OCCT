@@ -17,6 +17,8 @@
 // Modified:    MPS :  (10-04-97) portage WNT pour GetFilletShape
 
 #include <Adaptor3d_TopolTool.hxx>
+#include <BlendFunc_Legs.hxx>
+#include <BRepBlend_ChamfInv.hxx>
 #include <BRepBlend_ConstRad.hxx>
 #include <BRepBlend_ConstRadInv.hxx>
 #include <BRepBlend_CurvPointRadInv.hxx>
@@ -219,6 +221,51 @@ void ChFi3d_FilBuilder::Add(const TopoDS_Edge& E)
 }
 
 //=================================================================================================
+
+void ChFi3d_FilBuilder::AddLegs(const double       First,
+                                const double       Second,
+                                const TopoDS_Edge& E,
+                                const TopoDS_Face& F)
+{
+  // the contour is begun on F, so the walk takes F for its first surface as the chamfer of two
+  // distances does (ChFi3d_ChBuilder::Add): the first leg is the radius, the second is held apart
+  // begun on E itself, which F borders, as a chamfer of two distances is (ChFi3d_ChBuilder::Add):
+  // the edge the contour of a rounding is begun on otherwise (AskEdge) may be another, F none of
+  // its faces
+  static_cast<void>(AskEdge(E));
+  if (Contains(E) || !myEFMap.Contains(E))
+  {
+    return;
+  }
+  occ::handle<ChFiDS_Stripe> Stripe  = new ChFiDS_Stripe();
+  occ::handle<ChFiDS_Spine>& Sp      = Stripe->ChangeSpine();
+  Sp                                 = new ChFiDS_FilSpine(tolesp);
+  occ::handle<ChFiDS_FilSpine> Spine = occ::down_cast<ChFiDS_FilSpine>(Sp);
+
+  TopoDS_Edge E_wnt = E;
+  E_wnt.Orientation(TopAbs_FORWARD);
+  Spine->SetEdges(E_wnt);
+  if (PerformElement(Spine, -1, F))
+  {
+    PerformExtremity(Spine);
+    Spine->Load();
+    myListStripe.Append(Stripe);
+    Spine->SetRadius(First);
+    Spine->SetSecondLeg(Second);
+  }
+}
+
+//=================================================================================================
+
+//! A fillet of two legs is walked between two faces only: one rolled on an edge at its end (a
+//! section touching a face and an edge, or two edges) is refused.
+static void RefuseTwoLegsOnAnEdge(const occ::handle<ChFiDS_FilSpine>& Spine)
+{
+  if (Spine->SecondLeg() > 0.0)
+  {
+    throw Standard_ConstructionError("a fillet of two legs does not roll on an edge");
+  }
+}
 
 void ChFi3d_FilBuilder::Add(const double Radius, const TopoDS_Edge& E)
 {
@@ -614,14 +661,8 @@ bool ChFi3d_FilBuilder::SimulSurf(occ::handle<ChFiDS_SurfData>&           Data,
   {
     Last = fsp->LastParameter(fsp->NbEdges());
   }
-  if (fsp->IsConstant())
-  {
-    BRepBlend_ConstRad    Func(S1, S2, HGuide);
-    BRepBlend_ConstRadInv FInv(S1, S2, HGuide);
-    Func.Set(fsp->Radius(), Choix);
-    FInv.Set(fsp->Radius(), Choix);
-    Func.Set(myShape);
-    Func.Set(fsp->Section());
+  // the walk and its sections, alike for every function of the fillet
+  const auto simulate = [&](auto& Func, auto& FInv) -> bool {
     done = SimulData(Data,
                      HGuide,
                      EmptyHGuide,
@@ -673,6 +714,27 @@ bool ChFi3d_FilBuilder::SimulSurf(occ::handle<ChFiDS_SurfData>&           Data,
         pl2.SetCoord(u2, v2);
       }
     }
+    return true;
+  };
+  bool walked = false;
+  if (fsp->SecondLeg() > 0.0)
+  {
+    BlendFunc_Legs     Func(S1, S2, HGuide);
+    BRepBlend_ChamfInv FInv(S1, S2, HGuide);
+    Func.Set(fsp->Radius(), fsp->SecondLeg(), Choix);
+    FInv.Set(fsp->Radius(), fsp->SecondLeg(), Choix);
+    Func.Set(fsp->Section());
+    walked = simulate(Func, FInv);
+  }
+  else if (fsp->IsConstant())
+  {
+    BRepBlend_ConstRad    Func(S1, S2, HGuide);
+    BRepBlend_ConstRadInv FInv(S1, S2, HGuide);
+    Func.Set(fsp->Radius(), Choix);
+    FInv.Set(fsp->Radius(), Choix);
+    Func.Set(myShape);
+    Func.Set(fsp->Section());
+    walked = simulate(Func, FInv);
   }
   else
   {
@@ -682,57 +744,11 @@ bool ChFi3d_FilBuilder::SimulSurf(occ::handle<ChFiDS_SurfData>&           Data,
     FInv.Set(Choix);
     Func.Set(myShape);
     Func.Set(fsp->Section());
-    done = SimulData(Data,
-                     HGuide,
-                     EmptyHGuide,
-                     lin,
-                     S1,
-                     I1,
-                     S2,
-                     I2,
-                     Func,
-                     FInv,
-                     PFirst,
-                     MaxStep,
-                     locfleche,
-                     TolGuide,
-                     First,
-                     Last,
-                     Inside,
-                     Appro,
-                     Forward,
-                     Soldep,
-                     4,
-                     RecOnS1,
-                     RecOnS2);
-    if (!done)
-    {
-      return false;
-    }
-    int nbp = lin->NbPoints();
-    sec     = new NCollection_HArray1<ChFiDS_CircSection>(1, nbp);
-    for (int i = 1; i <= nbp; i++)
-    {
-      ChFiDS_CircSection& isec = sec->ChangeValue(i);
-      double              u1, v1, u2, v2, w, p1, p2;
-      gp_Circ             ci;
-      const Blend_Point&  p = lin->Point(i);
-      p.ParametersOnS1(u1, v1);
-      p.ParametersOnS2(u2, v2);
-      w = p.Parameter();
-      Func.Section(w, u1, v1, u2, v2, p1, p2, ci);
-      isec.Set(ci, p1, p2);
-      if (i == 1)
-      {
-        pf1.SetCoord(u1, v1);
-        pf2.SetCoord(u2, v2);
-      }
-      if (i == nbp)
-      {
-        pl1.SetCoord(u1, v1);
-        pl2.SetCoord(u2, v2);
-      }
-    }
+    walked = simulate(Func, FInv);
+  }
+  if (!walked)
+  {
+    return false;
   }
   Data->SetSimul(sec);
   Data->Set2dPoints(pf1, pl1, pf2, pl2);
@@ -839,6 +855,7 @@ void ChFi3d_FilBuilder::SimulSurf(occ::handle<ChFiDS_SurfData>&           Data,
   gp_Pnt2d                                             pf, pl, ppcf, ppcl;
 
   double PFirst = First;
+  RefuseTwoLegsOnAnEdge(fsp);
   if (fsp->IsConstant())
   {
     BRepBlend_SurfRstConstRad func(HS2, HS1, PC1, HGuide);
@@ -1073,6 +1090,7 @@ void ChFi3d_FilBuilder::SimulSurf(occ::handle<ChFiDS_SurfData>&           Data,
   gp_Pnt2d                                             pf, pl, ppcf, ppcl;
 
   double PFirst = First;
+  RefuseTwoLegsOnAnEdge(fsp);
   if (fsp->IsConstant())
   {
     BRepBlend_SurfRstConstRad func(HS1, HS2, PC2, HGuide);
@@ -1315,6 +1333,7 @@ void ChFi3d_FilBuilder::SimulSurf(occ::handle<ChFiDS_SurfData>&           Data,
   int    ch1 = 1, ch2 = 2;
   double PFirst = First;
 
+  RefuseTwoLegsOnAnEdge(fsp);
   if (fsp->IsConstant())
   {
     BRepBlend_RstRstConstRad func(HS1, PC1, HS2, PC2, HGuide);
@@ -1536,6 +1555,21 @@ bool ChFi3d_FilBuilder::PerformFirstSection(const occ::handle<ChFiDS_Spine>&    
     throw Standard_ConstructionError("PerformSurf : this is not the spine of a fillet");
   }
   double TolGuide = HGuide->Resolution(tolapp3d);
+  if (fsp->SecondLeg() > 0.0)
+  {
+    BlendFunc_Legs Func(S1, S2, HGuide);
+    Func.Set(fsp->Radius(), fsp->SecondLeg(), Choix);
+    Func.Set(fsp->Section());
+    BRepBlend_Walking TheWalk(S1, S2, I1, I2, HGuide);
+    // the start found for a ball is off the equations of the legs: started as a chamfer of two
+    // distances is
+    ChFi3d_TwoDistancesStart(Func,
+                             HGuide,
+                             Par,
+                             {S1, S2, fsp->Radius(), fsp->SecondLeg(), Choix, tolesp * 1.e2},
+                             SolDep);
+    return TheWalk.PerformFirstSection(Func, Par, SolDep, tolapp3d, TolGuide, Pos1, Pos2);
+  }
   if (fsp->IsConstant())
   {
     BRepBlend_ConstRad Func(S1, S2, HGuide);
@@ -1650,14 +1684,8 @@ bool ChFi3d_FilBuilder::PerformSurf(NCollection_Sequence<occ::handle<ChFiDS_Surf
   {
     Last = fsp->LastParameter(fsp->NbEdges());
   }
-  if (fsp->IsConstant())
-  {
-    BRepBlend_ConstRad    Func(S1, S2, HGuide);
-    BRepBlend_ConstRadInv FInv(S1, S2, HGuide);
-    Func.Set(fsp->Radius(), Choix);
-    FInv.Set(fsp->Radius(), Choix);
-    Func.Set(myShape);
-    Func.Set(fsp->Section());
+  // the walk, its surface and its completion, alike for every function of the fillet
+  const auto compute = [&](auto& Func, auto& FInv) -> bool {
 
 #ifdef OCCT_DEBUG
     ChFi3d_InitChron(ch); // init perf ComputeData
@@ -1716,6 +1744,27 @@ bool ChFi3d_FilBuilder::PerformSurf(NCollection_Sequence<occ::handle<ChFiDS_Surf
       throw Standard_Failure("PerformSurf : Failed approximation!");
     }
     maybesingular = (Func.GetMinimalDistance() <= 100 * tolapp3d);
+    return true;
+  };
+  bool computed = false;
+  if (fsp->SecondLeg() > 0.0)
+  {
+    BlendFunc_Legs     Func(S1, S2, HGuide);
+    BRepBlend_ChamfInv FInv(S1, S2, HGuide);
+    Func.Set(fsp->Radius(), fsp->SecondLeg(), Choix);
+    FInv.Set(fsp->Radius(), fsp->SecondLeg(), Choix);
+    Func.Set(fsp->Section());
+    computed = compute(Func, FInv);
+  }
+  else if (fsp->IsConstant())
+  {
+    BRepBlend_ConstRad    Func(S1, S2, HGuide);
+    BRepBlend_ConstRadInv FInv(S1, S2, HGuide);
+    Func.Set(fsp->Radius(), Choix);
+    FInv.Set(fsp->Radius(), Choix);
+    Func.Set(myShape);
+    Func.Set(fsp->Section());
+    computed = compute(Func, FInv);
   }
   else
   {
@@ -1725,63 +1774,11 @@ bool ChFi3d_FilBuilder::PerformSurf(NCollection_Sequence<occ::handle<ChFiDS_Surf
     FInv.Set(Choix);
     Func.Set(myShape);
     Func.Set(fsp->Section());
-
-#ifdef OCCT_DEBUG
-    ChFi3d_InitChron(ch); // init perf ComputeData
-#endif
-
-    done = ComputeData(Data,
-                       HGuide,
-                       Spine,
-                       lin,
-                       S1,
-                       I1,
-                       S2,
-                       I2,
-                       Func,
-                       FInv,
-                       PFirst,
-                       MaxStep,
-                       Fleche,
-                       TolGuide,
-                       First,
-                       Last,
-                       Inside,
-                       Appro,
-                       Forward,
-                       Soldep,
-                       intf,
-                       intl,
-                       gd1,
-                       gd2,
-                       gf1,
-                       gf2,
-                       RecOnS1,
-                       RecOnS2);
-#ifdef OCCT_DEBUG
-    ChFi3d_ResultChron(ch, t_computedata); // result perf ComputeData
-#endif
-
-    if (!done)
-    {
-      return false;
-    }
-
-#ifdef OCCT_DEBUG
-    ChFi3d_InitChron(ch); // init perf CompleteData
-#endif
-
-    done = CompleteData(Data, Func, lin, S1, S2, Or, gd1, gd2, gf1, gf2);
-
-#ifdef OCCT_DEBUG
-    ChFi3d_ResultChron(ch, t_completedata); // result perf CompleteData
-#endif
-
-    if (!done)
-    {
-      throw Standard_Failure("PerformSurf : Failed approximation!");
-    }
-    maybesingular = (Func.GetMinimalDistance() <= 100 * tolapp3d);
+    computed = compute(Func, FInv);
+  }
+  if (!computed)
+  {
+    return false;
   }
   if (maybesingular)
   {
@@ -1828,6 +1825,7 @@ void ChFi3d_FilBuilder::PerformSurf(NCollection_Sequence<occ::handle<ChFiDS_Surf
   double                      PFirst = First;
   bool                        maybesingular;
 
+  RefuseTwoLegsOnAnEdge(fsp);
   if (fsp->IsConstant())
   {
     BRepBlend_SurfRstConstRad func(HS2, HS1, PC1, HGuide);
@@ -2011,6 +2009,7 @@ void ChFi3d_FilBuilder::PerformSurf(NCollection_Sequence<occ::handle<ChFiDS_Surf
   double                      PFirst = First;
   bool                        maybesingular;
 
+  RefuseTwoLegsOnAnEdge(fsp);
   if (fsp->IsConstant())
   {
     BRepBlend_SurfRstConstRad func(HS1, HS2, PC2, HGuide);
@@ -2201,6 +2200,7 @@ void ChFi3d_FilBuilder::PerformSurf(NCollection_Sequence<occ::handle<ChFiDS_Surf
   double                      PFirst = First;
   bool                        maybesingular;
 
+  RefuseTwoLegsOnAnEdge(fsp);
   if (fsp->IsConstant())
   {
     BRepBlend_RstRstConstRad func(HS1, PC1, HS2, PC2, HGuide);

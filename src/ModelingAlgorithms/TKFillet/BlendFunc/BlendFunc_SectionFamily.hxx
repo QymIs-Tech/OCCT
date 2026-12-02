@@ -41,9 +41,15 @@ struct BlendFunc_SectionFamily
   //! pole of a curvature-continuous section stands at (0.15: the end curvature is zero for any
   //! share, the largest across stays within 1.08 .. 1.45 / R from 30 to 150 deg).
   double Leg = 0.15;
+  //! Whether the fillet stands two legs apart: its line of contact on the first face the first leg
+  //! from the edge, on the second the second. Its section is then laid on the contact points and
+  //! the meeting of the tangents as a conic is - of the circle's weight for the arc stretched to
+  //! the legs (on faces at 90 deg a quarter of an ellipse), of Rho for a conic - and is never the
+  //! arc of a radius the particular cases of the kernel lay.
+  bool TwoLegs = false;
 
   //! Whether the section is the kernel's own arc.
-  bool IsCircle() const { return Kind == BlendFunc_CircleSection; }
+  bool IsCircle() const { return Kind == BlendFunc_CircleSection && !TwoLegs; }
 };
 
 //! The section of a fillet as the arc of one span (`GeomFill::GetCircle` with
@@ -59,6 +65,18 @@ struct BlendFunc_CircleSpan
   double DWeight  = 0.0;
   double D2Weight = 0.0;
   int    Order    = 0;
+};
+
+//! Where a fillet of two legs touches its faces at a point of its walk: the contact points, the
+//! unit normals of the faces there and the unit normal of the plane of the section, each with its
+//! derivative along the spine where Order is 1.
+struct BlendFunc_LegsContacts
+{
+  gp_Pnt P1, P2;
+  gp_Vec DP1, DP2;
+  gp_Vec N1, DN1, N2, DN2;
+  gp_Vec Plane, DPlane;
+  int    Order = 0;
 };
 
 class Adaptor3d_Surface;
