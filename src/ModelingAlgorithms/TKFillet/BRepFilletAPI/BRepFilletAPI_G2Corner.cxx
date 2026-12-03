@@ -983,8 +983,9 @@ occ::handle<Geom2d_Curve> HalfOnPiece(const Border&   theBorder,
   {
     return occ::handle<Geom2d_Curve>();
   }
-  const occ::handle<Geom2d_BSplineCurve> aCurve = aLay.Curve();
-  return aCurve;
+  // built as the curve the function gives, not returned as the spline: GCC 11 does not convert a handle of a
+  // derived class to one of its base on return
+  return occ::handle<Geom2d_Curve>(aLay.Curve());
 }
 
 //! theEdge's curves made one parameter and its tolerance the distance they keep: the flag a new
