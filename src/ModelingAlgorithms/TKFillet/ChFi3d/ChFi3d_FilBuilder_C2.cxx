@@ -546,7 +546,7 @@ void ChFi3d_FilBuilder::PerformTwoCorner(const int Index)
         TopAbs_Orientation op1 = TopAbs_FORWARD, op2 = TopAbs_FORWARD;
         if (yapiv)
         {
-          bid = ChFi3d::ConcaveSide(BRS1, BRS2, pivot, op1, op2);
+          bid = ChFi3d::ConcaveSide(BRS1, BRS2, pivot, op1, op2, &myFaceTools);
         }
         op1 = TopAbs::Reverse(op1);
         op2 = TopAbs::Reverse(op2);

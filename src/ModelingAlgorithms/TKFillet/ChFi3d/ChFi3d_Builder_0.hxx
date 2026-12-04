@@ -17,6 +17,7 @@
 #ifndef ChFi3d_Builder_0_HeaderFile
 #define ChFi3d_Builder_0_HeaderFile
 
+#include <ChFi3d_FaceTools.hxx>
 #include <vector>
 #include <TopOpeBRepDS_SurfaceCurveInterference.hxx>
 #include <TopOpeBRepDS_CurvePointInterference.hxx>
@@ -131,7 +132,9 @@ bool ChFi3d_MeetTangent(const TopoDS_Edge& theEdge, const TopoDS_Face& theF1, co
 //! first derivative off the span of the face and the unbounded surface off the span beyond it.
 BRepAdaptor_Surface ChFi3d_SideSurface(const TopoDS_Face& theFace);
 
-ChFiDS_State ChFi3d_EdgeState(TopoDS_Edge* E, const ChFiDS_Map& EFMap);
+ChFiDS_State ChFi3d_EdgeState(TopoDS_Edge*      E,
+                              const ChFiDS_Map& EFMap,
+                              ChFi3d_FaceTools* theTools = nullptr);
 
 //! Whether the end of a stripe at a vertex of three edges, E[0] the edge blended, runs on into the extension of one
 //! of its faces: one other edge of the vertex is smooth - a face Fv beside it runs on tangent from a face of E[0] -
@@ -551,6 +554,16 @@ void ChFi3d_cherche_element(const TopoDS_Vertex& V,
                             const TopoDS_Face&   F1,
                             TopoDS_Edge&         E,
                             TopoDS_Vertex&       Vtx);
+
+//! ChFi3d_cherche_element read off the index of the faces of the build, theTools: the same edge,
+//! the first a walk of the face meets - a rounding of every top edge of a grid of 400 pockets asks
+//! it 6.4 thousand times of a top face of 1604 edges; a face it keeps no index of is walked.
+void ChFi3d_cherche_element(const TopoDS_Vertex& V,
+                            const TopoDS_Edge&   E1,
+                            const TopoDS_Face&   F1,
+                            TopoDS_Edge&         E,
+                            TopoDS_Vertex&       Vtx,
+                            ChFi3d_FaceTools&    theTools);
 
 double ChFi3d_EvalTolReached(const occ::handle<Adaptor3d_Surface>& S1,
                              const occ::handle<Geom2d_Curve>&      pc1,

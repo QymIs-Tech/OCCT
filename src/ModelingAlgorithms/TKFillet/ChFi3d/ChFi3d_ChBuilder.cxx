@@ -407,10 +407,10 @@ void ChFi3d_ChBuilder::SetDists(const double       Dis1,
       }
       Sb1.Initialize(F1);
       Sb2.Initialize(F2);
-      Choix = ChFi3d::ConcaveSide(Sb1, Sb2, csp->Edges(i - 1), Or1, Or2);
+      Choix = ChFi3d::ConcaveSide(Sb1, Sb2, csp->Edges(i - 1), Or1, Or2, &myFaceTools);
       Sb1.Initialize(FirstF1);
       Sb2.Initialize(FirstF2);
-      ChoixConge = ChFi3d::ConcaveSide(Sb1, Sb2, csp->Edges(1), Or1, Or2);
+      ChoixConge = ChFi3d::ConcaveSide(Sb1, Sb2, csp->Edges(1), Or1, Or2, &myFaceTools);
       if (ChoixConge % 2 != Choix % 2)
       {
         csp->SetDists(Dis2, Dis1);
@@ -2150,13 +2150,13 @@ void ChFi3d_ChBuilder::ConexFaces(const occ::handle<ChFiDS_Spine>& Spine,
   Sb1.Initialize(ff1);
   ff2.Orientation(TopAbs_FORWARD);
   Sb2.Initialize(ff2);
-  RC = ChFi3d::ConcaveSide(Sb1, Sb2, Spine->Edges(1), tmp1, tmp2);
+  RC = ChFi3d::ConcaveSide(Sb1, Sb2, Spine->Edges(1), tmp1, tmp2, &myFaceTools);
 
   // calculate the connected faces
   SearchCommonFaces(myEFMap, Spine->Edges(IEdge), f1, f2);
   Sb1.Initialize(f1);
   Sb2.Initialize(f2);
-  Choix = ChFi3d::ConcaveSide(Sb1, Sb2, Spine->Edges(IEdge), tmp1, tmp2);
+  Choix = ChFi3d::ConcaveSide(Sb1, Sb2, Spine->Edges(IEdge), tmp1, tmp2, &myFaceTools);
 
   if (RC % 2 != Choix % 2)
   {

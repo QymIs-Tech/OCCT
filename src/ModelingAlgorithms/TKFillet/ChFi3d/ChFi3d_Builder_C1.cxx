@@ -856,7 +856,7 @@ void ChFi3d_Builder::PerformOneCorner(const int Index, const bool thePrepareOnSa
         E[0] = CV1.Arc();
         E[1] = CV2.Arc();
         E[2] = Arcspine;
-        if (ChFi3d_EdgeState(E, myEFMap) != ChFiDS_OnDiff)
+        if (ChFi3d_EdgeState(E, myEFMap, &myFaceTools) != ChFiDS_OnDiff)
         {
           IFadArc = 2;
         }
@@ -2192,7 +2192,7 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
     }
     else
     {
-      ChFi3d_cherche_element(Vtx, EdgeSpine, F1, Eadj1, Vbid1);
+      ChFi3d_cherche_element(Vtx, EdgeSpine, F1, Eadj1, Vbid1, myFaceTools);
     }
     ChFi3d_edge_common_faces(myEFMap(Eadj1), Fga, Fdr);
     //  Modified by Sergey KHROMOV - Fri Dec 21 17:57:32 2001 Begin
@@ -2205,7 +2205,7 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
     }
     else
     {
-      ChFi3d_cherche_element(Vtx, EdgeSpine, F2, Eadj2, Vbid1);
+      ChFi3d_cherche_element(Vtx, EdgeSpine, F2, Eadj2, Vbid1, myFaceTools);
     }
     ChFi3d_edge_common_faces(myEFMap(Eadj2), Fga, Fdr);
     //  Modified by Sergey KHROMOV - Fri Dec 21 17:58:22 2001 Begin
@@ -2615,10 +2615,10 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
       if (state == ChFiDS_OnSame)
       {
         TopoDS_Edge threeE[3];
-        ChFi3d_cherche_element(Vtx, EdgeSpine, F1, threeE[0], V2);
-        ChFi3d_cherche_element(Vtx, EdgeSpine, F2, threeE[1], V2);
+        ChFi3d_cherche_element(Vtx, EdgeSpine, F1, threeE[0], V2, myFaceTools);
+        ChFi3d_cherche_element(Vtx, EdgeSpine, F2, threeE[1], V2, myFaceTools);
         threeE[2] = EdgeSpine;
-        if (ChFi3d_EdgeState(threeE, myEFMap) == ChFiDS_OnSame)
+        if (ChFi3d_EdgeState(threeE, myEFMap, &myFaceTools) == ChFiDS_OnSame)
         {
           isOnSame1 = true;
           nb        = 1;
@@ -2658,7 +2658,7 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
         Ei = Edge[0];
         while (!V1.IsSame(Vtx))
         {
-          ChFi3d_cherche_element(V1, Ei, F1, E, V2);
+          ChFi3d_cherche_element(V1, Ei, F1, E, V2, myFaceTools);
           V1 = V2;
           Ei = E;
           ChFi3d_cherche_face1(myEFMap(E), F1, Face[nb]);
@@ -2693,12 +2693,12 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
         {
           ChFi3d_cherche_face1(myEFMap(CV1.Arc()), F1, Face[nb - 1]);
         }
-        ChFi3d_cherche_element(V1, EdgeSpine, F2, E, V2);
+        ChFi3d_cherche_element(V1, EdgeSpine, F2, E, V2, myFaceTools);
         Ei = E;
         V1 = V2;
         while (!V1.IsSame(Vfin))
         {
-          ChFi3d_cherche_element(V1, Ei, F2, E, V2);
+          ChFi3d_cherche_element(V1, Ei, F2, E, V2, myFaceTools);
           Ei = E;
           V1 = V2;
           ChFi3d_cherche_face1(myEFMap(E), F2, Face[nb]);

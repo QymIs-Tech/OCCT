@@ -509,7 +509,7 @@ void ChFi3d_conexfaces(const TopoDS_Edge& E,
 // function : EdgeState
 // purpose  : check concavities for the tops with 3 edges.
 //=======================================================================
-ChFiDS_State ChFi3d_EdgeState(TopoDS_Edge* E, const ChFiDS_Map& EFMap)
+ChFiDS_State ChFi3d_EdgeState(TopoDS_Edge* E, const ChFiDS_Map& EFMap, ChFi3d_FaceTools* theTools)
 {
   ChFiDS_State sst;
   int          i, j;
@@ -564,9 +564,12 @@ ChFiDS_State ChFi3d_EdgeState(TopoDS_Edge* E, const ChFiDS_Map& EFMap)
     // which on a face of 788 pockets was 26 % of a rounding of its edges, so it is read unbounded - but on a BSpline
     // or Bezier surface, whose face cut at a C0 knot reads D1 off its own span (ChFi3d_SideSurface). Unbounded and
     // bounded gave the same sides on 28.4 thousand calls, among them no BSpline face cut at a C0 knot.
-    i = ChFi3d::ConcaveSide(ChFi3d_SideSurface(F1), ChFi3d_SideSurface(F2), E[0], o01, o02);
-    i = ChFi3d::ConcaveSide(ChFi3d_SideSurface(F3), ChFi3d_SideSurface(F4), E[1], o11, o12);
-    j = ChFi3d::ConcaveSide(ChFi3d_SideSurface(F5), ChFi3d_SideSurface(F6), E[2], o21, o22);
+    i =
+      ChFi3d::ConcaveSide(ChFi3d_SideSurface(F1), ChFi3d_SideSurface(F2), E[0], o01, o02, theTools);
+    i =
+      ChFi3d::ConcaveSide(ChFi3d_SideSurface(F3), ChFi3d_SideSurface(F4), E[1], o11, o12, theTools);
+    j =
+      ChFi3d::ConcaveSide(ChFi3d_SideSurface(F5), ChFi3d_SideSurface(F6), E[2], o21, o22, theTools);
 
     if (o01 == o11 && o02 == o21 && o12 == o22)
     {
@@ -6130,6 +6133,34 @@ void ChFi3d_cherche_element(const TopoDS_Vertex& V,
   if (E.IsNull())
   {
     throw Standard_ConstructionError("Failed to find element");
+  }
+}
+
+//=======================================================================
+// function : cherche_element
+// purpose  : the same, read off the index of the faces of the build
+//=======================================================================
+void ChFi3d_cherche_element(const TopoDS_Vertex& V,
+                            const TopoDS_Edge&   E1,
+                            const TopoDS_Face&   F1,
+                            TopoDS_Edge&         E,
+                            TopoDS_Vertex&       Vtx,
+                            ChFi3d_FaceTools&    theTools)
+{
+  switch (theTools.EdgeAt(F1, V, E1, E, Vtx))
+  {
+    case ChFi3d_FaceTools::Seen::Found:
+      return;
+    case ChFi3d_FaceTools::Seen::Unindexed:
+      ChFi3d_cherche_element(V, E1, F1, E, Vtx);
+      return;
+    case ChFi3d_FaceTools::Seen::Absent:
+      // as the walk: an edge not found leaves E as it was, and an E never found is refused
+      if (E.IsNull())
+      {
+        throw Standard_ConstructionError("Failed to find element");
+      }
+      return;
   }
 }
 

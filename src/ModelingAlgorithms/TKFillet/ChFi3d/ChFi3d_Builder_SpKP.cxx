@@ -1625,10 +1625,10 @@ bool ChFi3d_Builder::SplitKPart(const occ::handle<ChFiDS_SurfData>&             
       if (intf && aFirstStatus == ChFiDS_OnSame)
       {
         TopoDS_Edge threeE[3];
-        ChFi3d_cherche_element(bout1, support, F1, threeE[0], boutemp);
-        ChFi3d_cherche_element(bout1, support, F2, threeE[1], boutemp);
+        ChFi3d_cherche_element(bout1, support, F1, threeE[0], boutemp, myFaceTools);
+        ChFi3d_cherche_element(bout1, support, F2, threeE[1], boutemp, myFaceTools);
         threeE[2] = support;
-        if (ChFi3d_EdgeState(threeE, myEFMap) == ChFiDS_OnSame)
+        if (ChFi3d_EdgeState(threeE, myEFMap, &myFaceTools) == ChFiDS_OnSame)
         {
           onS = 1;
         }
@@ -1764,10 +1764,10 @@ bool ChFi3d_Builder::SplitKPart(const occ::handle<ChFiDS_SurfData>&             
       if (intl && aLastStatus == ChFiDS_OnSame)
       {
         TopoDS_Edge threeE[3];
-        ChFi3d_cherche_element(bout2, support, F1, threeE[0], boutemp);
-        ChFi3d_cherche_element(bout2, support, F2, threeE[1], boutemp);
+        ChFi3d_cherche_element(bout2, support, F1, threeE[0], boutemp, myFaceTools);
+        ChFi3d_cherche_element(bout2, support, F2, threeE[1], boutemp, myFaceTools);
         threeE[2] = support;
-        if (ChFi3d_EdgeState(threeE, myEFMap) == ChFiDS_OnSame)
+        if (ChFi3d_EdgeState(threeE, myEFMap, &myFaceTools) == ChFiDS_OnSame)
         {
           onS = 1;
         }

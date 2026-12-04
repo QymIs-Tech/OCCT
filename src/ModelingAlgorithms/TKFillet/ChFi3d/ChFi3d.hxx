@@ -28,6 +28,7 @@
 class BRepAdaptor_Surface;
 class TopoDS_Edge;
 class TopoDS_Face;
+class ChFi3d_FaceTools;
 
 //! creation of spatial fillets on a solid.
 class ChFi3d
@@ -68,11 +69,16 @@ public:
   //! if not, it returns the number of choice of the fillet
   //! or chamfer corresponding to the orientations calculated
   //! and to the tangent to the guide line read in E.
+  //! theTools, where given, are the tools of the faces of the build: the orientations of E in the
+  //! faces are read off their index of edges, not by walking the faces - a rounding of every top
+  //! edge of a grid of 400 pockets walks its top face of 1604 edges at every end of every stripe;
+  //! the same orientations either way.
   Standard_EXPORT static int ConcaveSide(const BRepAdaptor_Surface& S1,
                                          const BRepAdaptor_Surface& S2,
                                          const TopoDS_Edge&         E,
                                          TopAbs_Orientation&        Or1,
-                                         TopAbs_Orientation&        Or2);
+                                         TopAbs_Orientation&        Or2,
+                                         ChFi3d_FaceTools*          theTools = nullptr);
 
   //! Same as ConcaveSide, but the orientations are
   //! logically deduced from the result of the call of

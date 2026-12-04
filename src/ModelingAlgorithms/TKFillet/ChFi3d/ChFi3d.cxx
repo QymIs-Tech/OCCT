@@ -15,6 +15,7 @@
 // commercial license or contractual agreement.
 
 #include <ChFi3d.hxx>
+#include <ChFi3d_FaceTools.hxx>
 
 #include <BRep_Tool.hxx>
 #include <ChFi3d_Builder_0.hxx>
@@ -344,7 +345,8 @@ int ChFi3d::ConcaveSide(const BRepAdaptor_Surface& S1,
                         const BRepAdaptor_Surface& S2,
                         const TopoDS_Edge&         E,
                         TopAbs_Orientation&        Or1,
-                        TopAbs_Orientation&        Or2)
+                        TopAbs_Orientation&        Or2,
+                        ChFi3d_FaceTools*          theTools)
 
 {
   int ChoixConge;
@@ -380,38 +382,66 @@ int ChFi3d::ConcaveSide(const BRepAdaptor_Surface& S1,
   }
   else
   {
-    TopExp_Explorer Exp;
-    bool            found = false;
-    for (Exp.Init(F1, TopAbs_EDGE); Exp.More() && !found; Exp.Next())
+    // the orientation E is met with first in each face: off the index of the faces of the build
+    // where it keeps one, else by walking the face
+    ChFi3d_FaceTools::Seen aSeen1 = ChFi3d_FaceTools::Seen::Unindexed;
+    ChFi3d_FaceTools::Seen aSeen2 = ChFi3d_FaceTools::Seen::Unindexed;
+    TopAbs_Orientation     anOr1 = TopAbs_FORWARD, anOr2 = TopAbs_FORWARD;
+    if (theTools != nullptr)
     {
-      if (E.IsSame(TopoDS::Edge(Exp.Current())))
+      aSeen1 = theTools->OrientationIn(F1, E, anOr1);
+      aSeen2 = theTools->OrientationIn(F2, E, anOr2);
+    }
+    if (aSeen1 != ChFi3d_FaceTools::Seen::Unindexed && aSeen2 != ChFi3d_FaceTools::Seen::Unindexed)
+    {
+      if (aSeen1 == ChFi3d_FaceTools::Seen::Absent || aSeen2 == ChFi3d_FaceTools::Seen::Absent)
       {
-        if (Exp.Current().Orientation() == TopAbs_REVERSED)
-        {
-          tgE1.Reverse();
-        }
-        found = true;
+        return 0;
+      }
+      if (anOr1 == TopAbs_REVERSED)
+      {
+        tgE1.Reverse();
+      }
+      if (anOr2 == TopAbs_REVERSED)
+      {
+        tgE2.Reverse();
       }
     }
-    if (!found)
+    else
     {
-      return 0;
-    }
-    found = false;
-    for (Exp.Init(F2, TopAbs_EDGE); Exp.More() && !found; Exp.Next())
-    {
-      if (E.IsSame(TopoDS::Edge(Exp.Current())))
+      TopExp_Explorer Exp;
+      bool            found = false;
+      for (Exp.Init(F1, TopAbs_EDGE); Exp.More() && !found; Exp.Next())
       {
-        if (Exp.Current().Orientation() == TopAbs_REVERSED)
+        if (E.IsSame(TopoDS::Edge(Exp.Current())))
         {
-          tgE2.Reverse();
+          if (Exp.Current().Orientation() == TopAbs_REVERSED)
+          {
+            tgE1.Reverse();
+          }
+          found = true;
         }
-        found = true;
       }
-    }
-    if (!found)
-    {
-      return 0;
+      if (!found)
+      {
+        return 0;
+      }
+      found = false;
+      for (Exp.Init(F2, TopAbs_EDGE); Exp.More() && !found; Exp.Next())
+      {
+        if (E.IsSame(TopoDS::Edge(Exp.Current())))
+        {
+          if (Exp.Current().Orientation() == TopAbs_REVERSED)
+          {
+            tgE2.Reverse();
+          }
+          found = true;
+        }
+      }
+      if (!found)
+      {
+        return 0;
+      }
     }
   }
   BRepAdaptor_Curve2d pc1(E1, F1);

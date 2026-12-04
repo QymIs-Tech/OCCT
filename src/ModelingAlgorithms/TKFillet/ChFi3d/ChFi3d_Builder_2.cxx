@@ -893,7 +893,7 @@ bool ChFi3d_Builder::StripeOrientations(const occ::handle<ChFiDS_Spine>& Spine,
   ff2.Orientation(TopAbs_FORWARD);
   Sb2 = ChFi3d_SideSurface(ff2);
 
-  ChoixConge = ChFi3d::ConcaveSide(Sb1, Sb2, Spine->Edges(1), Or1, Or2);
+  ChoixConge = ChFi3d::ConcaveSide(Sb1, Sb2, Spine->Edges(1), Or1, Or2, &myFaceTools);
   Or1        = TopAbs::Compose(Or1, Of1);
   Or2        = TopAbs::Compose(Or2, Of2);
   return true;
@@ -3957,10 +3957,10 @@ void ChFi3d_Builder::PerformSetOfKPart(occ::handle<ChFiDS_Stripe>& Stripe, const
       Or1  = HS1->Face().Orientation();
       Or2  = HS2->Face().Orientation();
       ChFi3d::NextSide(Or1, Or2, RefOr1, RefOr2, RefChoix);
-      const occ::handle<Adaptor3d_Surface>& HSon1 = HS1; // to avoid ambiguity
-      const occ::handle<Adaptor3d_Surface>& HSon2 = HS2; // to avoid ambiguity
-      It1->Initialize(HSon1);
-      It2->Initialize(HSon2);
+      // the tools of the faces are made once a build: a stripe on a face of 1604 edges makes the
+      // arcs of all of them at each of its edges otherwise
+      It1 = myFaceTools.TopolTool(HS1);
+      It2 = myFaceTools.TopolTool(HS2);
 
       occ::handle<ChFiDS_SurfData>                       SD = new ChFiDS_SurfData();
       NCollection_Sequence<occ::handle<ChFiDS_SurfData>> LSD;
@@ -4007,7 +4007,9 @@ void ChFi3d_Builder::PerformSetOfKPart(occ::handle<ChFiDS_Stripe>& Stripe, const
               occ::handle<BRepTopAdaptor_TopolTool>& anIt = aSide == 1 ? It1 : It2;
               aHS                                         = new BRepAdaptor_Surface();
               myFaceTools.InitBounded(*aHS, aCut.Beyond[aSide]);
+              // a tool of its own: the tool of the face kept for the build is not set on another
               const occ::handle<Adaptor3d_Surface>& aHSon = aHS;
+              anIt                                        = new BRepTopAdaptor_TopolTool();
               anIt->Initialize(aHSon);
             }
           }
