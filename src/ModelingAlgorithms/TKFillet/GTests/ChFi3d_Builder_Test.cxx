@@ -1908,3 +1908,37 @@ TEST(ChFi3d_BuilderTest, AStripOfNoAreaTheBodyHoldsAwayFromTheEdgesAskedDoesNotR
     }
   }
 }
+
+// A rounding whose end at a vertex runs on past an edge of the face beyond is built sound or
+// refused, never a fault of the program: a gutter whose end face meets the flat side of a swept
+// part in an upright edge 5 long, the edge rounded R2 - its end at the top runs over the arc where
+// the inner cylinder of the gutter meets the swept face. Its end is refused with its vertex named.
+// Reported behaviour: the program fell on this rounding. The body is a sample not distributed:
+// read from the folder QYM_BLEND_SAMPLES names (a compound of the body and of the edge), the test
+// is passed over without it.
+TEST(ChFi3d_BuilderTest, ARoundingRunningPastAnEdgeOfTheFaceBeyondItsEndIsBuiltSoundOrRefused)
+{
+  const Sample aRead = ReadSample("gutter-end-r2.brp");
+  if (!aRead.Missing.empty())
+  {
+    GTEST_SKIP() << aRead.Missing;
+  }
+  TopoDS_Iterator    aPart(aRead.Shape);
+  const TopoDS_Shape aBody = aPart.Value();
+  aPart.Next();
+  BRepFilletAPI_MakeFillet aFillet(aBody);
+  for (TopoDS_Iterator anEdge(aPart.Value()); anEdge.More(); anEdge.Next())
+  {
+    aFillet.Add(2.0, TopoDS::Edge(anEdge.Value()));
+  }
+  ASSERT_EQ(aFillet.NbContours(), 1);
+  aFillet.Build();
+  if (aFillet.IsDone())
+  {
+    EXPECT_TRUE(BRepCheck_Analyzer(aFillet.Shape()).IsValid());
+  }
+  else
+  {
+    EXPECT_GE(aFillet.NbFaultyContours() + aFillet.NbFaultyVertices(), 1) << "refused with nothing named";
+  }
+}

@@ -579,6 +579,29 @@ static void ComputeCurve2d(const occ::handle<Geom_Curve>& Ct,
 
 //=================================================================================================
 
+//! THE PARAMETER OF THE POINT OF theCurve NEAREST theP: the search of extrema gives the farthest
+//! point too, in no order - on an arc of R25 prolonged, the farthest of a vertex lying on it stands
+//! 25.3 mm away and the nearest 7.6e-15. Raises where the search finds none.
+static double ChFi3d_NearestParameter(const gp_Pnt& theP, const Adaptor3d_Curve& theCurve, const double theTol)
+{
+  Extrema_ExtPC anExt(theP, theCurve, theTol);
+  if (!anExt.IsDone() || anExt.NbExt() == 0)
+  {
+    throw Standard_Failure("the end of a blend is on no point of the edge it runs past");
+  }
+  int aNearest = 1;
+  for (int i = 2; i <= anExt.NbExt(); ++i)
+  {
+    if (anExt.SquareDistance(i) < anExt.SquareDistance(aNearest))
+    {
+      aNearest = i;
+    }
+  }
+  return anExt.Point(aNearest).Parameter();
+}
+
+//=================================================================================================
+
 static void ChFi3d_Recale(const BRepAdaptor_Surface& Bs,
                           gp_Pnt2d&                  p1,
                           gp_Pnt2d&                  p2,
@@ -3645,12 +3668,11 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
           }
           cad.Load(csau);
         }
-        Extrema_ExtPC ext(pext, cad, tolpt);
-        double        par1, par2, par, ParVtx;
-        bool          vtx1 = false;
-        bool          vtx2 = false;
-        par1               = ext.Point(1).Parameter();
-        ParVtx             = par1;
+        double par1, par2, par, ParVtx;
+        bool   vtx1 = false;
+        bool   vtx2 = false;
+        par1        = ChFi3d_NearestParameter(pext, cad, tolpt);
+        ParVtx      = par1;
         if (oneintersection1 || oneintersection2)
         {
           if (oneintersection2)
@@ -3663,8 +3685,7 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
             pext = CV1.Point();
             ind  = indpoint1;
           }
-          Extrema_ExtPC ext2(pext, cad, tolpt);
-          par2 = ext2.Point(1).Parameter();
+          par2 = ChFi3d_NearestParameter(pext, cad, tolpt);
         }
         else
         {
@@ -3745,6 +3766,12 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
         }
         if (extend)
         {
+          // the curve on the face prolonged is null where the projection finds none: the end is not
+          // built, and the vertex is named as the one where the blend stopped
+          if (C2dint1.IsNull() || (!Sface.IsNull() && C2dint2.IsNull()))
+          {
+            throw Standard_Failure("the end of a blend has no curve on the face it prolongs");
+          }
           occ::handle<GeomAdaptor_Surface> H1, H2;
           H1 = new GeomAdaptor_Surface(Sfacemoins1);
           if (Sface.IsNull())
@@ -3765,6 +3792,11 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
         DStr.ChangeCurveInterferences(indcurv).Append(Interfp1);
         DStr.ChangeCurveInterferences(indcurv).Append(Interfp2);
 
+        // no curve is laid on a face as null: the build of the faces reads every one it is given
+        if (C2dint1.IsNull())
+        {
+          throw Standard_Failure("the end of a blend has no curve on the face it ends on");
+        }
         Interfc = ChFi3d_FilCurveInDS(indcurv, indice, C2dint1, orient);
         DStr.ChangeShapeInterferences(indice).Append(Interfc);
         if (oneintersection1 || oneintersection2)
@@ -3800,6 +3832,10 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
         }
         if (!bordlibre)
         {
+          if (C2dint2.IsNull())
+          {
+            throw Standard_Failure("the end of a blend has no curve on the face beyond it");
+          }
           Interfc = ChFi3d_FilCurveInDS(indcurv, indice, C2dint2, orient);
           DStr.ChangeShapeInterferences(indice).Append(Interfc);
         }
