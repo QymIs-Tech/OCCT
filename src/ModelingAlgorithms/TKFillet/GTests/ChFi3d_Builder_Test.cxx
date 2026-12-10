@@ -35,6 +35,8 @@
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepTools_ReShape.hxx>
+#include <Geom_Circle.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
@@ -1686,4 +1688,223 @@ TEST(ChFi3d_BuilderTest, ALawOfAFilletIsReadAtThePointOfItsElspine)
     }
   }
   EXPECT_LE(aWorst, 1.e-6);
+}
+
+//=================================================================================================
+
+namespace
+{
+//! a corner of a step of two blocks: under z = 5 a block of 10 x 10 its upright edge at (10, 10)
+//! rounded theLower, over it a block of the same print; the edge of the upper block over the
+//! rounded one is rounded theUpper
+struct StepCorner
+{
+  double Lower;
+  double Upper;
+  int    Faces;
+  bool   MayRefuse;
+};
+
+//! the edge of theShape whose middle is nearest theAt
+TopoDS_Edge EdgeNear(const TopoDS_Shape& theShape, const gp_Pnt& theAt)
+{
+  TopoDS_Edge aBest;
+  double      aBestDistance = RealLast();
+  for (TopExp_Explorer anEx(theShape, TopAbs_EDGE); anEx.More(); anEx.Next())
+  {
+    const TopoDS_Edge& anEdge = TopoDS::Edge(anEx.Current());
+    if (BRep_Tool::Degenerated(anEdge))
+    {
+      continue;
+    }
+    const BRepAdaptor_Curve aCurve(anEdge);
+    const double            aDistance =
+      aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter())).Distance(theAt);
+    if (aDistance < aBestDistance)
+    {
+      aBestDistance = aDistance;
+      aBest         = anEdge;
+    }
+  }
+  return aBest;
+}
+
+//! the least area of a face of theShape
+double LeastFaceArea(const TopoDS_Shape& theShape)
+{
+  double aLeast = RealLast();
+  for (TopExp_Explorer anEx(theShape, TopAbs_FACE); anEx.More(); anEx.Next())
+  {
+    GProp_GProps aProps;
+    BRepGProp::SurfaceProperties(anEx.Current(), aProps);
+    aLeast = std::min(aLeast, aProps.Mass());
+  }
+  return aLeast;
+}
+} // namespace
+
+// A rounding whose end lands on an arc of an earlier rounding of its own radius eats the face
+// between them whole: the step of two blocks of 10, the lower corner rounded R and the upper R on
+// top of it, is one rounded corner from the bottom to the top - 12 faces, 1000 - 10 R^2 (1 - pi/4)
+// mm^3, no strip of the step left between the two arcs. Of another radius the step stays, 13 faces.
+// Reported behaviour: R2 over R2 refused as a face eaten, its radius varied to 0 left a strip of
+// 5.9e-9 mm^2, and every rounding of that body afterwards was refused.
+TEST(ChFi3d_BuilderTest, ARoundingLandingOnAnArcOfItsRadiusTakesOutTheStripBetweenThem)
+{
+  const std::vector<StepCorner> aCases = {
+    {2.0, 2.0, 12, false},
+    {1.0, 1.0, 12, false},
+    {0.5, 0.5, 12, false},
+    {3.0, 3.0, 12, false},
+    {2.0, 1.0, 13, false},
+    {3.0, 2.0, 13, false},
+    // an upper rounding wider than the lower one needs the top of the lower block the step hid
+    {1.0, 2.0, 13, true},
+  };
+  const double aCorner = 1.0 - M_PI / 4.0;
+  for (const StepCorner& aCase : aCases)
+  {
+    const TopoDS_Shape aLowerBox = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(10, 10, 5)).Shape();
+    BRepFilletAPI_MakeFillet aLowerRound(aLowerBox);
+    aLowerRound.Add(aCase.Lower, EdgeNear(aLowerBox, gp_Pnt(10, 10, 2.5)));
+    aLowerRound.Build();
+    ASSERT_TRUE(aLowerRound.IsDone());
+    const TopoDS_Shape aStep =
+      BRepAlgoAPI_Fuse(aLowerRound.Shape(),
+                       BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 5), gp_Pnt(10, 10, 10)).Shape())
+        .Shape();
+    BRepFilletAPI_MakeFillet aFillet(aStep);
+    const TopoDS_Edge        anAsked = EdgeNear(aStep, gp_Pnt(10, 10, 7.5));
+    aFillet.Add(aCase.Upper, anAsked);
+    aFillet.Build();
+    if (!aFillet.IsDone())
+    {
+      EXPECT_TRUE(aCase.MayRefuse) << "R" << aCase.Upper << " over R" << aCase.Lower << ": refused";
+      continue;
+    }
+    const TopoDS_Shape& aResult = aFillet.Shape();
+    const double        anExact =
+      1000.0 - 5.0 * aCorner * (aCase.Lower * aCase.Lower + aCase.Upper * aCase.Upper);
+    EXPECT_TRUE(BRepCheck_Analyzer(aResult).IsValid()) << "R" << aCase.Upper << " over R" << aCase.Lower;
+    EXPECT_NEAR(Volume(aResult), anExact, 1.e-3) << "R" << aCase.Upper << " over R" << aCase.Lower;
+    int aFaces = 0;
+    for (TopExp_Explorer anEx(aResult, TopAbs_FACE); anEx.More(); anEx.Next())
+    {
+      ++aFaces;
+    }
+    EXPECT_EQ(aFaces, aCase.Faces) << "R" << aCase.Upper << " over R" << aCase.Lower;
+    EXPECT_GT(LeastFaceArea(aResult), 1.e-3) << "R" << aCase.Upper << " over R" << aCase.Lower;
+    // every face of the step is in the result, deleted, or has its images there; every face of the
+    // result is a face of the step, an image of one, or made by the rounding: the face of the lower
+    // block whose arc the rounding landed on stands laid again with that arc as its own edge
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aMade;
+    TopExp::MapShapes(aResult, TopAbs_FACE, aMade);
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aTold;
+    for (TopExp_Explorer anEx(aStep, TopAbs_FACE); anEx.More(); anEx.Next())
+    {
+      const NCollection_List<TopoDS_Shape> anImages = aFillet.Modified(anEx.Current());
+      if (aFillet.IsDeleted(anEx.Current()))
+      {
+        EXPECT_FALSE(aMade.Contains(anEx.Current())) << "R" << aCase.Upper << " over R" << aCase.Lower;
+        continue;
+      }
+      if (anImages.IsEmpty())
+      {
+        EXPECT_TRUE(aMade.Contains(anEx.Current()))
+          << "R" << aCase.Upper << " over R" << aCase.Lower << ": a face kept is not in the result";
+        aTold.Add(anEx.Current());
+      }
+      for (NCollection_List<TopoDS_Shape>::Iterator anIt(anImages); anIt.More(); anIt.Next())
+      {
+        EXPECT_TRUE(aMade.Contains(anIt.Value()))
+          << "R" << aCase.Upper << " over R" << aCase.Lower << ": an image is not in the result";
+        aTold.Add(anIt.Value());
+      }
+    }
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(aFillet.Generated(anAsked)); anIt.More(); anIt.Next())
+    {
+      aTold.Add(anIt.Value());
+    }
+    for (int i = 1; i <= aMade.Extent(); ++i)
+    {
+      EXPECT_TRUE(aTold.Contains(aMade(i)))
+        << "R" << aCase.Upper << " over R" << aCase.Lower << ": a face of the result has no history";
+    }
+  }
+}
+
+// A strip of no area a body holds away from the edges asked is the body's, not the rounding's: a
+// block of 10 whose top carries a strip between a half circle of R2 and a twin edge on it takes a
+// rounding of R1 on a bottom edge, 1000 - 10 (1 - pi/4) mm^3, and of R1 on every bottom edge.
+// Reported behaviour: a body left with such a strip refused every rounding asked of it.
+TEST(ChFi3d_BuilderTest, AStripOfNoAreaTheBodyHoldsAwayFromTheEdgesAskedDoesNotRefuseTheirRounding)
+{
+  const TopoDS_Shape aBox = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
+  TopoDS_Face        aTop;
+  for (TopExp_Explorer anEx(aBox, TopAbs_FACE); anEx.More(); anEx.Next())
+  {
+    GProp_GProps aProps;
+    BRepGProp::SurfaceProperties(anEx.Current(), aProps);
+    if (std::abs(aProps.CentreOfMass().Z() - 10.0) < 1.e-9)
+    {
+      aTop = TopoDS::Face(anEx.Current());
+    }
+  }
+  ASSERT_FALSE(aTop.IsNull());
+  const occ::handle<Geom_TrimmedCurve> anArc =
+    new Geom_TrimmedCurve(new Geom_Circle(gp_Ax2(gp_Pnt(5, 5, 10), gp::DZ()), 2.0), 0.0, M_PI);
+  const TopoDS_Edge anExact = BRepBuilderAPI_MakeEdge(anArc).Edge();
+  TopoDS_Vertex     aFrom, aTo;
+  TopExp::Vertices(anExact, aFrom, aTo);
+  const TopoDS_Edge aTwin =
+    BRepBuilderAPI_MakeEdge(anArc, aFrom, aTo).Edge();
+  BRepBuilderAPI_MakeWire aLoop(anExact);
+  aLoop.Add(TopoDS::Edge(aTwin.Reversed()));
+  ASSERT_TRUE(aLoop.IsDone());
+  const gp_Pln aPlane(gp_Pnt(0, 0, 10), gp::DZ());
+  const TopoDS_Face aStrip = BRepBuilderAPI_MakeFace(aPlane, aLoop.Wire()).Face();
+  BRepBuilderAPI_MakeFace aHoled(aTop);
+  aHoled.Add(TopoDS::Wire(aLoop.Wire().Reversed()));
+  TopoDS_Compound aBoth;
+  BRep_Builder    aBuilder;
+  aBuilder.MakeCompound(aBoth);
+  aBuilder.Add(aBoth, aHoled.Face());
+  aBuilder.Add(aBoth, aStrip);
+  occ::handle<BRepTools_ReShape> aReShape = new BRepTools_ReShape();
+  aReShape->Replace(aTop, aBoth);
+  const TopoDS_Shape aBody = aReShape->Apply(aBox);
+  ASSERT_LE(std::abs(LeastFaceArea(aBody)), 1.e-12) << "the body holds its strip";
+  for (const bool isEveryBottomEdge : {false, true})
+  {
+    BRepFilletAPI_MakeFillet aFillet(aBody);
+    int                      anAsked = 0;
+    for (TopExp_Explorer anEx(aBody, TopAbs_EDGE); anEx.More(); anEx.Next())
+    {
+      const BRepAdaptor_Curve aCurve(TopoDS::Edge(anEx.Current()));
+      const gp_Pnt aMid = aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()));
+      if (std::abs(aMid.Z()) < 1.e-9 && (isEveryBottomEdge || std::abs(aMid.Y()) < 1.e-9))
+      {
+        aFillet.Add(1.0, TopoDS::Edge(anEx.Current()));
+        ++anAsked;
+      }
+    }
+    aFillet.Build();
+    ASSERT_TRUE(aFillet.IsDone()) << anAsked << " bottom edges";
+    // the result is as sound as the body it was laid on, the strip kept as it was
+    EXPECT_EQ(BRepCheck_Analyzer(aFillet.Shape()).IsValid(), BRepCheck_Analyzer(aBody).IsValid());
+    EXPECT_LE(std::abs(LeastFaceArea(aFillet.Shape())), 1.e-12) << "the strip of the body is kept";
+    // one edge: its section along its length; four: more than one and less than four of them, the
+    // corners where two meet counted once
+    const double aSection = 10.0 * (1.0 - M_PI / 4.0);
+    const double aVolume  = Volume(aFillet.Shape());
+    if (isEveryBottomEdge)
+    {
+      EXPECT_LT(aVolume, 1000.0 - aSection);
+      EXPECT_GT(aVolume, 1000.0 - 4.0 * aSection);
+    }
+    else
+    {
+      EXPECT_NEAR(aVolume, 1000.0 - aSection, 1.e-4);
+    }
+  }
 }

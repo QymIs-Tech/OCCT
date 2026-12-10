@@ -1958,7 +1958,11 @@ const NCollection_List<TopoDS_Shape>& BRepFilletAPI_MakeFillet::NewFaces(const i
   for (NCollection_List<TopoDS_Shape>::Iterator anIt(myBuilder.Builder()->NewFaces(I)); anIt.More();
        anIt.Next())
   {
-    myNewFaces.Append(myBuilder.AsLaid(anIt.Value()));
+    const TopoDS_Shape aLaid = myBuilder.AsLaid(anIt.Value());
+    if (!aLaid.IsNull())
+    {
+      myNewFaces.Append(aLaid);
+    }
   }
   return myNewFaces;
 }
@@ -2024,14 +2028,33 @@ const NCollection_List<TopoDS_Shape>& BRepFilletAPI_MakeFillet::Modified(const T
          It.Next())
     {
       const TopoDS_Shape* aRebuilt = myBuilder.Builder()->RebuiltFace(It.Value());
-      myGenerated.Append(myBuilder.AsLaid(aRebuilt != nullptr ? *aRebuilt : It.Value()));
+      const TopoDS_Shape  aLaid = myBuilder.AsLaid(aRebuilt != nullptr ? *aRebuilt : It.Value());
+      // a split taken out as a lens is no image
+      if (!aLaid.IsNull())
+      {
+        myGenerated.Append(aLaid);
+      }
     }
   }
   if (myGenerated.IsEmpty())
   {
     if (const TopoDS_Shape* aRebuilt = myBuilder.Builder()->RebuiltFace(F))
     {
-      myGenerated.Append(myBuilder.AsLaid(*aRebuilt));
+      const TopoDS_Shape aLaid = myBuilder.AsLaid(*aRebuilt);
+      if (!aLaid.IsNull())
+      {
+        myGenerated.Append(aLaid);
+      }
+    }
+  }
+  // a face the blend left as it was, laid again with the edge of a lens taken out in place of its
+  // own, is its image
+  if (myGenerated.IsEmpty() && F.ShapeType() == TopAbs_FACE)
+  {
+    const TopoDS_Shape aLaid = myBuilder.AsLaid(F);
+    if (!aLaid.IsNull() && !aLaid.IsSame(F))
+    {
+      myGenerated.Append(aLaid);
     }
   }
   return myGenerated;
@@ -2041,6 +2064,20 @@ const NCollection_List<TopoDS_Shape>& BRepFilletAPI_MakeFillet::Modified(const T
 
 bool BRepFilletAPI_MakeFillet::IsDeleted(const TopoDS_Shape& F)
 {
+  // a face is kept where the result holds it or an image of it: a face whose every split was taken
+  // out as a lens is deleted, a face laid again with the edge of a lens is kept
+  if (F.IsNull())
+  {
+    return true;
+  }
+  if (F.ShapeType() == TopAbs_FACE && !myMap.Contains(F))
+  {
+    // the list a caller holds from Modified stays as it was
+    const NCollection_List<TopoDS_Shape> aHeld   = myGenerated;
+    const bool                           isGone  = Modified(F).IsEmpty();
+    myGenerated                                  = aHeld;
+    return isGone;
+  }
   if (myLaid.IsLaid())
   {
     return F.ShapeType() == TopAbs_FACE && myLaid.Images(F).IsEmpty();

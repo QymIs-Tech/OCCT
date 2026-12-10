@@ -76,6 +76,8 @@
 #include <Geom_Plane.hxx>
 #include <TopoDS_Iterator.hxx>
 #include <TopoDS_Wire.hxx>
+#include <GeomAPI_ProjectPointOnCurve.hxx>
+#include <GeomProjLib.hxx>
 
 #ifdef OCCT_DEBUG
   #include <OSD_Chronometer.hxx>
@@ -239,9 +241,21 @@ static int ChFi3d_FreeEdges(const TopoDS_Shape& theShape)
 static bool ChFi3d_ResultHolds(const TopoDS_Shape& theInput, const TopoDS_Shape& theResult)
 {
   const double aLeast = Precision::Confusion();
+  // a face of theInput standing in theResult as it was is not judged: what it holds it held before
+  // the blend, and a strip of no area left on a body by an earlier operation refused every blend of
+  // that body wherever its edges ran
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> anOwn;
+  for (TopExp_Explorer anEx(theInput, TopAbs_FACE); anEx.More(); anEx.Next())
+  {
+    anOwn.Add(anEx.Current());
+  }
   for (TopExp_Explorer aFaceExp(theResult, TopAbs_FACE); aFaceExp.More(); aFaceExp.Next())
   {
     const TopoDS_Face& aFace = TopoDS::Face(aFaceExp.Current());
+    if (anOwn.Contains(aFace))
+    {
+      continue;
+    }
     if (BRepAdaptor_Surface(aFace, false).GetType() == GeomAbs_Plane)
     {
       GProp_GProps aProps;
@@ -276,6 +290,178 @@ static bool ChFi3d_ResultHolds(const TopoDS_Shape& theInput, const TopoDS_Shape&
   // a sheet or an open shell has edges bounding one face, and a blend ending on them adds the ends
   // of its own: only a body closed before is held to staying closed
   return ChFi3d_FreeEdges(theInput) > 0 || ChFi3d_FreeEdges(theResult) == 0;
+}
+
+//=================================================================================================
+
+//! whether theOther runs along theEdge within theTol: its two ends and three points between them
+//! lie on the curve of theEdge
+static bool ChFi3d_RunsAlong(const TopoDS_Edge& theOther, const TopoDS_Edge& theEdge, const double theTol)
+{
+  double                        aFirst = 0.0, aLast = 0.0;
+  const occ::handle<Geom_Curve> aCurve = BRep_Tool::Curve(theEdge, aFirst, aLast);
+  if (aCurve.IsNull())
+  {
+    return false;
+  }
+  const BRepAdaptor_Curve anOther(theOther);
+  const double            aFrom = anOther.FirstParameter();
+  const double            aStep = (anOther.LastParameter() - aFrom) / 4.0;
+  for (int i = 0; i <= 4; ++i)
+  {
+    GeomAPI_ProjectPointOnCurve aProj(anOther.Value(aFrom + aStep * i), aCurve, aFirst, aLast);
+    if (aProj.NbPoints() == 0 || aProj.LowerDistance() > theTol)
+    {
+      return false;
+    }
+  }
+  return true;
+}
+
+//=================================================================================================
+
+//! THE LENSES OF THE BLENDS TAKEN OUT: a face of theResult on no face of theBody, its one wire two
+//! edges between the same two vertices that run along each other within their tolerances and its
+//! area no more than that width along them, is no face but the strip of a face a blend ate whole:
+//! a blend ending on an arc of an earlier rounding of its own radius leaves it between that arc and
+//! its own end (a step of two blocks of 10, the lower corner rounded R2 and the upper R2 on top of
+//! it: a plane strip of 8.9e-16 mm^2 between the arc and its B-spline twin, refused as a face eaten
+//! where the radius is one, given as a face where it varies). The strip is taken out, and both its
+//! neighbours take one edge in place of the two: the edge of theBody where one of them is, copied
+//! with its curve on the other neighbour laid, the copy keeping theBody as it was. theReShape keeps
+//! what each became; returns whether a strip was taken out.
+static bool ChFi3d_TakeOutLenses(const TopoDS_Shape&                   theBody,
+                                 const TopoDS_Shape&                   theResult,
+                                 const occ::handle<BRepTools_ReShape>& theReShape)
+{
+  const double                                           aLeast = Precision::Confusion();
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> anOwnFaces;
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> anOwnEdges;
+  for (TopExp_Explorer anEx(theBody, TopAbs_FACE); anEx.More(); anEx.Next())
+  {
+    anOwnFaces.Add(anEx.Current());
+  }
+  for (TopExp_Explorer anEx(theBody, TopAbs_EDGE); anEx.More(); anEx.Next())
+  {
+    anOwnEdges.Add(anEx.Current());
+  }
+  NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>
+    anEdgeFaces;
+  TopExp::MapShapesAndUniqueAncestors(theResult, TopAbs_EDGE, TopAbs_FACE, anEdgeFaces);
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aTaken;
+  bool                                                   anyOut = false;
+  for (TopExp_Explorer anEx(theResult, TopAbs_FACE); anEx.More(); anEx.Next())
+  {
+    const TopoDS_Face& aStrip = TopoDS::Face(anEx.Current());
+    if (anOwnFaces.Contains(aStrip) || aTaken.Contains(aStrip))
+    {
+      continue;
+    }
+    std::vector<TopoDS_Edge> aSides;
+    int                      aWires = 0;
+    for (TopoDS_Iterator aWire(aStrip); aWire.More(); aWire.Next(), ++aWires)
+    {
+      for (TopoDS_Iterator anEdge(aWire.Value()); anEdge.More(); anEdge.Next())
+      {
+        aSides.push_back(TopoDS::Edge(anEdge.Value()));
+      }
+    }
+    if (aWires != 1 || aSides.size() != 2 || BRep_Tool::Degenerated(aSides[0])
+        || BRep_Tool::Degenerated(aSides[1]))
+    {
+      continue;
+    }
+    TopoDS_Vertex aV1, aV2, aW1, aW2;
+    TopExp::Vertices(TopoDS::Edge(aSides[0].Oriented(TopAbs_FORWARD)), aV1, aV2);
+    TopExp::Vertices(TopoDS::Edge(aSides[1].Oriented(TopAbs_FORWARD)), aW1, aW2);
+    const bool isSameWay = aV1.IsSame(aW1) && aV2.IsSame(aW2);
+    if (!isSameWay && !(aV1.IsSame(aW2) && aV2.IsSame(aW1)))
+    {
+      continue;
+    }
+    const double aTol =
+      std::max({BRep_Tool::Tolerance(aSides[0]), BRep_Tool::Tolerance(aSides[1]), aLeast});
+    // a strip no wider than the tolerance of its sides: its area, whichever way its wire runs, no
+    // more than that width along its side (the strip of a step rounded R2 over R2 measured
+    // 5.9e-9 mm^2 along 3.14 mm on its B-spline, -4.8e-8 laid on its plane)
+    GProp_GProps anArea;
+    BRepGProp::SurfaceProperties(aStrip, anArea);
+    if (std::abs(anArea.Mass()) > aTol * GCPnts_AbscissaPoint::Length(BRepAdaptor_Curve(aSides[0])))
+    {
+      continue;
+    }
+    if (!ChFi3d_RunsAlong(aSides[1], aSides[0], aTol))
+    {
+      continue;
+    }
+    const bool         isFirstKept = anOwnEdges.Contains(aSides[0]) || !anOwnEdges.Contains(aSides[1]);
+    const TopoDS_Edge& aKept       = isFirstKept ? aSides[0] : aSides[1];
+    const TopoDS_Edge& aGone       = isFirstKept ? aSides[1] : aSides[0];
+    const NCollection_List<TopoDS_Shape>* aGoneFaces = anEdgeFaces.Seek(aGone);
+    const NCollection_List<TopoDS_Shape>* aKeptFaces = anEdgeFaces.Seek(aKept);
+    if (aGoneFaces == nullptr || aKeptFaces == nullptr || aGoneFaces->Extent() != 2
+        || aKeptFaces->Extent() != 2 || aTaken.Contains(aKept) || aTaken.Contains(aGone))
+    {
+      continue;
+    }
+    TopoDS_Face aBeyond;
+    for (NCollection_List<TopoDS_Shape>::Iterator aF(*aGoneFaces); aF.More(); aF.Next())
+    {
+      if (!aF.Value().IsSame(aStrip))
+      {
+        aBeyond = TopoDS::Face(aF.Value());
+      }
+    }
+    // a strip whose two sides bound one face beyond is a slit of that face, not a strip between two
+    if (aBeyond.IsNull() || aTaken.Contains(aBeyond))
+    {
+      continue;
+    }
+    bool isSlit = false;
+    for (NCollection_List<TopoDS_Shape>::Iterator aF(*aKeptFaces); aF.More(); aF.Next())
+    {
+      isSlit = isSlit || aF.Value().IsSame(aBeyond);
+    }
+    TopLoc_Location                 aLoc;
+    const occ::handle<Geom_Surface> aSurface = BRep_Tool::Surface(aBeyond, aLoc);
+    double                          aFirst = 0.0, aLast = 0.0;
+    const occ::handle<Geom_Curve>   aCurve = BRep_Tool::Curve(aKept, aFirst, aLast);
+    if (isSlit || aSurface.IsNull() || aCurve.IsNull())
+    {
+      continue;
+    }
+    const occ::handle<Geom_Surface> aPlaced =
+      aLoc.IsIdentity() ? aSurface
+                        : occ::down_cast<Geom_Surface>(aSurface->Transformed(aLoc.Transformation()));
+    double                          aReached = aTol;
+    const occ::handle<Geom2d_Curve> aLaid =
+      GeomProjLib::Curve2d(aCurve, aFirst, aLast, aPlaced, aReached);
+    if (aLaid.IsNull() || aReached > 10.0 * aTol)
+    {
+      continue;
+    }
+    // the copy keeps the curves of the edge kept and takes its curve on the face beyond
+    const TopoDS_Edge aForward = TopoDS::Edge(aKept.Oriented(TopAbs_FORWARD));
+    TopoDS_Edge       aCopy    = TopoDS::Edge(aForward.EmptyCopied());
+    BRep_Builder      aBuilder;
+    // the vertices as the edge holds them, without its location: the copy carries that location
+    // itself, and they would be placed by it twice on a body placed by a location
+    for (TopoDS_Iterator aV(aForward, true, false); aV.More(); aV.Next())
+    {
+      aBuilder.Add(aCopy, aV.Value());
+    }
+    aBuilder.UpdateEdge(aCopy, aLaid, aBeyond, std::max(aTol, aReached));
+    theReShape->Replace(aForward, aCopy);
+    theReShape->Replace(aGone.Oriented(TopAbs_FORWARD),
+                        isSameWay ? aCopy : TopoDS::Edge(aCopy.Reversed()));
+    theReShape->Remove(aStrip);
+    aTaken.Add(aStrip);
+    aTaken.Add(aKept);
+    aTaken.Add(aGone);
+    aTaken.Add(aBeyond);
+    anyOut = true;
+  }
+  return anyOut;
 }
 
 //=================================================================================================
@@ -475,9 +661,9 @@ static std::vector<std::vector<int>> ChFi3d_PairsThatCanMeet(
 //! along a cylinder is filled as such a B-spline: laid so, it is a plane face, as a cut across the
 //! spine is, and its area that of the section (0.253846091 of a rounding R1, the B-spline
 //! 0.254788723).
-static TopoDS_Shape ChFi3d_FlatOnPlanes(const TopoDS_Shape&                   theBody,
-                                        const TopoDS_Shape&                   theResult,
-                                        const occ::handle<BRepTools_ReShape>& theReShape)
+static bool ChFi3d_FlatOnPlanes(const TopoDS_Shape&                   theBody,
+                                const TopoDS_Shape&                   theResult,
+                                const occ::handle<BRepTools_ReShape>& theReShape)
 {
   // the surfaces of the body as their faces hold them, not copies placed by a location
   NCollection_Map<occ::handle<Standard_Transient>> anOwn;
@@ -491,8 +677,9 @@ static TopoDS_Shape ChFi3d_FlatOnPlanes(const TopoDS_Shape&                   th
   for (TopExp_Explorer anEx(theResult, TopAbs_FACE); anEx.More(); anEx.Next())
   {
     const TopoDS_Face aFace = TopoDS::Face(anEx.Current());
-    // a face placed by a location of its own is left as it is: its wires carry that location
-    if (!aSeen.Add(aFace) || !aFace.Location().IsIdentity())
+    // a face placed by a location of its own is left as it is: its wires carry that location; a
+    // strip taken out as a lens is not laid again (ChFi3d_TakeOutLenses)
+    if (!aSeen.Add(aFace) || !aFace.Location().IsIdentity() || theReShape->IsRecorded(aFace))
     {
       continue;
     }
@@ -557,7 +744,7 @@ static TopoDS_Shape ChFi3d_FlatOnPlanes(const TopoDS_Shape&                   th
     theReShape->Replace(aFace.Oriented(TopAbs_FORWARD), aNew);
     anyLaid = true;
   }
-  return anyLaid ? theReShape->Apply(theResult) : theResult;
+  return anyLaid;
 }
 
 //=================================================================================================
@@ -1095,7 +1282,23 @@ void ChFi3d_Builder::Compute(const Message_ProgressRange& theRange)
       myFlat = new BRepTools_ReShape();
       if (!hasresult)
       {
-        myShapeResult = ChFi3d_FlatOnPlanes(myShape, myShapeResult, myFlat);
+        // a strip whose sides cannot be measured or laid is left as it is, the strips recorded
+        // before it taken out
+        bool anyLensOut = true;
+        try
+        {
+          OCC_CATCH_SIGNALS
+          anyLensOut = ChFi3d_TakeOutLenses(myShape, myShapeResult, myFlat);
+        }
+        catch (Standard_Failure const&)
+        {
+          anyLensOut = true;
+        }
+        const bool anyLaid    = ChFi3d_FlatOnPlanes(myShape, myShapeResult, myFlat);
+        if (anyLensOut || anyLaid)
+        {
+          myShapeResult = myFlat->Apply(myShapeResult);
+        }
       }
       // a result merged from blends that meet across a face eaten whole is built, but may come out
       // with a plane face turned inside out, a loop of edges of no length or a hole in its shell:
@@ -1570,7 +1773,7 @@ void ChFi3d_Builder::Reset()
 
 TopoDS_Shape ChFi3d_Builder::AsLaid(const TopoDS_Shape& theFace) const
 {
-  return myFlat.IsNull() || !myFlat->IsRecorded(theFace) ? theFace : myFlat->Value(theFace);
+  return myFlat.IsNull() || !myFlat->IsRecorded(theFace) ? theFace : myFlat->ValueLeaf(theFace);
 }
 
 //=================================================================================================
@@ -1597,8 +1800,13 @@ const NCollection_List<TopoDS_Shape>& ChFi3d_Builder::Generated(const TopoDS_Sha
       NCollection_List<TopoDS_Shape>::Iterator ILS;
       for (ILS.Initialize(LS); ILS.More(); ILS.Next())
       {
-        // a flat face laid on its plane is given as laid (ChFi3d_FlatOnPlanes)
-        myGenerated.Append(AsLaid(ILS.Value()));
+        // a flat face laid on its plane is given as laid (ChFi3d_FlatOnPlanes); a lens taken out
+        // is no face (ChFi3d_TakeOutLenses)
+        const TopoDS_Shape aLaid = AsLaid(ILS.Value());
+        if (!aLaid.IsNull())
+        {
+          myGenerated.Append(aLaid);
+        }
       }
     }
   }
