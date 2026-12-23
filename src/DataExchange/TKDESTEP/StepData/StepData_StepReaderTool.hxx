@@ -91,6 +91,17 @@ public:
   //! Here, it binds in the model, Idents to Entities (for checks)
   Standard_EXPORT void EndRead(const occ::handle<Interface_InterfaceModel>& amodel) override;
 
+protected:
+  //! Records of a STEP file are analysed in parallel: the data of the file are only read, and every
+  //! module fills the entity of its record alone.
+  Standard_EXPORT bool IsAnalysisParallel() const override;
+
+  //! False for a usage of a component in an assembly, which looks into the entity it refers to, and
+  //! for a record with a text of control directives, whose faults go to the one check of the file.
+  Standard_EXPORT bool IsRecordIndependent(
+    const int                              theNum,
+    const occ::handle<Standard_Transient>& theEntity) const override;
+
 private:
   occ::handle<StepData_FileRecognizer> thereco;
   Interface_GeneralLib                 theglib;

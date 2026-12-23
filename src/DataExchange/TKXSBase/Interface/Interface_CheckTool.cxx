@@ -21,6 +21,7 @@
 #include <Interface_HGraph.hxx>
 #include <Interface_InterfaceModel.hxx>
 #include <MoniTool_Macros.hxx>
+#include <OSD_Parallel.hxx>
 #include <Interface_Protocol.hxx>
 #include <Interface_ReportEntity.hxx>
 #include <Interface_ShareTool.hxx>
@@ -34,9 +35,22 @@
 #else
   #include <OSD_Signal.hxx>
 #endif
+#include <algorithm>
+#include <atomic>
 #include <cstdio>
+#include <vector>
 
 static int errh = 1;
+
+namespace
+{
+//! A check that has something to say, with the number of its entity in the model.
+struct EntityCheck
+{
+  int                          Number;
+  occ::handle<Interface_Check> Check;
+};
+} // namespace
 
 static void raisecheck(Standard_Failure& theException, occ::handle<Interface_Check>& ach)
 {
@@ -461,6 +475,74 @@ Interface_CheckIterator Interface_CheckTool::AnalyseCheckList()
 
 //=================================================================================================
 
+bool Interface_CheckTool::verifyInParallel(Interface_CheckIterator& theChecks) const
+{
+  constexpr int THE_PORTION = 4096;
+
+  const occ::handle<Interface_InterfaceModel> aModel      = theshare.Model();
+  const int                                   aNbEntities = aModel->NbEntities();
+  const int         aNbPortions = (aNbEntities + THE_PORTION - 1) / THE_PORTION;
+  std::atomic<bool> isRaised(false);
+  if (aNbPortions < 2)
+  {
+    return false;
+  }
+
+  std::vector<std::vector<EntityCheck>> aPortions(aNbPortions);
+  OSD_Parallel::For(0, aNbPortions, [&](const int thePortion) {
+    try
+    {
+      OCC_CATCH_SIGNALS
+      occ::handle<Interface_Check> aCheck = new Interface_Check();
+      const int                    aLast  = std::min((thePortion + 1) * THE_PORTION, aNbEntities);
+      for (int i = thePortion * THE_PORTION + 1; i <= aLast && !isRaised; ++i)
+      {
+        if (aModel->IsErrorEntity(i))
+        {
+          continue;
+        }
+        // The library is asked and not the tool: the tool keeps a table of the types it has met.
+        const occ::handle<Standard_Transient>& anEntity = aModel->Value(i);
+        occ::handle<Interface_GeneralModule>   aModule;
+        int                                    aCaseNumber = 0;
+        if (!thegtool->Lib().Select(anEntity, aModule, aCaseNumber))
+        {
+          if (anEntity->IsKind(STANDARD_TYPE(Interface_ReportEntity)))
+          {
+            isRaised = true; // it is checked by its content, which FillCheck does
+          }
+          continue;
+        }
+        aCheck->SetEntity(anEntity);
+        aModule->CheckCase(aCaseNumber, anEntity, theshare, aCheck);
+        if (aCheck->HasFailed() || aCheck->HasWarnings())
+        {
+          aPortions[thePortion].push_back({i, aCheck});
+          aCheck = new Interface_Check();
+        }
+      }
+    }
+    catch (Standard_Failure const&)
+    {
+      isRaised = true;
+    }
+  });
+  if (isRaised)
+  {
+    return false;
+  }
+  for (const std::vector<EntityCheck>& aPortion : aPortions)
+  {
+    for (const EntityCheck& aFound : aPortion)
+    {
+      theChecks.Add(aFound.Check, aFound.Number);
+    }
+  }
+  return true;
+}
+
+//=================================================================================================
+
 Interface_CheckIterator Interface_CheckTool::VerifyCheckList()
 {
   thestat                                     = 1;
@@ -468,6 +550,15 @@ Interface_CheckIterator Interface_CheckTool::VerifyCheckList()
   Interface_CheckIterator               res;
   res.SetModel(model);
   int i = 0, n0 = 1, nb = model->NbEntities();
+
+  if (!model->HasSemanticChecks() && verifyInParallel(res))
+  {
+    if (!res.IsEmpty(false))
+    {
+      thestat |= 4;
+    }
+    return res;
+  }
 
   errh = 0;
   while (n0 <= nb)
@@ -498,6 +589,7 @@ Interface_CheckIterator Interface_CheckTool::VerifyCheckList()
         {
           thestat |= 4;
           res.Add(ach, i);
+          ach = new Interface_Check; // the one added is kept by the list
         }
       }
       n0 = nb + 1;

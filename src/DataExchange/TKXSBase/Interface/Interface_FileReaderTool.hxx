@@ -24,7 +24,10 @@
 #include <Standard_Integer.hxx>
 #include <Standard_Transient.hxx>
 #include <NCollection_Array1.hxx>
+#include <NCollection_DataMap.hxx>
 #include <NCollection_HArray1.hxx>
+
+#include <vector>
 class Interface_Protocol;
 class Interface_FileReaderData;
 class Interface_InterfaceModel;
@@ -193,7 +196,32 @@ protected:
   //! Constructor; sets default fields
   Standard_EXPORT Interface_FileReaderTool();
 
+  //! Tells whether AnalyseRecord may be called for several records at once: it must change nothing
+  //! but the entity and the check it is given. False by default.
+  Standard_EXPORT virtual bool IsAnalysisParallel() const;
+
+  //! Tells whether the analysis of record theNum into theEntity stands by itself: it reads no other
+  //! entity and writes nothing shared. The others are left to be analysed one by one in their
+  //! order. Asked only when IsAnalysisParallel, from several threads. True by default.
+  Standard_EXPORT virtual bool IsRecordIndependent(
+    const int                              theNum,
+    const occ::handle<Standard_Transient>& theEntity) const;
+
 private:
+  //! Analyses the records in parallel before they are loaded in their order. A record whose
+  //! analysis raised an exception is left to be analysed again by LoadedEntity, under its own
+  //! recovery.
+  void analyseRecords();
+
+private:
+  //! What the parallel analysis left of one record.
+  enum class RecordState : unsigned char
+  {
+    NotAnalysed, //!< to be analysed by LoadedEntity
+    Clean,       //!< analysed with nothing to report
+    Reported     //!< analysed, its check is in myRecordChecks
+  };
+
   occ::handle<Interface_Protocol>                                   theproto;
   occ::handle<Interface_FileReaderData>                             thereader;
   occ::handle<Interface_InterfaceModel>                             themodel;
@@ -203,6 +231,8 @@ private:
   int                                                               thenbrep0;
   int                                                               thenbreps;
   occ::handle<NCollection_HArray1<occ::handle<Standard_Transient>>> thereports;
+  std::vector<RecordState>                                          myRecordStates;
+  NCollection_DataMap<int, occ::handle<Interface_Check>>            myRecordChecks;
 };
 
 #endif // _Interface_FileReaderTool_HeaderFile

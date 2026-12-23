@@ -26,6 +26,7 @@
 #include <Interface_ReportEntity.hxx>
 #include <Message.hxx>
 #include <Message_Messenger.hxx>
+#include <OSD_Parallel.hxx>
 #include <Standard_ErrorHandler.hxx>
 #include <Standard_Failure.hxx>
 #include <Standard_Transient.hxx>
@@ -35,7 +36,9 @@
 #else
   #include <OSD_Signal.hxx>
 #endif
+#include <algorithm>
 #include <cstdio>
+#include <mutex>
 
 // MGE 16/06/98
 // To use Msg class
@@ -273,6 +276,91 @@ void Interface_FileReaderTool::EndRead(const occ::handle<Interface_InterfaceMode
 
 //=================================================================================================
 
+bool Interface_FileReaderTool::IsAnalysisParallel() const
+{
+  return false;
+}
+
+//=================================================================================================
+
+bool Interface_FileReaderTool::IsRecordIndependent(const int,
+                                                   const occ::handle<Standard_Transient>&) const
+{
+  return true;
+}
+
+//=================================================================================================
+
+void Interface_FileReaderTool::analyseRecords()
+{
+  myRecordStates.clear();
+  myRecordChecks.Clear();
+  // The trace of the second level speaks of every record as it is read.
+  if (!IsAnalysisParallel() || thetrace >= 2)
+  {
+    return;
+  }
+
+  std::vector<int> aRecords;
+  aRecords.reserve(thereader->NbRecords());
+  for (int aNum = thereader->FindNextRecord(0); aNum > 0; aNum = thereader->FindNextRecord(aNum))
+  {
+    // A record reported on recognition goes on with the check of its report.
+    if (!thereader->BoundEntity(aNum).IsNull()
+        && (thereports.IsNull() || thereports->Value(aNum).IsNull()))
+    {
+      aRecords.push_back(aNum);
+    }
+  }
+
+  constexpr int THE_PORTION = 4096;
+  const int     aNbRecords  = static_cast<int>(aRecords.size());
+  const int     aNbPortions = (aNbRecords + THE_PORTION - 1) / THE_PORTION;
+  std::mutex    aChecksMutex;
+  myRecordStates.assign(thereader->NbRecords() + 1, RecordState::NotAnalysed);
+  OSD_Parallel::For(
+    0,
+    aNbPortions,
+    [&](const int thePortion) {
+      occ::handle<Interface_Check> aCheck = new Interface_Check();
+      const int                    aLast  = std::min((thePortion + 1) * THE_PORTION, aNbRecords);
+      for (int anIndex = thePortion * THE_PORTION; anIndex < aLast; ++anIndex)
+      {
+        const int                              aNum     = aRecords[anIndex];
+        const occ::handle<Standard_Transient>& anEntity = thereader->BoundEntity(aNum);
+        aCheck->SetEntity(anEntity);
+        try
+        {
+          OCC_CATCH_SIGNALS
+          if (!IsRecordIndependent(aNum, anEntity))
+          {
+            continue;
+          }
+          AnalyseRecord(aNum, anEntity, aCheck);
+        }
+        catch (Standard_Failure const&)
+        {
+          aCheck = new Interface_Check();
+          continue;
+        }
+        if (aCheck->NbFails() + aCheck->NbWarnings() == 0)
+        {
+          myRecordStates[aNum] = RecordState::Clean;
+          continue;
+        }
+        {
+          std::lock_guard<std::mutex> aLock(aChecksMutex);
+          myRecordChecks.Bind(aNum, aCheck);
+        }
+        myRecordStates[aNum] = RecordState::Reported;
+        aCheck               = new Interface_Check();
+      }
+    },
+    aNbPortions < 2);
+}
+
+//=================================================================================================
+
 void Interface_FileReaderTool::LoadModel(const occ::handle<Interface_InterfaceModel>& amodel)
 //
 //   General method for reading a file : it is read via a FileReaderData
@@ -314,6 +402,7 @@ void Interface_FileReaderTool::LoadModel(const occ::handle<Interface_InterfaceMo
   //  ..            Reading Entities            ..
 
   amodel->Reservate(thereader->NbEntities());
+  analyseRecords();
 
   int num, num0 = thereader->FindNextRecord(0);
   num = num0;
@@ -461,6 +550,9 @@ void Interface_FileReaderTool::LoadModel(const occ::handle<Interface_InterfaceMo
     } // -----  fin complete du try/catch
   } // -----  fin du while
 
+  myRecordStates.clear();
+  myRecordChecks.Clear();
+
   //  ..        Adding Reports, if any
   if (!thereports.IsNull())
   {
@@ -545,7 +637,21 @@ occ::handle<Standard_Transient> Interface_FileReaderTool::LoadedEntity(const int
     }
   }
   //  ..        Actual Loading : Standard Specific        ..
-  AnalyseRecord(num, anent, ach);
+  const RecordState aState =
+    num < static_cast<int>(myRecordStates.size()) ? myRecordStates[num] : RecordState::NotAnalysed;
+  if (aState == RecordState::Clean)
+  {
+    themodel->AddEntity(anent);
+    return anent;
+  }
+  if (aState == RecordState::Reported)
+  {
+    ach = myRecordChecks.Find(num);
+  }
+  else
+  {
+    AnalyseRecord(num, anent, ach);
+  }
 
   //  ..        Adding to the model the entity as is        ..
   //            WARNING, ReportEntity processed in block after Load

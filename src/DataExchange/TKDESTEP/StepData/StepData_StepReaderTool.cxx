@@ -25,7 +25,10 @@
 #include <StepData_StepReaderData.hxx>
 #include <StepData_StepReaderTool.hxx>
 #include <StepData_UndefinedEntity.hxx>
+#include <StepRepr_AssemblyComponentUsage.hxx>
 #include <TCollection_AsciiString.hxx>
+
+#include <cstring>
 
 //=================================================================================================
 
@@ -243,6 +246,61 @@ bool StepData_StepReaderTool::AnalyseRecord(const int                           
     }
   }
   return (!acheck->HasFailed());
+}
+
+//=================================================================================================
+
+bool StepData_StepReaderTool::IsAnalysisParallel() const
+{
+  return true;
+}
+
+//=================================================================================================
+
+//! Whether a text of record theNum, or of a list inside it, holds a control directive.
+static bool hasDirective(const occ::handle<StepData_StepReaderData>& theData, const int theNum)
+{
+  const int aNbParams = theData->NbParams(theNum);
+  for (int aParam = 1; aParam <= aNbParams; ++aParam)
+  {
+    const Interface_ParamType aType = theData->ParamType(theNum, aParam);
+    if (aType == Interface_ParamText)
+    {
+      if (std::strchr(theData->ParamCValue(theNum, aParam), '\\') != nullptr)
+      {
+        return true;
+      }
+    }
+    else if (aType == Interface_ParamSub
+             && hasDirective(theData, theData->ParamNumber(theNum, aParam)))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+//=================================================================================================
+
+bool StepData_StepReaderTool::IsRecordIndependent(
+  const int                              theNum,
+  const occ::handle<Standard_Transient>& theEntity) const
+{
+  if (theEntity->IsKind(STANDARD_TYPE(StepRepr_AssemblyComponentUsage)))
+  {
+    return false;
+  }
+  const occ::handle<StepData_StepReaderData> aData =
+    occ::down_cast<StepData_StepReaderData>(Data());
+  // the parts of an entity of several types stand in records that follow one another
+  for (int aNum = theNum; aNum > 0; aNum = aData->NextForComplex(aNum))
+  {
+    if (hasDirective(aData, aNum))
+    {
+      return false;
+    }
+  }
+  return true;
 }
 
 //=================================================================================================

@@ -116,6 +116,12 @@ public:
   Standard_EXPORT Interface_EntityIterator UnknownEntities();
 
 private:
+  //! Checks the entities of the model in parallel and adds the checks that speak to theChecks.
+  //! Answers False, with nothing added, when a check raised an exception: the model is then to be
+  //! checked in its order, under the recovery of every entity.
+  bool verifyInParallel(Interface_CheckIterator& theChecks) const;
+
+private:
   occ::handle<Interface_GTool> thegtool;
   Interface_ShareTool          theshare;
   int                          thestat;

@@ -33,6 +33,8 @@
 #include <NCollection_Sequence.hxx>
 #include <NCollection_HSequence.hxx>
 
+#include <vector>
+
 class Interface_GeneralLib;
 class Interface_Protocol;
 class Interface_GTool;
@@ -266,6 +268,24 @@ protected:
   TCollection_AsciiString                                 thepresents;
   occ::handle<NCollection_HArray1<int>>                   thestats;
   occ::handle<NCollection_HArray1<NCollection_List<int>>> thesharings;
+
+private:
+  //! A reference from one entity of the model to another, by their numbers.
+  struct SharedRef
+  {
+    int Shared;  //!< the entity referred to
+    int Sharing; //!< the entity that refers
+  };
+
+  //! What a portion of the entities of the model refers to.
+  struct PortionRefs
+  {
+    std::vector<SharedRef> Shared;  //!< the references within the model, in the order met
+    std::vector<int>       Unknown; //!< the entities that refer out of the model
+  };
+
+  //! Adds the references of the entity of the given number to theRefs.
+  void collectShared(const int theNumber, PortionRefs& theRefs) const;
 
 private:
   //! Performs the Evaluation of the Graph, from an initial Library,

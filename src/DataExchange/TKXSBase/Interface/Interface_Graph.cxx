@@ -23,11 +23,14 @@
 #include <Standard_DomainError.hxx>
 #include <Standard_Transient.hxx>
 #include <NCollection_IncAllocator.hxx>
+#include <OSD_Parallel.hxx>
 #include <TCollection_HAsciiString.hxx>
 #include <NCollection_Sequence.hxx>
 #include <NCollection_HSequence.hxx>
 #include <Standard_Integer.hxx>
 #include <NCollection_List.hxx>
+
+#include <algorithm>
 
 // Flags : 0 = Presence, 1 = Sharing Error
 #define Graph_Present 0
@@ -174,59 +177,83 @@ void Interface_Graph::Evaluate()
 
   // Fill the sharing table with the entities shared by each entity
   // and the entities which share each entity.
-  // The entities are iterated in the order of their numbers in the model.
   // The entities which are not present in the model are ignored.
   // The entities which are not shared by any other entity are ignored.
-  // Allocator is used to reuse memory for the lists of shared entities.
-  occ::handle<NCollection_IncAllocator> anAlloc2 =
-    new NCollection_IncAllocator(NCollection_IncAllocator::THE_MINIMUM_BLOCK_SIZE);
-  occ::handle<NCollection_HSequence<occ::handle<Standard_Transient>>> aListOfEntities =
-    new NCollection_HSequence<occ::handle<Standard_Transient>>();
-  for (int i = 1; i <= anEntityNumber; i++)
+  // The references are collected in parallel by portions of the model; the lists are then filled
+  // in the order of the numbers of the entities.
+  constexpr int            THE_PORTION = 4096;
+  const int                aNbPortions = (anEntityNumber + THE_PORTION - 1) / THE_PORTION;
+  std::vector<PortionRefs> aPortions(aNbPortions);
+  OSD_Parallel::For(
+    0,
+    aNbPortions,
+    [&](const int thePortion) {
+      const int aFirst = thePortion * THE_PORTION + 1;
+      const int aLast  = std::min((thePortion + 1) * THE_PORTION, anEntityNumber);
+      for (int i = aFirst; i <= aLast; ++i)
+      {
+        collectShared(i, aPortions[thePortion]);
+      }
+    },
+    aNbPortions < 2);
+
+  for (const PortionRefs& aPortion : aPortions)
   {
-    aListOfEntities->Clear(anAlloc2);
-    anAlloc2->Reset();
-    const occ::handle<Standard_Transient>& anEntity = themodel->Value(i);
-    Interface_EntityIterator               anIter(aListOfEntities);
-    const int                              aNumber = EntityNumber(anEntity);
-    if (aNumber == 0)
+    for (const SharedRef& aRef : aPortion.Shared)
+    {
+      aSharingArrayOfLists(aRef.Shared).Append(aRef.Sharing);
+    }
+    if (thestats.IsNull())
     {
       continue;
     }
-
-    occ::handle<Standard_Transient> aCurEnt = anEntity;
-    if (themodel->IsRedefinedContent(aNumber))
+    for (const int aSharing : aPortion.Unknown)
     {
-      aCurEnt = themodel->ReportEntity(aNumber)->Content();
+      theflags.SetTrue(aSharing, Graph_ShareError);
     }
+  }
+}
 
-    occ::handle<Interface_GeneralModule> aModule;
-    int                                  aCN;
-    if (themodel->GTool()->Select(aCurEnt, aModule, aCN))
+//=================================================================================================
+
+void Interface_Graph::collectShared(const int theNumber, PortionRefs& theRefs) const
+{
+  const occ::handle<Standard_Transient>& anEntity = themodel->Value(theNumber);
+  const int                              aNumber  = EntityNumber(anEntity);
+  if (aNumber == 0)
+  {
+    return;
+  }
+
+  occ::handle<Standard_Transient> aCurEnt = anEntity;
+  if (themodel->IsRedefinedContent(aNumber))
+  {
+    aCurEnt = themodel->ReportEntity(aNumber)->Content();
+  }
+
+  // The library is asked and not the tool: the tool keeps a table of the types it has met.
+  Interface_EntityIterator             anIter;
+  occ::handle<Interface_GeneralModule> aModule;
+  int                                  aCN;
+  if (themodel->GTool()->Lib().Select(aCurEnt, aModule, aCN))
+  {
+    aModule->FillShared(themodel, aCN, aCurEnt, anIter);
+  }
+
+  for (anIter.Start(); anIter.More(); anIter.Next())
+  {
+    const occ::handle<Standard_Transient>& anEntShare = anIter.Value();
+    if (anEntShare == anEntity)
     {
-      aModule->FillShared(themodel, aCN, aCurEnt, anIter);
+      continue;
     }
-
-    for (anIter.Start(); anIter.More(); anIter.Next())
+    const int aShareNum = EntityNumber(anEntShare);
+    if (aShareNum == 0)
     {
-      const occ::handle<Standard_Transient>& anEntShare = anIter.Value();
-      if (anEntShare == anEntity)
-      {
-        continue;
-      }
-
-      const int aShareNum = EntityNumber(anEntShare);
-
-      if (aShareNum == 0)
-      {
-        if (!thestats.IsNull())
-        {
-          theflags.SetTrue(i, Graph_ShareError);
-        }
-        continue;
-      }
-      aSharingArrayOfLists(aShareNum).Append(i);
+      theRefs.Unknown.push_back(theNumber);
+      continue;
     }
+    theRefs.Shared.push_back({aShareNum, theNumber});
   }
 }
 
