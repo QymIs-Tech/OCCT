@@ -61,6 +61,7 @@
 #include <Standard_ErrorHandler.hxx>
 #include <Standard_Real.hxx>
 #include <gp_Pnt2d.hxx>
+#include <OSD_Parallel.hxx>
 #include <NCollection_Array1.hxx>
 #include <Standard_Transient.hxx>
 #include <NCollection_Map.hxx>
@@ -79,6 +80,7 @@
 #include <Standard_HashUtils.hxx>
 
 #include <algorithm>
+#include <vector>
 
 // TODO - not thread-safe static variables
 static double                  thePrecision = Precision::Confusion();
@@ -2418,6 +2420,16 @@ GeomAbs_Shape BRepLib::ContinuityOfFaces(const TopoDS_Edge& theEdge,
   return aCont;
 }
 
+//! An edge between two faces, or on the seam of one, whose regularity is to be coded.
+struct EdgeBetweenFaces
+{
+  TopoDS_Edge   Edge;
+  TopoDS_Face   Face1;
+  TopoDS_Face   Face2;
+  GeomAbs_Shape Continuity = GeomAbs_C0;
+  bool          IsFound    = false;
+};
+
 //=======================================================================
 // function : EncodeRegularity
 // purpose  : Code the regularities on all edges of the shape, boundary of
@@ -2425,9 +2437,9 @@ GeomAbs_Shape BRepLib::ContinuityOfFaces(const TopoDS_Edge& theEdge,
 //            Takes into account that compound may consists of same solid
 //            placed with different transformations
 //=======================================================================
-static void EncodeRegularity(
+static void collectRegular(
   const TopoDS_Shape&                                           theShape,
-  const double                                                  theTolAng,
+  std::vector<EdgeBetweenFaces>&                                theFound,
   NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>&       theMap,
   const NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>& theEdgesToEncode =
     NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>())
@@ -2444,7 +2456,7 @@ static void EncodeRegularity(
   {
     for (TopoDS_Iterator it(aShape); it.More(); it.Next())
     {
-      EncodeRegularity(it.Value(), theTolAng, theMap, theEdgesToEncode);
+      collectRegular(it.Value(), theFound, theMap, theEdgesToEncode);
     }
     return;
   }
@@ -2509,7 +2521,7 @@ static void EncodeRegularity(
       }
       if (found)
       {
-        BRepLib::EncodeRegularity(E, F1, F2, theTolAng);
+        theFound.push_back({E, F1, F2});
       }
     }
   }
@@ -2524,6 +2536,53 @@ static void EncodeRegularity(
   }
 }
 
+//! Codes the regularity of every edge collected. The continuity across an edge only reads the
+//! faces, so it is found in parallel; it is written to the edges in their order, on the calling
+//! thread.
+static void encodeRegular(std::vector<EdgeBetweenFaces>& theFound, const double theTolAng)
+{
+  constexpr int THE_PORTION = 32;
+  const int     aNbFound    = static_cast<int>(theFound.size());
+  const int     aNbPortions = (aNbFound + THE_PORTION - 1) / THE_PORTION;
+  OSD_Parallel::For(
+    0,
+    aNbPortions,
+    [&](const int thePortion) {
+      const int aLast = std::min((thePortion + 1) * THE_PORTION, aNbFound);
+      for (int anIndex = thePortion * THE_PORTION; anIndex < aLast; ++anIndex)
+      {
+        EdgeBetweenFaces& anEdge = theFound[anIndex];
+        try
+        {
+          OCC_CATCH_SIGNALS
+          if (BRep_Tool::Continuity(anEdge.Edge, anEdge.Face1, anEdge.Face2) <= GeomAbs_C0)
+          {
+            anEdge.Continuity =
+              BRepLib::ContinuityOfFaces(anEdge.Edge, anEdge.Face1, anEdge.Face2, theTolAng);
+            anEdge.IsFound = true;
+          }
+        }
+        catch (Standard_Failure const&)
+        {
+          anEdge.IsFound = false;
+        }
+      }
+    },
+    aNbPortions < 2);
+
+  BRep_Builder aBuilder;
+  for (const EdgeBetweenFaces& anEdge : theFound)
+  {
+    // an edge of a shell and of the solid that holds it is collected twice: the first one coded
+    // stands
+    if (anEdge.IsFound
+        && BRep_Tool::Continuity(anEdge.Edge, anEdge.Face1, anEdge.Face2) <= GeomAbs_C0)
+    {
+      aBuilder.Continuity(anEdge.Edge, anEdge.Face1, anEdge.Face2, anEdge.Continuity);
+    }
+  }
+}
+
 //=======================================================================
 // function : EncodeRegularity
 // purpose  : code the regularities on all edges of the shape, boundary of
@@ -2533,7 +2592,9 @@ static void EncodeRegularity(
 void BRepLib::EncodeRegularity(const TopoDS_Shape& S, const double TolAng)
 {
   NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aMap;
-  ::EncodeRegularity(S, TolAng, aMap);
+  std::vector<EdgeBetweenFaces>                          aFound;
+  collectRegular(S, aFound, aMap);
+  encodeRegular(aFound, TolAng);
 }
 
 //=======================================================================
@@ -2559,7 +2620,9 @@ void BRepLib::EncodeRegularity(const TopoDS_Shape&                   S,
   }
 
   NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aMap;
-  ::EncodeRegularity(S, TolAng, aMap, aPureEdges);
+  std::vector<EdgeBetweenFaces>                          aFound;
+  collectRegular(S, aFound, aMap, aPureEdges);
+  encodeRegular(aFound, TolAng);
 }
 
 //=======================================================================
