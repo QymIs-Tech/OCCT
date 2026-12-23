@@ -29,7 +29,10 @@
 #include <MoniTool_Macros.hxx>
 #include <Message_Messenger.hxx>
 #include <Message_ProgressScope.hxx>
+#include <OSD_Parallel.hxx>
 #include <OSD_Timer.hxx>
+#include <ShapeProcess_OperLibrary.hxx>
+#include <StepShape_ConnectedFaceSet.hxx>
 #include <Precision.hxx>
 #include <Standard_ErrorHandler.hxx>
 #include <Standard_Failure.hxx>
@@ -126,6 +129,8 @@
 #include <StepRepr_ConstructiveGeometryRepresentation.hxx>
 #include <StepRepr_MechanicalDesignAndDraughtingRelationship.hxx>
 #include <Geom_Plane.hxx>
+
+#include <algorithm>
 
 IMPLEMENT_STANDARD_RTTIEXT(STEPControl_ActorRead, Transfer_ActorOfTransientProcess)
 
@@ -403,7 +408,246 @@ occ::handle<Transfer_Binder> STEPControl_ActorRead::Transfer(
   }
   // [END] Get version of preprocessor (to detect I-Deas case) (ssv; 23.11.2010)
   bool aTrsfUse = (aStepModel->InternalParameters.ReadRootTransformation == 1);
-  return TransferShape(start, TP, aLocalFactors, true, aTrsfUse, theProgress);
+  if (myPreparedModel == aStepModel)
+  {
+    return TransferShape(start, TP, aLocalFactors, true, aTrsfUse, theProgress);
+  }
+  Message_ProgressScope aPS(theProgress, "Transfer", 10);
+  prepareSolids(TP, aLocalFactors, aPS.Next(8));
+  if (aPS.UserBreak())
+  {
+    // a solid stopped halfway holds a part of its faces: none of them is taken by a later transfer
+    clearPrepared();
+    return occ::handle<Transfer_Binder>();
+  }
+  return TransferShape(start, TP, aLocalFactors, true, aTrsfUse, aPS.Next(2));
+}
+
+//=================================================================================================
+
+void STEPControl_ActorRead::prepareSolids(const occ::handle<Transfer_TransientProcess>& theTP,
+                                          const StepData_Factors&      theLocalFactors,
+                                          const Message_ProgressRange& theProgress)
+{
+  const occ::handle<StepData_StepModel> aModel = occ::down_cast<StepData_StepModel>(theTP->Model());
+  myPreparedModel                              = aModel;
+  myPrepared.clear();
+  myPreparedIndex.Clear();
+  // the topology of an I-DEAS file may be joined between its solids
+  if (myNMTool.IsIDEASCase())
+  {
+    return;
+  }
+
+  const occ::handle<StepRepr_Representation> anOldContext   = mySRContext;
+  const double                               anOldPrecision = myPrecision;
+  const double                               anOldMaxTol    = myMaxTol;
+  // the units are asked again when the entity is reached: what they warn of is said there
+  const occ::handle<Message_Messenger> aSilent = new Message_Messenger();
+  aSilent->ChangePrinters().Clear();
+  const occ::handle<Transfer_TransientProcess> anAsked = new Transfer_TransientProcess(16);
+  anAsked->SetModel(aModel);
+  anAsked->SetMessenger(aSilent);
+  for (int anIndex = 1; anIndex <= aModel->NbEntities(); ++anIndex)
+  {
+    const occ::handle<StepShape_ShapeRepresentation> aRep =
+      occ::down_cast<StepShape_ShapeRepresentation>(aModel->Value(anIndex));
+    if (aRep.IsNull()
+        || aRep->IsKind(STANDARD_TYPE(StepShape_NonManifoldSurfaceShapeRepresentation)))
+    {
+      continue;
+    }
+    bool             isAsked  = false;
+    StepData_Factors aFactors = theLocalFactors;
+    for (int anItem = 1; anItem <= aRep->NbItems(); ++anItem)
+    {
+      const occ::handle<StepShape_ManifoldSolidBrep> aSolid =
+        occ::down_cast<StepShape_ManifoldSolidBrep>(aRep->ItemsValue(anItem));
+      if (aSolid.IsNull() || aSolid->Outer().IsNull() || myPreparedIndex.IsBound(aSolid))
+      {
+        continue;
+      }
+      if (!isAsked)
+      {
+        PrepareUnits(aRep, anAsked, aFactors);
+        isAsked = true;
+      }
+      myPreparedIndex.Bind(aSolid, 0);
+      PreparedSolid aPrepared;
+      aPrepared.Solid     = aSolid;
+      aPrepared.Factors   = aFactors;
+      aPrepared.Precision = myPrecision;
+      aPrepared.MaxTol    = myMaxTol;
+      aPrepared.NbFaces   = aSolid->Outer()->NbCfsFaces();
+      myPrepared.push_back(aPrepared);
+    }
+  }
+  mySRContext = anOldContext;
+  myPrecision = anOldPrecision;
+  myMaxTol    = anOldMaxTol;
+  if (myPrepared.size() < 2)
+  {
+    myPrepared.clear();
+    myPreparedIndex.Clear();
+    return;
+  }
+
+  // the largest first, so none of them is left to run alone at the end
+  std::stable_sort(myPrepared.begin(),
+                   myPrepared.end(),
+                   [](const PreparedSolid& theA, const PreparedSolid& theB) {
+                     return theA.NbFaces > theB.NbFaces;
+                   });
+  const int aNbSolids = static_cast<int>(myPrepared.size());
+  for (int anIndex = 0; anIndex < aNbSolids; ++anIndex)
+  {
+    myPreparedIndex.ChangeFind(myPrepared[anIndex].Solid) = anIndex;
+  }
+
+  // the table of the operators of the shape processing is filled once for the program, by whoever
+  // asks first
+  ShapeProcess_OperLibrary::Init();
+  myPreparedParameters                                   = GetShapeFixParameters();
+  myPreparedFlags                                        = GetProcessingFlags().first;
+  const XSAlgo_ShapeProcessor::ParameterMap& aParameters = myPreparedParameters;
+  const ShapeProcess::OperationsFlags&       aFlags      = myPreparedFlags;
+
+  Message_ProgressScope              aPS(theProgress, "Solids", aNbSolids);
+  std::vector<Message_ProgressRange> aRanges;
+  aRanges.reserve(aNbSolids);
+  for (int anIndex = 0; anIndex < aNbSolids; ++anIndex)
+  {
+    aRanges.push_back(aPS.Next());
+  }
+  OSD_Parallel::For(0, aNbSolids, [&](const int theIndex) {
+    PreparedSolid&        aPrepared = myPrepared[theIndex];
+    Message_ProgressScope aSolidPS(aRanges[theIndex], nullptr, 2);
+    if (!aSolidPS.More())
+    {
+      return;
+    }
+    aPrepared.Process = new Transfer_TransientProcess(16 * std::max(aPrepared.NbFaces, 1));
+    aPrepared.Process->SetModel(aModel);
+    aPrepared.Process->SetMessenger(aSilent);
+    try
+    {
+      OCC_CATCH_SIGNALS
+      StepToTopoDS_Builder aBuilder;
+      aBuilder.SetPrecision(aPrepared.Precision);
+      aBuilder.SetMaxTol(aPrepared.MaxTol);
+      const occ::handle<StepShape_FacetedBrep> aFaceted =
+        occ::down_cast<StepShape_FacetedBrep>(aPrepared.Solid);
+      const occ::handle<StepShape_BrepWithVoids> aVoided =
+        occ::down_cast<StepShape_BrepWithVoids>(aPrepared.Solid);
+      if (!aFaceted.IsNull())
+      {
+        aBuilder.Init(aFaceted, aPrepared.Process, aPrepared.Factors, aSolidPS.Next());
+      }
+      else if (!aVoided.IsNull())
+      {
+        aBuilder.Init(aVoided, aPrepared.Process, aPrepared.Factors, aSolidPS.Next());
+      }
+      else
+      {
+        aBuilder.Init(aPrepared.Solid, aPrepared.Process, aPrepared.Factors, aSolidPS.Next());
+      }
+      if (!aBuilder.IsDone())
+      {
+        return;
+      }
+      XSAlgo_ShapeProcessor::ParameterMap anOwn = aParameters;
+      XSAlgo_ShapeProcessor::SetParameter("FixShape.Tolerance3d", aPrepared.Precision, true, anOwn);
+      XSAlgo_ShapeProcessor::SetParameter("FixShape.MaxTolerance3d", aPrepared.MaxTol, true, anOwn);
+      XSAlgo_ShapeProcessor aProcessor(anOwn);
+      aPrepared.Shape = aProcessor.ProcessShape(aBuilder.Value(), aFlags, aSolidPS.Next());
+      aProcessor.MergeTransferInfo(aPrepared.Process, 0);
+    }
+    catch (Standard_Failure const&)
+    {
+      // left to the transfer of the entity, which says what failed
+      aPrepared.Shape.Nullify();
+    }
+  });
+}
+
+//=================================================================================================
+
+void STEPControl_ActorRead::clearPrepared()
+{
+  myPreparedModel.Nullify();
+  myPrepared.clear();
+  myPreparedIndex.Clear();
+}
+
+//=================================================================================================
+
+//! Whether two sets of parameters hold the same values under the same names.
+static bool areSame(const XSAlgo_ShapeProcessor::ParameterMap& theOne,
+                    const XSAlgo_ShapeProcessor::ParameterMap& theOther)
+{
+  if (theOne.Extent() != theOther.Extent())
+  {
+    return false;
+  }
+  for (XSAlgo_ShapeProcessor::ParameterMap::Iterator anIter(theOne); anIter.More(); anIter.Next())
+  {
+    const TCollection_AsciiString* aValue = theOther.Seek(anIter.Key());
+    if (aValue == nullptr || *aValue != anIter.Value())
+    {
+      return false;
+    }
+  }
+  return true;
+}
+
+//=================================================================================================
+
+TopoDS_Shape STEPControl_ActorRead::takePrepared(
+  const occ::handle<Standard_Transient>&        theStart,
+  const occ::handle<Transfer_TransientProcess>& theTP,
+  const StepData_Factors&                       theLocalFactors)
+{
+  const int* anIndex = myPreparedModel == theTP->Model() ? myPreparedIndex.Seek(theStart) : nullptr;
+  if (anIndex == nullptr)
+  {
+    return TopoDS_Shape();
+  }
+  PreparedSolid&          aPrepared = myPrepared[*anIndex];
+  const StepData_Factors& aFactors  = aPrepared.Factors;
+  if (aPrepared.Shape.IsNull() || aPrepared.Precision != myPrecision || aPrepared.MaxTol != myMaxTol
+      || aFactors.LengthFactor() != theLocalFactors.LengthFactor()
+      || aFactors.PlaneAngleFactor() != theLocalFactors.PlaneAngleFactor()
+      || aFactors.SolidAngleFactor() != theLocalFactors.SolidAngleFactor()
+      || aFactors.CascadeUnit() != theLocalFactors.CascadeUnit()
+      || myPreparedFlags != GetProcessingFlags().first
+      || !areSame(myPreparedParameters, GetShapeFixParameters()))
+  {
+    return TopoDS_Shape();
+  }
+  for (int anItem = 1; anItem <= aPrepared.Process->NbMapped(); ++anItem)
+  {
+    const occ::handle<Standard_Transient>& anEntity = aPrepared.Process->Mapped(anItem);
+    const occ::handle<Transfer_Binder>     aBinder  = aPrepared.Process->MapItem(anItem);
+    if (aBinder.IsNull() || anEntity == theStart)
+    {
+      continue;
+    }
+    // of two solids that share an entity the last one binds it, as when they are made in turn; a
+    // binding already used by another one stays
+    const occ::handle<Transfer_Binder> aFormer = theTP->Find(anEntity);
+    if (!aFormer.IsNull() && aFormer->HasResult() && !aBinder->HasResult())
+    {
+      aFormer->Merge(aBinder); // it only has something to say of the entity
+    }
+    else if (aFormer.IsNull() || aFormer->Status() != Transfer_StatusUsed)
+    {
+      theTP->Bind(anEntity, aBinder);
+    }
+  }
+  const TopoDS_Shape aShape = aPrepared.Shape;
+  aPrepared.Process.Nullify();
+  aPrepared.Shape.Nullify();
+  return aShape;
 }
 
 // ============================================================================
@@ -1810,6 +2054,21 @@ occ::handle<TransferBRep_ShapeBinder> STEPControl_ActorRead::TransferEntity(
   }
   myShapeBuilder.SetPrecision(myPrecision);
   myShapeBuilder.SetMaxTol(myMaxTol);
+
+  if (isManifold)
+  {
+    mappedShape = takePrepared(start, TP, aLocalFactors);
+    if (!mappedShape.IsNull())
+    {
+      if (oldSRContext.IsNull() && !mySRContext.IsNull())
+      {
+        PrepareUnits(oldSRContext, TP, aLocalFactors);
+      }
+      shbinder = new TransferBRep_ShapeBinder(mappedShape);
+      TP->Bind(start, shbinder);
+      return shbinder;
+    }
+  }
 
   // Start progress scope (no need to check if progress exists -- it is safe)
   Message_ProgressScope aPS(theProgress, "Transfer stage", isManifold ? 2 : 1);

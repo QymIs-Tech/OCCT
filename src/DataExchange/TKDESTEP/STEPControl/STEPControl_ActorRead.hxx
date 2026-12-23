@@ -27,9 +27,13 @@
 #include <TopoDS_Shape.hxx>
 #include <NCollection_List.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
+#include <NCollection_DataMap.hxx>
 #include <NCollection_IndexedDataMap.hxx>
 #include <Message_ProgressRange.hxx>
 #include <Interface_InterfaceModel.hxx>
+#include <StepShape_ManifoldSolidBrep.hxx>
+
+#include <vector>
 
 class StepRepr_Representation;
 class Standard_Transient;
@@ -223,12 +227,45 @@ private:
                        TopoDS_Compound&                                  theCund,
                        Message_ProgressScope&                            thePS);
 
+  //! Builds the shapes of the solids of the model side by side, each with its healing, before the
+  //! structure of the file is walked one entity after another: TransferEntity takes the shape made
+  //! here where the units and the precision it is asked under are the ones it was made with.
+  void prepareSolids(const occ::handle<Transfer_TransientProcess>& theTP,
+                     const StepData_Factors&                       theLocalFactors,
+                     const Message_ProgressRange&                  theProgress);
+
+  //! Lets go of the solids prepared and of the model they were prepared of.
+  void clearPrepared();
+
+  //! Takes the shape prepareSolids made of theStart, with every binding of its transfer; null when
+  //! there is none made under the current precision, healing parameters and theLocalFactors.
+  TopoDS_Shape takePrepared(const occ::handle<Standard_Transient>&        theStart,
+                            const occ::handle<Transfer_TransientProcess>& theTP,
+                            const StepData_Factors&                       theLocalFactors);
+
 private:
+  //! A solid of the model made apart from the others.
+  struct PreparedSolid
+  {
+    occ::handle<StepShape_ManifoldSolidBrep> Solid;     //!< the entity
+    StepData_Factors                         Factors;   //!< the units it is made under
+    double                                   Precision; //!< the precision it is made with
+    double                                   MaxTol;    //!< the largest tolerance it may take
+    int                                      NbFaces;   //!< the faces of its outer shell
+    occ::handle<Transfer_TransientProcess>   Process;   //!< the bindings of its transfer
+    TopoDS_Shape                             Shape;     //!< the healed shape; null when it failed
+  };
+
   StepToTopoDS_NMTool                   myNMTool;
   double                                myPrecision;
   double                                myMaxTol;
   occ::handle<StepRepr_Representation>  mySRContext;
   occ::handle<Interface_InterfaceModel> myModel;
+  occ::handle<Interface_InterfaceModel> myPreparedModel;      //!< the model myPrepared is made of
+  XSAlgo_ShapeProcessor::ParameterMap   myPreparedParameters; //!< the parameters of its healing
+  ShapeProcess::OperationsFlags         myPreparedFlags;      //!< the operations of its healing
+  std::vector<PreparedSolid>            myPrepared;
+  NCollection_DataMap<occ::handle<Standard_Transient>, int> myPreparedIndex;
 };
 
 #endif // _STEPControl_ActorRead_HeaderFile
