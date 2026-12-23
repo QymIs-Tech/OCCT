@@ -20,10 +20,14 @@
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
+#include <Geom2d_Line.hxx>
+#include <GProp_GProps.hxx>
+#include <Geom_ConicalSurface.hxx>
 #include <Geom_CylindricalSurface.hxx>
 #include <IMeshTools_Parameters.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
@@ -41,11 +45,15 @@
 #include <gp_Vec.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
+#include <TopoDS_Iterator.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Vertex.hxx>
 #include <TopoDS_Wire.hxx>
 
 #include <gtest/gtest.h>
+
+#include <algorithm>
+#include <vector>
 
 // Test OCC26407: BRepMesh_Delaun must not fail on a planar polygon with frontier edges.
 // The key check is that GetStatusFlags() == 0 (success) after meshing.
@@ -270,4 +278,82 @@ TEST(BRepMesh_IncrementalMeshTest, ClosedCylinder_SeamPolygonsReferenceValidMesh
   }
 
   EXPECT_GT(aSeamEdges, 0);
+}
+
+// A pcurve of a seam read from a file is an infinite line whose direction is tilted within the
+// rounding error. The seam of a cone has to be split on its own sides whatever the tilt is.
+TEST(BRepMesh_IncrementalMeshTest, ConeWithTiltedSeamPCurves_IsMeshedWhole)
+{
+  for (const TopAbs_Orientation aFirstSide : {TopAbs_FORWARD, TopAbs_REVERSED})
+  {
+    for (const double aTilt : {0.0, 1.0e-17, -1.0e-17, 1.0e-15, -1.0e-15})
+    {
+      SCOPED_TRACE(testing::Message() << "tilt " << aTilt << ", first side " << aFirstSide);
+      const occ::handle<Geom_ConicalSurface> aCone =
+        new Geom_ConicalSurface(gp_Ax3(gp::XOY()), M_PI / 6.0, 20.0);
+      const TopoDS_Face aMade =
+        BRepBuilderAPI_MakeFace(aCone, 0.0, 2.0 * M_PI, 0.0, 30.0, Precision::Confusion()).Face();
+
+      // The same face with its wire walked from the given side of the seam.
+      const TopoDS_Iterator    aWireIt(aMade);
+      std::vector<TopoDS_Edge> anEdges;
+      for (TopoDS_Iterator anEdgeIt(aWireIt.Value()); anEdgeIt.More(); anEdgeIt.Next())
+      {
+        anEdges.push_back(TopoDS::Edge(anEdgeIt.Value()));
+      }
+      const auto aSeamIt =
+        std::find_if(anEdges.begin(), anEdges.end(), [&](const TopoDS_Edge& theEdge) {
+          return theEdge.Orientation() == aFirstSide && BRep_Tool::IsClosed(theEdge, aMade);
+        });
+      ASSERT_NE(aSeamIt, anEdges.end());
+      std::rotate(anEdges.begin(), aSeamIt, anEdges.end());
+      TopoDS_Shape aWire = aWireIt.Value().EmptyCopied();
+      for (const TopoDS_Edge& anEdge : anEdges)
+      {
+        BRep_Builder().Add(aWire, anEdge);
+      }
+      aWire.Closed(true);
+      TopoDS_Face aFace = TopoDS::Face(aMade.EmptyCopied());
+      BRep_Builder().Add(aFace, aWire);
+
+      TopoDS_Edge aSeam  = anEdges.front();
+      double      aFirst = 0.0, aLast = 0.0;
+      aSeam.Orientation(TopAbs_FORWARD);
+      const gp_Pnt2d aStart1 = BRep_Tool::CurveOnSurface(aSeam, aFace, aFirst, aLast)->Value(0.0);
+      aSeam.Orientation(TopAbs_REVERSED);
+      const gp_Pnt2d aStart2 = BRep_Tool::CurveOnSurface(aSeam, aFace, aFirst, aLast)->Value(0.0);
+      aSeam.Orientation(TopAbs_FORWARD);
+      const gp_Dir2d aDir(aTilt, 1.0);
+      BRep_Builder().UpdateEdge(aSeam,
+                                new Geom2d_Line(aStart1, aDir),
+                                new Geom2d_Line(aStart2, aDir),
+                                aFace,
+                                Precision::Confusion());
+
+      BRepMesh_IncrementalMesh aMesher(aFace, 0.1);
+      EXPECT_EQ(aMesher.GetStatusFlags(), 0);
+
+      TopLoc_Location                       aLoc;
+      const occ::handle<Poly_Triangulation> aMesh = BRep_Tool::Triangulation(aFace, aLoc);
+      ASSERT_FALSE(aMesh.IsNull());
+
+      const occ::handle<Poly_PolygonOnTriangulation>& aSide =
+        BRep_Tool::PolygonOnTriangulation(aSeam, aMesh, aLoc);
+      ASSERT_FALSE(aSide.IsNull());
+      EXPECT_GT(aSide->NbNodes(), 2) << "the seam has not been split";
+
+      double anArea = 0.0;
+      for (int aTriIt = 1; aTriIt <= aMesh->NbTriangles(); ++aTriIt)
+      {
+        int aN1 = 0, aN2 = 0, aN3 = 0;
+        aMesh->Triangle(aTriIt).Get(aN1, aN2, aN3);
+        const gp_Vec aSide1(aMesh->Node(aN1), aMesh->Node(aN2));
+        const gp_Vec aSide2(aMesh->Node(aN1), aMesh->Node(aN3));
+        anArea += 0.5 * aSide1.Crossed(aSide2).Magnitude();
+      }
+      GProp_GProps aProps;
+      BRepGProp::SurfaceProperties(aFace, aProps);
+      EXPECT_NEAR(anArea, aProps.Mass(), 0.01 * aProps.Mass());
+    }
+  }
 }

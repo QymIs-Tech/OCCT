@@ -188,8 +188,16 @@ private:
 
     occ::handle<Geom_Curve> aHC = BRep_Tool::Curve(aE, aFParam, aLParam);
 
-    const IMeshData::IPCurveHandle& aIPC1 = theDEdge->GetPCurve(0);
-    const IMeshData::IPCurveHandle& aIPC2 = theDEdge->GetPCurve(1);
+    // All discrete curves of an edge have the same points: an edge shared with another face,
+    // which has more of them than the two sides of the seam, is left as it is.
+    if (theDEdge->PCurvesNb() != 2)
+    {
+      return false;
+    }
+
+    // The sides of the seam are told by the orientation they have been discretized with.
+    const IMeshData::IPCurveHandle& aIPC1 = theDEdge->GetPCurve(theDFace.get(), TopAbs_FORWARD);
+    const IMeshData::IPCurveHandle& aIPC2 = theDEdge->GetPCurve(theDFace.get(), TopAbs_REVERSED);
 
     // Calculate the step by parameter of the curve.
     const gp_Pnt2d& aFPntOfIPC1 = aIPC1->GetPoint(0);
@@ -202,11 +210,6 @@ private:
     }
 
     const double aDT = std::abs(aLParam - aFParam) / aMod * theDU;
-
-    if (!splitCurve<gp_Pnt>(aHC, theDEdge->GetCurve(), aDT))
-    {
-      return false;
-    }
 
     // Define two pcurves of the seam-edge.
     occ::handle<Geom2d_Curve> aPC1, aPC2;
@@ -223,12 +226,9 @@ private:
       return false;
     }
 
-    // Select the correct pcurve of the seam-edge.
-    const gp_Pnt2d& aFPntOfPC1 = aPC1->Value(aPC1->FirstParameter());
-
-    if (std::abs(aLPntOfIPC1.X() - aFPntOfPC1.X()) > Precision::Confusion())
+    if (!splitCurve<gp_Pnt>(aHC, theDEdge->GetCurve(), aDT))
     {
-      std::swap(aPC1, aPC2);
+      return false;
     }
 
     splitCurve<gp_Pnt2d>(aPC1, aIPC1, aDT);
