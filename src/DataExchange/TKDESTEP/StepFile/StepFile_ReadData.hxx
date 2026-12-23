@@ -208,6 +208,11 @@ public:
   //! Adds an error message
   void AddError(const char* theErrorMessage);
 
+  //! Adds the records of theNext, read from the text that follows, after the ones of this.
+  //! The records are not copied: theNext has to live as long as they are asked of this, and holds
+  //! none of them to go through any more.
+  void Append(StepFile_ReadData& theNext);
+
   //! Transfers error messages to checker
   bool ErrorHandle(const occ::handle<Interface_Check>& theCheck) const;
 
@@ -244,16 +249,16 @@ private:
   bool myErrorArg;   //!< Control of error argument (true - error argument was created)
   char* myResText;               //!< Text value written by Flex and passed to Bison to create record
                                          // clang-format on
-  char*               myCurrType;        //!< Type of last record read
-  char*               mySubArg;          //!< Ident last record (possible sub-list)
-  Interface_ParamType myTypeArg;         //!< Type of last argument read
-  Argument*           myCurrArg;         //!< Current node of the arguments list
-  Record*             myFirstRec;        //!< First node of the records list
-  Record*             myCurRec;          //!< Current node of the records list
-  Record*             myLastRec;         //!< Last node of the records list
-  Scope*              myCurScope;        //!< Current node of the scopes list
-  ErrorsPage*         myFirstError;      //!< First node of the errors pages list
-  ErrorsPage*         myCurError;        //!< Current node of the errors pages list
+  char*                    myCurrType;   //!< Type of last record read
+  char*                    mySubArg;     //!< Ident last record (possible sub-list)
+  Interface_ParamType      myTypeArg;    //!< Type of last argument read
+  Argument*                myCurrArg;    //!< Current node of the arguments list
+  Record*                  myFirstRec;   //!< First node of the records list
+  Record*                  myCurRec;     //!< Current node of the records list
+  Record*                  myLastRec;    //!< Last node of the records list
+  Scope*                   myCurScope;   //!< Current node of the scopes list
+  ErrorsPage*              myFirstError; //!< First node of the errors pages list
+  ErrorsPage*              myCurError;   //!< Current node of the errors pages list
 };
 
 #endif // _StepFile_ReadData_HeaderFile

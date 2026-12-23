@@ -36,12 +36,22 @@
 #include <Message_Messenger.hxx>
 
 #include <OSD_FileSystem.hxx>
+#include <OSD_Parallel.hxx>
 #include <OSD_Timer.hxx>
 
 #include "step.tab.hxx"
 
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstdio>
+#include <istream>
+#include <iterator>
+#include <memory>
 #include <mutex>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #ifdef OCCT_DEBUG
   #define CHRONOMESURE
@@ -66,6 +76,237 @@ void StepFile_Interrupt(const char* theErrorMessage, const bool theIsFail)
   Message_Messenger::StreamBuffer sout = theIsFail ? Message::SendFail() : Message::SendTrace();
   sout << "**** ERR StepFile : " << theErrorMessage << "    ****" << '\n';
 }
+
+namespace
+{
+//! The least text worth a parser of its own, bytes: laying one out costs far less than reading
+//! this.
+constexpr size_t THE_LEAST_PART = size_t(4) << 20;
+
+//! What is put before a part that starts inside the data section, and after one that ends inside
+//! it, for the parser to read the part as a file.
+constexpr std::string_view THE_PART_HEAD = "ISO-10303-21;HEADER;ENDSEC;DATA;\n";
+constexpr std::string_view THE_PART_TAIL = "\nENDSEC;END-ISO-10303-21;\n";
+
+//! Texts read one after another as one stream, where they lie.
+class TextsBuffer : public std::streambuf
+{
+public:
+  TextsBuffer(const std::array<std::string_view, 3>& theTexts)
+      : myTexts(theTexts)
+  {
+  }
+
+protected:
+  int_type underflow() override
+  {
+    while (gptr() == egptr())
+    {
+      if (myNext == myTexts.size())
+      {
+        return traits_type::eof();
+      }
+      const std::string_view aText  = myTexts[myNext++];
+      char*                  aFirst = const_cast<char*>(aText.data());
+      setg(aFirst, aFirst, aFirst + aText.size());
+    }
+    return traits_type::to_int_type(*gptr());
+  }
+
+private:
+  std::array<std::string_view, 3> myTexts;
+  size_t                          myNext = 0;
+};
+
+//! Where the text of a STEP file may be cut for its parts to be read apart: after the ';' of an
+//! entity of the data section followed by the label of the next one, about every thePart bytes.
+//! Quotes and comments are passed over as the scanner passes them over. Empty for a text with a
+//! scope, whose entities stand inside one another, or with a quote or a comment not closed.
+std::vector<size_t> findCuts(const std::string_view theText, const size_t thePart)
+{
+  std::vector<size_t> aCuts;
+  const size_t        aSize    = theText.size();
+  size_t              aNextCut = thePart;
+  bool                isInData = false;
+  // what the scanner lets stand between the quote that closes a text and what follows it
+  const auto skipBlank = [&](size_t thePos) {
+    while (thePos < aSize
+           && (theText[thePos] == ' ' || theText[thePos] == '"' || theText[thePos] == '\n'
+               || theText[thePos] == '\r'))
+    {
+      ++thePos;
+    }
+    return thePos;
+  };
+  for (size_t aPos = 0; aPos < aSize; ++aPos)
+  {
+    switch (theText[aPos])
+    {
+      case '\'': {
+        // a text ends at the quote followed by a comma or a closing parenthesis
+        for (;;)
+        {
+          aPos = theText.find('\'', aPos + 1);
+          if (aPos == std::string_view::npos)
+          {
+            return {};
+          }
+          const size_t anAfter = skipBlank(aPos + 1);
+          if (anAfter < aSize && (theText[anAfter] == ',' || theText[anAfter] == ')'))
+          {
+            break;
+          }
+        }
+        break;
+      }
+      case '/': {
+        if (aPos + 1 < aSize && theText[aPos + 1] == '*')
+        {
+          aPos = theText.find("*/", aPos + 2);
+          if (aPos == std::string_view::npos)
+          {
+            return {};
+          }
+          ++aPos;
+        }
+        break;
+      }
+      case '&':
+        return {};
+      case ';': {
+        // the scanner reads nothing past the end of the exchange: another file may stand there
+        if (aPos >= 16 && theText.substr(aPos - 16, 16) == "END-ISO-10303-21")
+        {
+          return aCuts;
+        }
+        if (!isInData)
+        {
+          isInData = aPos >= 4 && theText.substr(aPos - 4, 4) == "DATA";
+        }
+        else if (aPos >= aNextCut)
+        {
+          const size_t anAfter = skipBlank(aPos + 1);
+          if (anAfter < aSize && theText[anAfter] == '#')
+          {
+            aCuts.push_back(aPos + 1);
+            aNextCut = aPos + 1 + thePart;
+          }
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  return aCuts;
+}
+
+//! The parser of a part. It says nothing of an error: the text is then read whole, and the error is
+//! told there by its line in the file.
+class PartParser : public step::parser
+{
+public:
+  explicit PartParser(step::scanner* theScanner)
+      : step::parser(theScanner)
+  {
+  }
+
+  void error(const std::string&) override { myHasError = true; }
+
+  //! Whether any error was met, one the grammar went on after included.
+  bool HasError() const { return myHasError; }
+
+private:
+  bool myHasError = false;
+};
+
+//! Reads theText by several parsers side by side, each its own part, into theParts: the records of
+//! all of them stand after one another in the first, the others keep the texts. False, and nothing
+//! read, when the text is too short to be worth it, cannot be cut, or any part has an error: such a
+//! text is read whole, so an error is told by its line.
+bool readInParts(const std::string_view                           theText,
+                 std::vector<std::unique_ptr<StepFile_ReadData>>& theParts)
+{
+  const size_t aLanes = static_cast<size_t>(std::max(OSD_Parallel::NbLogicalProcessors(), 1));
+  const size_t aPart  = std::max(theText.size() / aLanes + 1, THE_LEAST_PART);
+  if (aLanes < 2 || theText.size() < 2 * THE_LEAST_PART)
+  {
+    return false;
+  }
+  std::vector<size_t> aBounds = findCuts(theText, aPart);
+  if (aBounds.empty())
+  {
+    return false;
+  }
+  aBounds.insert(aBounds.begin(), 0);
+  aBounds.push_back(theText.size());
+  const int aNbParts = static_cast<int>(aBounds.size()) - 1;
+  theParts.clear();
+  for (int anIndex = 0; anIndex < aNbParts; ++anIndex)
+  {
+    theParts.push_back(std::make_unique<StepFile_ReadData>());
+  }
+  std::atomic<bool> isFailed{false};
+  OSD_Parallel::For(0, aNbParts, [&](const int theIndex) {
+    if (isFailed)
+    {
+      return;
+    }
+    try
+    {
+      OCC_CATCH_SIGNALS
+      const bool  isFirst = theIndex == 0;
+      const bool  isLast  = theIndex + 1 == aNbParts;
+      TextsBuffer aBuffer(
+        {isFirst ? std::string_view() : THE_PART_HEAD,
+         theText.substr(aBounds[theIndex], aBounds[theIndex + 1] - aBounds[theIndex]),
+         isLast ? std::string_view() : THE_PART_TAIL});
+      std::istream  aStream(&aBuffer);
+      step::scanner aScanner(theParts[theIndex].get(), &aStream);
+      aScanner.yyrestart(&aStream);
+      PartParser aParser(&aScanner);
+      if (aParser.parse() != 0 || aParser.HasError()
+          || theParts[theIndex]->GetLastError() != nullptr)
+      {
+        isFailed = true;
+      }
+    }
+    catch (Standard_Failure const&)
+    {
+      isFailed = true;
+    }
+  });
+  if (isFailed)
+  {
+    theParts.clear();
+    return false;
+  }
+  for (int anIndex = 1; anIndex < aNbParts; ++anIndex)
+  {
+    theParts.front()->Append(*theParts[anIndex]);
+  }
+  return true;
+}
+
+//! What is left of theStream, from where it stands.
+std::string readRest(std::istream& theStream)
+{
+  std::string          aText;
+  const std::streampos aStart = theStream.tellg();
+  if (aStart != std::streampos(-1) && theStream.seekg(0, std::ios::end))
+  {
+    const std::streamoff aSize = theStream.tellg() - aStart;
+    theStream.seekg(aStart);
+    aText.resize(static_cast<size_t>(std::max<std::streamoff>(aSize, 0)));
+    theStream.read(aText.data(), static_cast<std::streamsize>(aText.size()));
+    aText.resize(static_cast<size_t>(theStream.gcount()));
+    return aText;
+  }
+  theStream.clear();
+  aText.assign(std::istreambuf_iterator<char>(theStream), std::istreambuf_iterator<char>());
+  return aText;
+}
+} // namespace
 
 static int StepFile_Read(const char*                                 theName,
                          std::istream*                               theIStream,
@@ -97,19 +338,24 @@ static int StepFile_Read(const char*                                 theName,
   Message_Messenger::StreamBuffer sout = Message::SendTrace();
   sout << "      ...    Step File Reading : '" << theName << "'";
 
-  StepFile_ReadData aFileDataModel;
+  std::vector<std::unique_ptr<StepFile_ReadData>> aParts;
   try
   {
     OCC_CATCH_SIGNALS
-    int           aLetat = 0;
-    step::scanner aScanner(&aFileDataModel, aStreamPtr);
-    aScanner.yyrestart(aStreamPtr);
-    step::parser aParser(&aScanner);
-    aLetat = aParser.parse();
-    if (aLetat != 0)
+    const std::string aText = readRest(*aStreamPtr);
+    if (!readInParts(aText, aParts))
     {
-      StepFile_Interrupt(aFileDataModel.GetLastError(), true);
-      return 1;
+      aParts.push_back(std::make_unique<StepFile_ReadData>());
+      TextsBuffer   aBuffer({std::string_view(aText), std::string_view(), std::string_view()});
+      std::istream  aWhole(&aBuffer);
+      step::scanner aScanner(aParts.front().get(), &aWhole);
+      aScanner.yyrestart(&aWhole);
+      step::parser aParser(&aScanner);
+      if (aParser.parse() != 0)
+      {
+        StepFile_Interrupt(aParts.front()->GetLastError(), true);
+        return 1;
+      }
     }
   }
   catch (Standard_Failure const& anException)
@@ -118,6 +364,7 @@ static int StepFile_Read(const char*                                 theName,
                         << anException << "    ...";
     return 1;
   }
+  StepFile_ReadData& aFileDataModel = *aParts.front();
 
 #ifdef CHRONOMESURE
   c.Show(sout);
@@ -162,7 +409,10 @@ static int StepFile_Read(const char*                                 theName,
                         << " ****";
   }
 
-  aFileDataModel.ClearRecorder(1);
+  for (const std::unique_ptr<StepFile_ReadData>& aPart : aParts)
+  {
+    aPart->ClearRecorder(1);
+  }
 
   sout << "      ... Step File loaded  ...\n";
   sout << "   " << undirec->NbRecords() << " records (entities,sub-lists,scopes), " << nbpar
@@ -191,7 +441,7 @@ static int StepFile_Read(const char*                                 theName,
   {
     theStepModel->SetProtocol(theProtocol);
   }
-  aFileDataModel.ClearRecorder(2);
+  aParts.clear();
   anFailsCount = undirec->GlobalCheck()->NbFails() - anFailsCount;
   if (anFailsCount > 0)
   {
