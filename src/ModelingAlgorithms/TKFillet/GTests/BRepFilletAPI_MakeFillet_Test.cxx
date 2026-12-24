@@ -11,9 +11,12 @@
 // Alternatively, this file may be used under the terms of Open CASCADE
 // commercial license or contractual agreement.
 
+#include <BRepBuilderAPI_MakeVertex.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -4001,21 +4004,18 @@ double VolumeKept(const TopoDS_Shape& theShape)
   return aProps.Mass();
 }
 
-//! The straight edges of theBody whose middles stand in theMiddles.
-std::vector<TopoDS_Edge> EdgesAt(const TopoDS_Shape& theBody, const std::vector<gp_Pnt>& theMiddles)
+//! The edges of theBody through thePoints, in the order of the points.
+std::vector<TopoDS_Edge> EdgesAt(const TopoDS_Shape& theBody, const std::vector<gp_Pnt>& thePoints)
 {
   NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> anEdges;
   TopExp::MapShapes(theBody, TopAbs_EDGE, anEdges);
   std::vector<TopoDS_Edge> aFound;
-  for (const gp_Pnt& aMiddle : theMiddles)
+  for (const gp_Pnt& aPoint : thePoints)
   {
+    const TopoDS_Vertex aVertex = BRepBuilderAPI_MakeVertex(aPoint).Vertex();
     for (int i = 1; i <= anEdges.Extent(); ++i)
     {
-      const BRepAdaptor_Curve aCurve(TopoDS::Edge(anEdges(i)));
-      if (aCurve.GetType() == GeomAbs_Line
-          && aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()))
-                 .Distance(aMiddle)
-               < 1.e-6)
+      if (BRepExtrema_DistShapeShape(aVertex, anEdges(i)).Value() < 1.e-6)
       {
         aFound.push_back(TopoDS::Edge(anEdges(i)));
       }
@@ -4162,6 +4162,163 @@ TEST(BRepFilletAPI_MakeFilletTest, UprightEdgesOfAPrismPastHalfItsWidthAreRefuse
                   1.e-4)
         << aCase;
     }
+  }
+}
+
+namespace
+{
+//! The volume one fillet of the edges through thePoints, each at its radius of theR, takes off
+//! theBody, negative where it adds; not a number where it is refused or not sound.
+double TakenByRounding(const TopoDS_Shape&        theBody,
+                       const std::vector<gp_Pnt>& thePoints,
+                       const std::vector<double>& theR)
+{
+  BRepFilletAPI_MakeFillet aFillet(theBody);
+  for (size_t i = 0; i < thePoints.size(); ++i)
+  {
+    for (const TopoDS_Edge& anEdge : EdgesAt(theBody, {thePoints[i]}))
+    {
+      if (aFillet.Contour(anEdge) == 0)
+      {
+        aFillet.Add(theR[i], anEdge);
+      }
+    }
+  }
+  aFillet.Build();
+  return aFillet.IsDone() && BRepCheck_Analyzer(aFillet.Shape()).IsValid()
+           ? VolumeKept(theBody) - VolumeKept(aFillet.Shape())
+           : std::numeric_limits<double>::quiet_NaN();
+}
+
+//! theBody with the edge through thePoint rounded theR.
+TopoDS_Shape RoundedAt(const TopoDS_Shape& theBody, const gp_Pnt& thePoint, const double theR)
+{
+  BRepFilletAPI_MakeFillet aFillet(theBody);
+  for (const TopoDS_Edge& anEdge : EdgesAt(theBody, {thePoint}))
+  {
+    aFillet.Add(theR, anEdge);
+  }
+  aFillet.Build();
+  return aFillet.Shape();
+}
+} // namespace
+
+// Two edges of the wall of a plate meeting at a reentrant corner, rounded one after the other take
+// off what they take rounded at once: the corner opened 200, 225 and 250 deg, the first rounded R2,
+// the next less, as much and more.
+TEST(BRepFilletAPI_MakeFilletTest, EdgeRoundedPastTheRoundingOfTheEdgeBeforeItIsAsBothAtOnce)
+{
+  for (const double anAngle : {200.0, 225.0, 250.0})
+  {
+    const double               anAt = anAngle * M_PI / 180.0;
+    const gp_Pnt               aLow(0, 20 * std::sin(anAt), 20 * std::cos(anAt));
+    BRepBuilderAPI_MakePolygon aWire;
+    for (const gp_Pnt& aPoint :
+         {gp_Pnt(0, 0, 0), gp_Pnt(0, 0, 20), gp_Pnt(0, 40, 20), gp_Pnt(0, 40, aLow.Z()), aLow})
+    {
+      aWire.Add(aPoint);
+    }
+    aWire.Close();
+    const TopoDS_Shape aBody =
+      BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(aWire.Wire()).Face(), gp_Vec(30, 0, 0)).Shape();
+    const gp_Pnt       aFirst(0, aLow.Y() / 2, aLow.Z() / 2), aNext(0, 0, 10);
+    const TopoDS_Shape aRounded = RoundedAt(aBody, aFirst, 2.0);
+    const double       aTaken   = VolumeKept(aBody) - VolumeKept(aRounded);
+    for (const double aR : {1.0, 1.9, 1.99, 2.0, 2.01, 2.1, 2.5, 3.0})
+    {
+      EXPECT_NEAR(aTaken + TakenByRounding(aRounded, {aNext}, {aR}),
+                  TakenByRounding(aBody, {aFirst, aNext}, {2.0, aR}),
+                  1.e-3)
+        << anAngle << " deg, R" << aR;
+    }
+  }
+}
+
+namespace
+{
+//! The point of the arc of WallOfAnArc at theDeg.
+gp_Pnt OnTheArc(const double theDeg)
+{
+  const double anAt = theDeg * M_PI / 180.0;
+  return gp_Pnt(0, 20 + 10 * std::cos(anAt), 10 + 10 * std::sin(anAt));
+}
+
+//! The foot of the straight edge of WallOfAnArc: 80 deg up to the arc.
+gp_Pnt FootOfTheArc()
+{
+  return gp_Pnt(0, OnTheArc(210.0).Y() - 5.0 / std::tan(80.0 * M_PI / 180.0), 0);
+}
+
+//! A plate theWay thick whose edge is a straight one up to 210 deg of an arc R10 it meets at a
+//! reentrant corner, the arc drawn as two, to 180 and to 90 deg, and then straight; the circle of
+//! the arc starts at theSeam deg.
+TopoDS_Shape WallOfAnArc(const double theWay, const double theSeam)
+{
+  const double  anAt = theSeam * M_PI / 180.0;
+  const gp_Circ aCircle(
+    gp_Ax2(gp_Pnt(0, 20, 10), gp_Dir(-1, 0, 0), gp_Dir(0, std::cos(anAt), std::sin(anAt))),
+    10.0);
+  const gp_Pnt            aFoot = FootOfTheArc();
+  BRepBuilderAPI_MakeWire aWire;
+  aWire.Add(BRepBuilderAPI_MakeEdge(aFoot, OnTheArc(210.0)).Edge());
+  aWire.Add(BRepBuilderAPI_MakeEdge(aCircle, OnTheArc(210.0), OnTheArc(180.0)).Edge());
+  aWire.Add(BRepBuilderAPI_MakeEdge(aCircle, OnTheArc(180.0), OnTheArc(90.0)).Edge());
+  aWire.Add(BRepBuilderAPI_MakeEdge(OnTheArc(90.0), gp_Pnt(0, 40, 20)).Edge());
+  aWire.Add(BRepBuilderAPI_MakeEdge(gp_Pnt(0, 40, 20), gp_Pnt(0, 40, 0)).Edge());
+  aWire.Add(BRepBuilderAPI_MakeEdge(gp_Pnt(0, 40, 0), aFoot).Edge());
+  return BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(aWire.Wire()).Face(), gp_Vec(theWay, 0, 0))
+    .Shape();
+}
+
+//! The middle of the straight edge of WallOfAnArc.
+gp_Pnt BesideTheArc()
+{
+  return gp_Pnt(0, 0.5 * (FootOfTheArc().Y() + OnTheArc(210.0).Y()), 2.5);
+}
+} // namespace
+
+// The edge of a wall that is an arc R10 drawn as two, met at a reentrant corner by a straight edge
+// rounded R2 before it: the rounding of the arc takes off the same from whichever piece it is
+// started, and what both edges take rounded at once. The piece by the corner is 5.2 long and the
+// rounding of the straight edge has eaten into it.
+TEST(BRepFilletAPI_MakeFilletTest, ArcOfTwoPiecesPastTheRoundingOfTheEdgeBeforeItIsRounded)
+{
+  // to either side of the wall: the contact on the arc is the first or the second of the blend
+  for (const double aWay : {30.0, -30.0})
+  {
+    const TopoDS_Shape aBody    = WallOfAnArc(aWay, 210.0);
+    const TopoDS_Shape aRounded = RoundedAt(aBody, BesideTheArc(), 2.0);
+    const double       aTaken   = VolumeKept(aBody) - VolumeKept(aRounded);
+    for (const double aR : {1.0, 1.9, 1.99, 2.0, 2.001, 2.05, 2.1, 2.2, 3.0})
+    {
+      const double aBoth = TakenByRounding(aBody, {BesideTheArc(), OnTheArc(135.0)}, {2.0, aR});
+      for (const double aStart : {185.0, 135.0})
+      {
+        EXPECT_NEAR(aTaken + TakenByRounding(aRounded, {OnTheArc(aStart)}, {aR}), aBoth, 5.e-3)
+          << "R" << aR << ", started at " << aStart << ", extruded " << aWay;
+      }
+    }
+  }
+}
+
+// The circle the rounding of an arc touches the wall along starts anywhere round it - at the end of
+// the stripe, by it, and across from it - and the rounding takes off the same: the meeting of the
+// circle with the face at the end is one point whether given in the period of the circle or a turn
+// past it.
+TEST(BRepFilletAPI_MakeFilletTest, SeamOfTheContactOfARoundedArcAtTheEndOfItChangesNothing)
+{
+  for (const double aSeam :
+       {0.0, 90.0, 180.0, 200.0, 204.0, 206.0, 207.0, 208.0, 209.0, 210.0, 211.0, 300.0})
+  {
+    const TopoDS_Shape aBody    = WallOfAnArc(30.0, aSeam);
+    const TopoDS_Shape aRounded = RoundedAt(aBody, BesideTheArc(), 2.0);
+    const double       aTaken   = VolumeKept(aBody) - VolumeKept(aRounded);
+    EXPECT_NEAR(aTaken + TakenByRounding(aRounded, {OnTheArc(135.0)}, {1.0}), 12.8764, 1.e-3)
+      << "R1, seam at " << aSeam;
+    EXPECT_NEAR(aTaken + TakenByRounding(aRounded, {OnTheArc(135.0)}, {2.0}), 38.9140, 1.e-3)
+      << "R2, seam at " << aSeam;
+    EXPECT_NEAR(aTaken + TakenByRounding(aRounded, {OnTheArc(135.0)}, {2.1}), 42.4076, 1.e-3)
+      << "R2.1, seam at " << aSeam;
   }
 }
 
@@ -5574,6 +5731,38 @@ TEST(BRepFilletAPI_MakeFilletTest,
           << "R" << aRow.radius << " a " << aRow.angle;
       }
     }
+  }
+}
+
+// THE END OF A FOOT KEPT ON ITS EDGE PAST A SIDE NEARLY TANGENT TO THE BOSS: the sides leave the
+// boss at a millionth of a degree and at 1, 2 and 3 deg, to either side of the tangent, rounded R1
+// and R2. Each body is sound; at a millionth of a degree the end runs out as past a tangent side,
+// at 1 to 3 deg it is cut by the side. That the side and the wall of the boss meet concave by such
+// a lean is no reason to judge the end otherwise.
+TEST(BRepFilletAPI_MakeFilletTest, TheEndOfAFootPastASideNearlyTangentToTheBossIsSound)
+{
+  struct Row
+  {
+    double angle;
+    double halfR1; //!< the volume added at one end, R1
+    double halfR2; //!< the same, R2
+  };
+
+  const Row aRows[] = {{-3.0, 1.3948, 5.3263},
+                       {-1.0, 1.4407, 5.5075},
+                       {-1.e-6, 1.3278, 4.8871},
+                       {1.e-6, 1.3278, 4.8906},
+                       {1.0, 1.4798, 5.6705},
+                       {2.0, 1.4968, 5.7466},
+                       {3.0, 1.5122, 5.8159}};
+  for (const Row& aRow : aRows)
+  {
+    const TopoDS_Shape aBody = PlateLeavingABossAt(aRow.angle);
+    const gp_Pnt       aRoot(5, 0, 5);
+    EXPECT_NEAR(-0.5 * TakenByRounding(aBody, {aRoot}, {1.0}), aRow.halfR1, 5.e-3)
+      << "R1 a " << aRow.angle;
+    EXPECT_NEAR(-0.5 * TakenByRounding(aBody, {aRoot}, {2.0}), aRow.halfR2, 5.e-3)
+      << "R2 a " << aRow.angle;
   }
 }
 

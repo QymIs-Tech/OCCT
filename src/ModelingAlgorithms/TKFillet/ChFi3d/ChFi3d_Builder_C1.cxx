@@ -412,26 +412,50 @@ static bool IntersUpdateOnSame(occ::handle<GeomAdaptor_Surface>& HGs,
     Hc3df = new GeomAdaptor_Curve(c3dFI, uf, ul);
   }
 
-  if (Update(HBs, Hc3df, FIop, CPop, FprolUV, isFirst, c3dU))
+  const bool   isTangent = ChFi3d::IsTangentFaces(Eprol, Fprol, Fop);
+  const double anEnd     = c3dU;
+  bool         isMet     = Update(HBs, Hc3df, FIop, CPop, FprolUV, isFirst, c3dU);
+  if (!isMet && isTangent)
   {
-    return true;
+    occ::handle<Geom2d_Curve> gpcprol = BRep_Tool::CurveOnSurface(Eprol, Fprol, uf, ul);
+    if (gpcprol.IsNull())
+    {
+      throw Standard_ConstructionError("Failed to get p-curve of edge");
+    }
+    occ::handle<Geom2dAdaptor_Curve> pcprol  = new Geom2dAdaptor_Curve(gpcprol);
+    double                           partemp = BRep_Tool::Parameter(Vtx, Eprol);
+    isMet = Update(HBs, pcprol, HGs, FIop, CPop, FprolUV, isFirst, partemp, c3dU, Tol);
   }
-
-  if (!ChFi3d::IsTangentFaces(Eprol, Fprol, Fop))
+  if (!isMet)
   {
     return TouchAtEnd(HBs, Hc3df, FIop, CPop, FprolUV, isFirst, c3dU);
   }
-
-  occ::handle<Geom2d_Curve> gpcprol = BRep_Tool::CurveOnSurface(Eprol, Fprol, uf, ul);
-  if (gpcprol.IsNull())
+  if (!isTangent || !c3dFI->IsPeriodic())
   {
-    throw Standard_ConstructionError("Failed to get p-curve of edge");
+    return true;
   }
-  occ::handle<Geom2dAdaptor_Curve> pcprol  = new Geom2dAdaptor_Curve(gpcprol);
-  double                           partemp = BRep_Tool::Parameter(Vtx, Eprol);
-
-  return Update(HBs, pcprol, HGs, FIop, CPop, FprolUV, isFirst, partemp, c3dU, Tol)
-         || TouchAtEnd(HBs, Hc3df, FIop, CPop, FprolUV, isFirst, c3dU);
+  // a circle on a plane touches a cylinder tangent to that plane at two points, and either meeting
+  // above gives one of them by the rounding of its walk: the touch nearer the end of the stripe is
+  // taken. An arc R10 rounded R2.1 past the rounding R2 of the edge before it: the meeting found
+  // stands at 1.913 of the circle, the end of the stripe at 0.254. The meeting may be given in the
+  // period of the circle and the touch next to the end, a turn apart: they are measured round the
+  // circle, and one point met twice stays as it was met
+  ChFiDS_FaceInterference aTouchFI = FIop;
+  ChFiDS_CommonPoint      aTouchCP = CPop;
+  gp_Pnt2d                aTouchUV;
+  double                  aTouchU = anEnd;
+  const auto              aGap    = [&](const double theU) {
+    return std::abs(std::remainder(theU - anEnd, c3dFI->Period()));
+  };
+  if (TouchAtEnd(HBs, Hc3df, aTouchFI, aTouchCP, aTouchUV, isFirst, aTouchU)
+      && aTouchCP.Point().Distance(CPop.Point()) > Tol && aGap(aTouchU) < aGap(c3dU))
+  {
+    FIop    = aTouchFI;
+    CPop    = aTouchCP;
+    FprolUV = aTouchUV;
+    c3dU    = aTouchU;
+  }
+  return true;
 }
 
 //=======================================================================
@@ -2526,14 +2550,33 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
   {
     nbface = nface - 2;
   }
-  if (!CV1.IsOnArc() || !CV2.IsOnArc())
+  // the side whose end is found below on the edge of the vertex (IntersUpdateOnSame), 0 for none:
+  // of a vertex of three edges, two of them on the same side of the third
+  int anOnSame = 0;
+  if (nface == 3 && state == ChFiDS_OnSame)
+  {
+    TopoDS_Edge threeE[3];
+    ChFi3d_cherche_element(Vtx, EdgeSpine, F1, threeE[0], V2, myFaceTools);
+    ChFi3d_cherche_element(Vtx, EdgeSpine, F2, threeE[1], V2, myFaceTools);
+    threeE[2] = EdgeSpine;
+    anOnSame  = ChFi3d_EdgeState(threeE, myEFMap, &myFaceTools) == ChFiDS_OnSame ? 1 : 2;
+    if (anOnSame == 1)
+    {
+      Edge[0] = threeE[0];
+    }
+  }
+  // that side needs no point on an arc: the contact of a rounding of an arc is a circle that may
+  // lie inside its face whole, where that of a straight edge always leaves it. An arc R10 rounded
+  // R2 past the rounding R2 of the edge before it: the circle R8 is inside its face
+  if ((!CV1.IsOnArc() && anOnSame != 1) || (!CV2.IsOnArc() && anOnSame != 2))
   {
     PerformMoreThreeCorner(Index, 1);
     return;
   }
 
-  Edge[0]      = CV1.Arc();
-  Edge[nbface] = CV2.Arc();
+  const TopoDS_Edge anOnSameEdge = Edge[0];
+  Edge[0]                        = CV1.IsOnArc() ? CV1.Arc() : TopoDS_Edge();
+  Edge[nbface]                   = CV2.IsOnArc() ? CV2.Arc() : TopoDS_Edge();
   tabedg.SetValue(0, Edge[0]);
   tabedg.SetValue(nbface, Edge[nbface]);
   // processing of a fillet arriving on a vertex
@@ -2541,7 +2584,8 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
   // the edge concerned by the intersection is found
 
   double dist1, dist2;
-  if (CV1.IsVertex())
+  // the side ended on the edge of the vertex may stand on a vertex and on no arc
+  if (CV1.IsVertex() && !Edge[0].IsNull())
   {
     trouve               = false;
     /*TopoDS_Vertex */ V = CV1.Vertex();
@@ -2594,7 +2638,7 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
     }
   }
 
-  if (CV2.IsVertex())
+  if (CV2.IsVertex() && !Edge[2].IsNull())
   {
     trouve              = false;
     /*TopoDS_Vertex*/ V = CV2.Vertex();
@@ -2679,7 +2723,7 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
       {
         findonf2 = true;
       }
-      if (!findonf1)
+      if (!findonf1 && !Edge[0].IsNull())
       {
         NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> MapV;
         TopExp::MapShapes(Edge[0], TopAbs_VERTEX, MapV);
@@ -2691,7 +2735,7 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
           }
         }
       }
-      if (!findonf2)
+      if (!findonf2 && !Edge[2].IsNull())
       {
         NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> MapV;
         TopExp::MapShapes(Edge[2], TopAbs_VERTEX, MapV);
@@ -2705,17 +2749,13 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
       }
 
       // detect and process OnSame situatuation
-      if (state == ChFiDS_OnSame)
+      if (anOnSame != 0)
       {
-        TopoDS_Edge threeE[3];
-        ChFi3d_cherche_element(Vtx, EdgeSpine, F1, threeE[0], V2, myFaceTools);
-        ChFi3d_cherche_element(Vtx, EdgeSpine, F2, threeE[1], V2, myFaceTools);
-        threeE[2] = EdgeSpine;
-        if (ChFi3d_EdgeState(threeE, myEFMap, &myFaceTools) == ChFiDS_OnSame)
+        if (anOnSame == 1)
         {
           isOnSame1 = true;
           nb        = 1;
-          Edge[0]   = threeE[0];
+          Edge[0]   = anOnSameEdge;
           ChFi3d_cherche_face1(myEFMap(Edge[0]), F1, Face[0]);
           if (findonf2)
           {
@@ -2762,7 +2802,7 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
             throw Standard_Failure("IntersectionAtEnd : the max number of faces reached");
           }
         }
-        if (!findonf2)
+        if (!findonf2 && CV2.IsOnArc())
         {
           Edge[nb] = CV2.Arc();
         }
@@ -2991,6 +3031,13 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
     nb = 1;
   }
   bool intersOnSameFailed = false;
+  // the edge of tangency only touches the blend where the face at the end ends it, and the
+  // intersection may give another touch alone: an edge tangent to the wall of an arc R10 rounded R4
+  // touches the blend at 4.8 and at 11.2 of its length, and only the far one was found
+  const auto isOffTheEnd = [&](const TopoDS_Edge& theEdge, const ChFiDS_CommonPoint& theEnd) {
+    return !extend
+           && BRepAdaptor_Curve(theEdge).Value(paredge2).Distance(theEnd.Point()) > 10 * tolapp3d;
+  };
 
   for (; nb <= nbface; nb++)
   {
@@ -3057,7 +3104,7 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
           throw Standard_Failure("IntersectionAtEnd: pb intersection Face - Fi");
         }
         Fi1 = Fi;
-        if (intersOnSameFailed)
+        if (intersOnSameFailed || isOffTheEnd(Edge[0], CV1))
         { // probable at fillet building
           // look for paredge2
           Geom2dAPI_ProjectPointOnCurve proj;
@@ -3394,7 +3441,7 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
         throw Standard_Failure("IntersectionAtEnd: pb intersection Face - Fi");
       }
       Fi2 = Fi;
-      if (intersOnSameFailed)
+      if (intersOnSameFailed || isOffTheEnd(E2, CV2))
       { // probable at fillet building
         // look for paredge2
         Geom2dAPI_ProjectPointOnCurve proj;
@@ -3407,6 +3454,8 @@ void ChFi3d_Builder::PerformIntersectionAtEnd(const int Index)
           proj.Init(pfac2, BRep_Tool::CurveOnSurface(E2, Face[nbface - 1], Ubid, Ubid));
         }
         paredge2 = proj.LowerDistanceParameter();
+        // and the end on the blend is that of its contact, not the touch found on the edge
+        pfil2 = Fi2.PCurveOnSurf()->Value(Fi2.Parameter(isfirst));
       }
       // update stripe point
       TopOpeBRepDS_Point tpoint(CV2.Point(), tolapp3d);

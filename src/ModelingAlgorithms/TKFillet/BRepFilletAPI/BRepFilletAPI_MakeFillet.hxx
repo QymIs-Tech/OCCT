@@ -33,6 +33,7 @@
 #include <NCollection_Map.hxx>
 #include <BRepFilletAPI_G2Corner.hxx>
 #include <BRepFilletAPI_LocalOperation.hxx>
+#include <BRepTools_History.hxx>
 #include <ChFi3d_FilletShape.hxx>
 #include <Standard_Real.hxx>
 #include <GeomAbs_Shape.hxx>
@@ -511,18 +512,49 @@ private:
   //! too.
   bool WalkAsItEndsWhereRunningOffFails(const Message_ProgressRange& theRange);
 
+  //! What the walk of the blends came to: a shape, sound or not, or a refusal.
+  enum class WalkCame
+  {
+    Done,
+    Refused
+  };
+
+  //! THE EDGE AT AN END OF A CONTOUR CUT IN TWO BY A VERTEX OF NO OTHER EDGE, both parts on one
+  //! line or circle between the same faces, made one where the walk refuses the contour or lays a
+  //! shape not sound: the walk lays a piece an edge of the spine, and a contact that leaves the
+  //! face before the cut leaves a piece crossing its own end, or none. A rounding of the edge next
+  //! to it leaves such a cut, its corner standing as a vertex: past it at R2, the next edge is
+  //! refused from R2 on, or laid a face crossing itself. A sound shape of the walk is left. Every
+  //! contour is built through theRange on the body with those edges joined, the result and its
+  //! history laid from that build; false where no contour ends so, one is of a radius that varies,
+  //! that build is refused, or its result is not sound.
+  bool LayWithCutEdgesJoined(const WalkCame theWalk, const Message_ProgressRange& theRange);
+
+  //! The contours of this fillet given to thePart (CopyInto) are built through theRange, its edges
+  //! left as they are, and laid as the result of this one with the history (TakeLaid); false where
+  //! they are refused or stopped.
+  bool LayFrom(BRepFilletAPI_MakeFillet&             thePart,
+               const Message_ProgressRange&          theRange,
+               const occ::handle<BRepTools_History>& theOntoPart);
+
   //! The result laid (myLaid) taken as the result of this fillet: done, its faces mapped.
   void TakeTheLaid();
 
   //! The result of thePart, built afresh on the body of this fillet, laid as the result of this
-  //! one with its history: each face, edge and vertex of the body bound to what thePart made of it.
-  void TakeLaid(BRepFilletAPI_MakeFillet& thePart);
+  //! one with its history: each face, edge and vertex of the body bound to what thePart made of it,
+  //! or of its image in the body of thePart (theOntoPart, null for the same body).
+  void TakeLaid(
+    BRepFilletAPI_MakeFillet&             thePart,
+    const occ::handle<BRepTools_History>& theOntoPart = occ::handle<BRepTools_History>());
 
   //! thePart given the settings and the contours of this fillet, but the contours theLeft,
-  //! the contours of theOnSurface kept on their surfaces.
-  void CopyInto(BRepFilletAPI_MakeFillet&   thePart,
-                const NCollection_Map<int>& theLeft,
-                const NCollection_Map<int>& theOnSurface);
+  //! the contours of theOnSurface kept on their surfaces; the edges are given by their images in
+  //! the body of thePart (theOntoPart, null for the same body).
+  void CopyInto(
+    BRepFilletAPI_MakeFillet&             thePart,
+    const NCollection_Map<int>&           theLeft,
+    const NCollection_Map<int>&           theOnSurface,
+    const occ::handle<BRepTools_History>& theOntoPart = occ::handle<BRepTools_History>());
 
   //! theShape laid as the result, its history the history so far carried through theSplits (a face
   //! of the result replaced stands for the faces it became); theResult the faces of the result
@@ -579,6 +611,15 @@ private:
     Yes,
     No
   };
+
+  //! Whether a refused build joins the edges its contours end with (LayWithCutEdgesJoined).
+  enum class CutEdges
+  {
+    Joined,
+    LeftAsTheyAre
+  };
+
+  CutEdges myCutEdges = CutEdges::Joined;
 
   //! Whether a refused build is laid otherwise (BRepFilletAPI_RoundedBox,
   //! ComposeAcrossTheCrossing, ComposeAcrossTheRidges): not for the parts a composition builds.

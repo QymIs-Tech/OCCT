@@ -75,6 +75,26 @@
 #include <memory>
 #include <vector>
 
+//! What theLay lays into theLaid; a fault of the kernel in it lays nothing, and the ways after it
+//! go on.
+template <class LayType>
+static bool LaidOrNothing(BRepFilletAPI_LaidShape& theLaid, const LayType& theLay)
+{
+  try
+  {
+    OCC_CATCH_SIGNALS
+    if (theLay())
+    {
+      return true;
+    }
+  }
+  catch (const Standard_Failure&)
+  {
+  }
+  theLaid.Clear();
+  return false;
+}
+
 //=================================================================================================
 
 BRepFilletAPI_MakeFillet::BRepFilletAPI_MakeFillet(const TopoDS_Shape&      S,
@@ -1650,19 +1670,9 @@ static bool LaidAsALip(const TopoDS_Shape&      theBody,
                        const double             theR,
                        BRepFilletAPI_LaidShape& theLaid)
 {
-  try
-  {
-    OCC_CATCH_SIGNALS
-    if (BRepFilletAPI_LipKeptOnItsEdge::Lay(theBody, theSpine, theR, theLaid))
-    {
-      return true;
-    }
-  }
-  catch (const Standard_Failure&)
-  {
-  }
-  theLaid.Clear();
-  return false;
+  return LaidOrNothing(theLaid, [&] {
+    return BRepFilletAPI_LipKeptOnItsEdge::Lay(theBody, theSpine, theR, theLaid);
+  });
 }
 
 //! Whether a contour of theBuilder is a fillet of two legs: the ways of laying a rounding other
@@ -1721,7 +1731,7 @@ void BRepFilletAPI_MakeFillet::BuildLaid(const Message_ProgressRange& theRange)
     return;
   }
   // the walk, and the build kept on the surface where it is refused rolled on the edge
-  Message_ProgressScope aWork(theRange, "Fillet", 4);
+  Message_ProgressScope aWork(theRange, "Fillet", 5);
   myBuilder.Compute(aWork.Next());
   // done with no face made, or with a contour left standing, is not done (BRepFilletAPI_MadeAFace,
   // BRepFilletAPI_TookEveryContour)
@@ -1756,16 +1766,7 @@ void BRepFilletAPI_MakeFillet::BuildLaid(const Message_ProgressRange& theRange)
     // fill laid directly
     // a fault of the kernel in the parts or in their join leaves the refusal of the walk standing
     const auto isComposed = [this](const Message_ProgressRange& theOfRidges) {
-      try
-      {
-        OCC_CATCH_SIGNALS
-        return ComposeAcrossTheRidges(theOfRidges);
-      }
-      catch (const Standard_Failure&)
-      {
-        myLaid.Clear();
-        return false;
-      }
+      return LaidOrNothing(myLaid, [&] { return ComposeAcrossTheRidges(theOfRidges); });
     };
     // ROUNDINGS MEETING IN A RIDGE WHOSE ENDS NO ONE FACE CLOSES are built apart and joined: two
     // ribs 10 long on a plate of 20, 3 apart, their feet R2 each, add 16.957816 mm^3 - the section
@@ -1781,6 +1782,14 @@ void BRepFilletAPI_MakeFillet::BuildLaid(const Message_ProgressRange& theRange)
       TakeTheLaid();
       return;
     }
+  }
+  // the edges at the ends cut in two are joined before the rounding is taken off its edge
+  const WalkCame aCame = isDone ? WalkCame::Done : WalkCame::Refused;
+  if (!IsStopped() && myLaysOtherwise == LaysOtherwise::Yes
+      && LaidOrNothing(myLaid, [&] { return LayWithCutEdgesJoined(aCame, aWork.Next()); }))
+  {
+    TakeTheLaid();
+    return;
   }
   if (!isDone && !IsStopped() && myLaysOtherwise == LaysOtherwise::Yes
       && LayOnSurfaceWhereTheEdgeCannot(aWork.Next()))
@@ -1851,22 +1860,13 @@ bool BRepFilletAPI_MakeFillet::LayOnSurfaceWhereTheEdgeCannot(const Message_Prog
   // kept on its surface after it was refused rolled on its edge, built from the start)
   BRepFilletAPI_MakeFillet aPart(myBody, GetFilletShape());
   CopyInto(aPart, NCollection_Map<int>(), anOnSurface);
-  aPart.Build(theRange);
-  if (aPart.IsStopped())
-  {
-    myStoppedLaying = true;
-  }
-  if (!aPart.IsDone())
+  if (!LayFrom(aPart, theRange, occ::handle<BRepTools_History>()))
   {
     return false;
   }
-  TakeLaid(aPart);
-  for (int anIC = 1; anIC <= NbContours(); ++anIC)
+  for (NCollection_Map<int>::Iterator anIt(anOnSurface); anIt.More(); anIt.Next())
   {
-    if (anOnSurface.Contains(anIC) || aPart.IsLaidOnSurface(aPart.Contour(Edge(anIC, 1))))
-    {
-      myLaidOnSurface.Add(anIC);
-    }
+    myLaidOnSurface.Add(anIt.Key());
   }
   return true;
 }
@@ -1885,16 +1885,27 @@ void BRepFilletAPI_MakeFillet::TakeTheLaid()
 
 //=================================================================================================
 
-void BRepFilletAPI_MakeFillet::TakeLaid(BRepFilletAPI_MakeFillet& thePart)
+//! The one shape theShape stands for in the body theOntoPart leads to: its image, or itself.
+static TopoDS_Shape ImageOnto(const TopoDS_Shape&                   theShape,
+                              const occ::handle<BRepTools_History>& theOntoPart)
+{
+  return theOntoPart.IsNull() || theOntoPart->Modified(theShape).IsEmpty()
+           ? theShape
+           : theOntoPart->Modified(theShape).First();
+}
+
+void BRepFilletAPI_MakeFillet::TakeLaid(BRepFilletAPI_MakeFillet&             thePart,
+                                        const occ::handle<BRepTools_History>& theOntoPart)
 {
   BRepFilletAPI_LaidShape aLaid;
   aLaid.Lay(thePart.Shape());
   for (TopExp_Explorer anExp(myBody, TopAbs_FACE); anExp.More(); anExp.Next())
   {
-    NCollection_List<TopoDS_Shape> anImages = thePart.Modified(anExp.Current());
-    if (anImages.IsEmpty() && !thePart.IsDeleted(anExp.Current()))
+    const TopoDS_Shape             aFace    = ImageOnto(anExp.Current(), theOntoPart);
+    NCollection_List<TopoDS_Shape> anImages = thePart.Modified(aFace);
+    if (anImages.IsEmpty() && !thePart.IsDeleted(aFace))
     {
-      anImages.Append(anExp.Current());
+      anImages.Append(aFace);
     }
     aLaid.Bind(anExp.Current(), anImages);
   }
@@ -1907,7 +1918,8 @@ void BRepFilletAPI_MakeFillet::TakeLaid(BRepFilletAPI_MakeFillet& thePart)
       {
         continue;
       }
-      const NCollection_List<TopoDS_Shape> aGenerated = thePart.Generated(anExp.Current());
+      const NCollection_List<TopoDS_Shape> aGenerated =
+        thePart.Generated(ImageOnto(anExp.Current(), theOntoPart));
       if (!aGenerated.IsEmpty())
       {
         aLaid.Bind(anExp.Current(), aGenerated);
@@ -1949,19 +1961,31 @@ bool BRepFilletAPI_MakeFillet::WalkAsItEndsWhereRunningOffFails(
   BRepFilletAPI_MakeFillet aPart(myBody, GetFilletShape());
   CopyInto(aPart, NCollection_Map<int>(), NCollection_Map<int>());
   aPart.myBuilder.SetRunOff(ChFi3d_RunOff::AsTheWalkEnds);
-  aPart.Build(theRange);
-  if (aPart.IsStopped())
+  return LayFrom(aPart, theRange, occ::handle<BRepTools_History>());
+}
+
+//=================================================================================================
+
+bool BRepFilletAPI_MakeFillet::LayFrom(BRepFilletAPI_MakeFillet&             thePart,
+                                       const Message_ProgressRange&          theRange,
+                                       const occ::handle<BRepTools_History>& theOntoPart)
+{
+  // the edges cut in two are joined by the build asked for alone, not once more in its parts
+  thePart.myCutEdges = CutEdges::LeftAsTheyAre;
+  thePart.Build(theRange);
+  if (thePart.IsStopped())
   {
     myStoppedLaying = true;
   }
-  if (!aPart.IsDone())
+  if (!thePart.IsDone())
   {
     return false;
   }
-  TakeLaid(aPart);
+  TakeLaid(thePart, theOntoPart);
   for (int anIC = 1; anIC <= NbContours(); ++anIC)
   {
-    if (aPart.IsLaidOnSurface(aPart.Contour(Edge(anIC, 1))))
+    const TopoDS_Edge anEdge = TopoDS::Edge(ImageOnto(Edge(anIC, 1), theOntoPart));
+    if (thePart.IsLaidOnSurface(thePart.Contour(anEdge)))
     {
       myLaidOnSurface.Add(anIC);
     }
@@ -1971,9 +1995,91 @@ bool BRepFilletAPI_MakeFillet::WalkAsItEndsWhereRunningOffFails(
 
 //=================================================================================================
 
-void BRepFilletAPI_MakeFillet::CopyInto(BRepFilletAPI_MakeFillet&   thePart,
-                                        const NCollection_Map<int>& theLeft,
-                                        const NCollection_Map<int>& theOnSurface)
+bool BRepFilletAPI_MakeFillet::LayWithCutEdgesJoined(const WalkCame               theWalk,
+                                                     const Message_ProgressRange& theRange)
+{
+  if (myCutEdges == CutEdges::LeftAsTheyAre)
+  {
+    return false;
+  }
+  for (int anIC = 1; anIC <= NbContours(); ++anIC)
+  {
+    if (!IsConstant(anIC))
+    {
+      return false;
+    }
+  }
+  // the vertices from each end of a contour on that hold two of its edges and no other: the ones an
+  // edge can be cut in two at
+  NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>
+    aV2E;
+  TopExp::MapShapesAndUniqueAncestors(myBody, TopAbs_VERTEX, TopAbs_EDGE, aV2E);
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aCuts;
+  for (int anIC = 1; anIC <= NbContours(); ++anIC)
+  {
+    const int aNb = NbEdges(anIC);
+    if (Closed(anIC))
+    {
+      continue;
+    }
+    const auto addCuts = [&](const int theEnd, const int theStep) {
+      for (int J = theEnd; J + theStep >= 1 && J + theStep <= aNb; J += theStep)
+      {
+        TopoDS_Vertex aShared;
+        if (!TopExp::CommonVertex(Edge(anIC, J), Edge(anIC, J + theStep), aShared)
+            || !aV2E.Contains(aShared) || aV2E.FindFromKey(aShared).Extent() != 2)
+        {
+          return;
+        }
+        aCuts.Add(aShared);
+      }
+    };
+    addCuts(1, 1);
+    addCuts(aNb, -1);
+  }
+  if (aCuts.IsEmpty())
+  {
+    return false;
+  }
+  if (theWalk == WalkCame::Done && BRepCheck_Analyzer(myBuilder.Shape()).IsValid())
+  {
+    return false;
+  }
+  // two edges of one line or circle are joined there, others are not; every other vertex of the
+  // body is kept
+  ShapeUpgrade_UnifySameDomain aJoin(myBody, true, false, false);
+  for (int i = 1; i <= aV2E.Extent(); ++i)
+  {
+    if (!aCuts.Contains(aV2E.FindKey(i)))
+    {
+      aJoin.KeepShape(aV2E.FindKey(i));
+    }
+  }
+  aJoin.Build();
+  if (aJoin.Shape().IsNull() || !aJoin.History()->HasModified())
+  {
+    return false;
+  }
+  BRepFilletAPI_MakeFillet aPart(aJoin.Shape(), GetFilletShape());
+  CopyInto(aPart, NCollection_Map<int>(), NCollection_Map<int>(), aJoin.History());
+  if (aPart.NbContours() != NbContours() || !LayFrom(aPart, theRange, aJoin.History()))
+  {
+    return false;
+  }
+  if (!BRepCheck_Analyzer(myLaid.Shape()).IsValid())
+  {
+    myLaidOnSurface.Clear();
+    return false;
+  }
+  return true;
+}
+
+//=================================================================================================
+
+void BRepFilletAPI_MakeFillet::CopyInto(BRepFilletAPI_MakeFillet&             thePart,
+                                        const NCollection_Map<int>&           theLeft,
+                                        const NCollection_Map<int>&           theOnSurface,
+                                        const occ::handle<BRepTools_History>& theOntoPart)
 {
   thePart.SetTangentPropagation(myBuilder.TangentPropagation());
   thePart.SetOverflow(myBuilder.Overflow());
@@ -2005,13 +2111,14 @@ void BRepFilletAPI_MakeFillet::CopyInto(BRepFilletAPI_MakeFillet&   thePart,
       theOnSurface.Contains(IC) ? ChFi3d_KeepSurface : myBuilder.OverflowOf(myBuilder.Value(IC));
     for (int J = 1; J <= NbEdges(IC); ++J)
     {
-      thePart.Add(Radius(IC), Edge(IC, J));
-      thePart.SetOverflow(Edge(IC, J), anOverflow);
+      const TopoDS_Edge anEdge = TopoDS::Edge(ImageOnto(Edge(IC, J), theOntoPart));
+      thePart.Add(Radius(IC), anEdge);
+      thePart.SetOverflow(anEdge, anOverflow);
     }
     // the section of the contour, a conic or of curvature continuous, as asked
     const occ::handle<ChFiDS_FilSpine> aSpine =
       occ::down_cast<ChFiDS_FilSpine>(myBuilder.Value(IC));
-    const int aPartIC = thePart.Contour(Edge(IC, 1));
+    const int aPartIC = thePart.Contour(TopoDS::Edge(ImageOnto(Edge(IC, 1), theOntoPart)));
     if (!aSpine.IsNull() && aPartIC > 0)
     {
       thePart.SetSection(aSpine->Section(), aPartIC);

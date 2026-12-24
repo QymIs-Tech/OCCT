@@ -2161,6 +2161,23 @@ TopoDS_Face ChFi3d_Builder::RunOutSide(const occ::handle<ChFiDS_Spine>& theSpine
     const TopoDS_Face aFirst = TopoDS::Face(myEFMap(anEdge).First());
     const TopoDS_Face aLast  = TopoDS::Face(myEFMap(anEdge).Last());
     aSide                    = ChFi3d_TangentAtTheEnd(myEFMap, anEnd, aFirst, aLast);
+    // where the side and the other support meet concave there is no edge to roll on: the side
+    // stands in the way of the rounding and cuts it. The rounding R2 of an edge is that side of the
+    // edge next to it across a reentrant corner; rolled on, the next edge at R1.999 took
+    // 39.934 mm^3 off where the two edges rounded at once take 40.64 mm^3.
+    // The support the side is tangent to is no such one: tangent within some degrees, the edge
+    // between them is concave or convex by its lean alone
+    for (const TopoDS_Face& aSupport : {aFirst, aLast})
+    {
+      const TopoDS_Edge aMeet =
+        aSide.IsNull() ? TopoDS_Edge() : ChFi3d_EdgeOfBoth(myEFMap, aSide, aSupport, anEnd);
+      if (!aMeet.IsNull() && !ChFi3d::IsTangentFaces(aMeet, aSide, aSupport)
+          && ChFi3d::DefineConnectType(aMeet, aSide, aSupport, Precision::Angular(), false)
+               == ChFiDS_Concave)
+      {
+        aSide = TopoDS_Face();
+      }
+    }
     // a side tangent within the angular tolerance of the tangency test (some 6 deg) narrows the
     // end section at the vertex to sqrt 2 R sin a: it pinches to a point only under
     // PINCHED_AT_THE_VERTEX, past that it is cut at its fold like a slanted side
