@@ -1317,8 +1317,16 @@ TEST(BRepOffsetAPI_MakeThickSolidTest, ASheetThickenedToEitherSideIsASolid)
   for (const double aThickness : {1.0, -1.0})
   {
     SCOPED_TRACE(testing::Message() << "the thickness " << aThickness);
-    BRepOffset_MakeOffset
-      aMaker(aSheet, aThickness, 1.e-3, BRepOffset_Skin, false, false, GeomAbs_Intersection, true);
+    BRepOffset_MakeOffset aMaker;
+    aMaker.Initialize(aSheet,
+                      aThickness,
+                      1.e-3,
+                      BRepOffset_Skin,
+                      false,
+                      false,
+                      GeomAbs_Intersection,
+                      true);
+    aMaker.MakeThickSolid();
     ASSERT_TRUE(aMaker.IsDone()) << "error " << aMaker.Error();
     EXPECT_TRUE(BRepCheck_Analyzer(aMaker.Shape()).IsValid());
     EXPECT_NEAR(VolumeOf(aMaker.Shape()), 200.0, 1.e-6);
