@@ -28,6 +28,7 @@
 #include <TopTools_ShapeMapHasher.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <BRepOffset_Analyse.hxx>
+#include <BRepOffset_CapParts.hxx>
 #include <BRepAlgo_Image.hxx>
 #include <NCollection_List.hxx>
 #include <BRepOffset_Error.hxx>
@@ -36,6 +37,7 @@
 #include <BRepOffset_Offset.hxx>
 #include <NCollection_DataMap.hxx>
 #include <NCollection_Array1.hxx>
+#include <NCollection_DynamicArray.hxx>
 
 #include <Message_ProgressRange.hxx>
 class BRepAlgo_AsDes;
@@ -150,6 +152,16 @@ protected:
                                        NCollection_Array1<double>& theSteps) const;
 
 private:
+  //! Builds the thick solid of the shape as one body, its caps trimming the walls from one side.
+  Standard_EXPORT void makeThickSolidOfWhole(const Message_ProgressRange& theRange);
+
+  //! Builds the thick solid of a body with caps of rising edges (BRepOffset_CapParts): of each part
+  //! of it, the walls of the parts fused.
+  //! @return False if the walls are not built; nothing of the algorithm is changed then.
+  Standard_EXPORT bool makeThickSolidOfParts(
+    const NCollection_DynamicArray<BRepOffset_CapParts::Group>& theGroups,
+    const Message_ProgressRange&                                theRange);
+
   //! Check if shape consists of only planar faces
   //! If <myIsLinearizationAllowed> is TRUE, try to approximate images of faces
   //! by planar faces
@@ -290,6 +302,9 @@ private:
   NCollection_DataMap<TopoDS_Shape, TopoDS_Shape, TopTools_ShapeMapHasher> myFacePlanfaceMap;
   NCollection_List<TopoDS_Shape>                                           myGenerated;
   NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>                   myResMap;
+  //! what the faces, edges and vertices of the shape became where the walls were built by parts
+  NCollection_DataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>
+    myModifiedByParts;
 };
 
 #endif // _BRepOffset_MakeOffset_HeaderFile

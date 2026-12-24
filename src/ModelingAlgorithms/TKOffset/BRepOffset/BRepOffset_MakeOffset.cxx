@@ -28,7 +28,18 @@
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Curve2d.hxx>
 #include <BRepAlgo_AsDes.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
+#include <BOPTools_AlgoTools3D.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <gp_Lin.hxx>
+#include <gp_Pln.hxx>
+#include <Bnd_Box.hxx>
+#include <NCollection_UBTree.hxx>
+#include <NCollection_UBTreeFiller.hxx>
+#include <BRepBndLib.hxx>
+#include <IntTools_Context.hxx>
+#include <BRepLProp_SLProps.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
 #include <NCollection_IndexedDataMap.hxx>
 #include <ChFi3d.hxx>
 #include <BRepCheck_Edge.hxx>
@@ -44,6 +55,7 @@
 #include <TopTools_ShapeMapHasher.hxx>
 #include <NCollection_Map.hxx>
 #include <NCollection_DataMap.hxx>
+#include <BRepOffset_CapParts.hxx>
 #include <BRepOffset_Inter2d.hxx>
 #include <BRepOffset_Inter3d.hxx>
 #include <BRepOffset_MakeOffset.hxx>
@@ -81,9 +93,12 @@
 #include <gp_Cone.hxx>
 #include <gp_Pnt.hxx>
 #include <GProp_GProps.hxx>
+#include <IntCurvesFace_Intersector.hxx>
 #include <IntTools_FClass2d.hxx>
 #include <Precision.hxx>
+#include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <Standard_ConstructionError.hxx>
+#include <Standard_ErrorHandler.hxx>
 #include <Standard_NotImplemented.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
@@ -104,10 +119,15 @@
 #include <BOPAlgo_MakerVolume.hxx>
 #include <BOPTools_AlgoTools.hxx>
 
+#include <algorithm>
 #include <cstdio>
+#include <memory>
+#include <vector>
 // POP for NT
 #ifdef OCCT_DEBUG
   #include <OSD_Chronometer.hxx>
+  #include <memory>
+  #include <vector>
 // #define DEB_VERB
 bool                   AffichInt2d = false;
 bool                   AffichOffC  = false;
@@ -693,6 +713,7 @@ void BRepOffset_MakeOffset::Clear()
   myDone = false;
   myGenerated.Clear();
   myResMap.Clear();
+  myModifiedByParts.Clear();
 }
 
 //=================================================================================================
@@ -768,81 +789,31 @@ static bool IsConnectedShell(const TopoDS_Shape& S)
 
 //=================================================================================================
 
-//! THE CAPS THE OFFSET COMES AT FROM INSIDE: the caps of theCaps joined along edges they share are
-//! one group, and a group takes one side - by the sign of theOffset (inward for a wall going in)
-//! where its edges with the rest of theShape are mostly convex, the other way where they are mostly
-//! concave (the bottom of a pocket opened by an outward wall). Edges between two caps do not vote.
-//! theShape still holds the caps.
+//! THE CAPS THE OFFSET COMES AT FROM INSIDE: a group of caps joined along edges they share takes
+//! one side - by the sign of theOffset (inward for a wall going in) where its edges with the rest
+//! of theShape are mostly convex, the other way where they are mostly concave (the bottom of a
+//! pocket opened by an outward wall). Edges between two caps do not vote. theShape still holds the
+//! caps.
 static NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> CapsInside(
   const TopoDS_Shape&                                                  theShape,
   const NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>& theCaps,
   const double                                                         theOffset)
 {
-  NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher> anEF;
-  TopExp::MapShapesAndAncestors(theShape, TopAbs_EDGE, TopAbs_FACE, anEF);
   NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> anInside;
-  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aGrouped;
-  for (int i = 1; i <= theCaps.Extent(); ++i)
+  const bool                                             anInward = theOffset < 0.;
+  for (const BRepOffset_CapParts::Group& aGroup : BRepOffset_CapParts::Groups(theShape, theCaps))
   {
-    if (aGrouped.Contains(theCaps(i)))
+    if (aGroup.NbConcave > aGroup.NbConvex ? anInward : !anInward)
     {
       continue;
     }
-    // the group of caps joined to this one, grown as a wave, and the vote of its edges to the part
-    NCollection_List<TopoDS_Shape> aGroup;
-    NCollection_List<TopoDS_Shape> aWave;
-    aWave.Append(theCaps(i));
-    aGrouped.Add(theCaps(i));
-    int aConvex = 0, aConcave = 0;
-    while (!aWave.IsEmpty())
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(aGroup.Caps); anIt.More(); anIt.Next())
     {
-      const TopoDS_Face aCap = TopoDS::Face(aWave.First());
-      aWave.RemoveFirst();
-      aGroup.Append(aCap);
-      for (TopExp_Explorer anExp(aCap, TopAbs_EDGE); anExp.More(); anExp.Next())
-      {
-        const TopoDS_Edge&                    anEdge = TopoDS::Edge(anExp.Current());
-        const NCollection_List<TopoDS_Shape>* aFaces = anEF.Seek(anEdge);
-        if (aFaces == nullptr || aFaces->Extent() != 2 || BRep_Tool::Degenerated(anEdge))
-        {
-          continue;
-        }
-        const TopoDS_Shape& aBeyond = aFaces->First().IsSame(aCap) ? aFaces->Last() : aFaces->First();
-        if (theCaps.Contains(aBeyond))
-        {
-          if (aGrouped.Add(aBeyond))
-          {
-            aWave.Append(aBeyond);
-          }
-          continue;
-        }
-        switch (ChFi3d::DefineConnectType(anEdge, aCap, TopoDS::Face(aBeyond), Precision::Angular(), false))
-        {
-          case ChFiDS_Convex:
-            ++aConvex;
-            break;
-          case ChFiDS_Concave:
-            ++aConcave;
-            break;
-          default:
-            break;
-        }
-      }
-    }
-    const bool anInward = theOffset < 0.;
-    if (aConcave > aConvex ? !anInward : anInward)
-    {
-      for (NCollection_List<TopoDS_Shape>::Iterator anIt(aGroup); anIt.More(); anIt.Next())
-      {
-        anInside.Add(anIt.Value());
-      }
+      anInside.Add(anIt.Value());
     }
   }
   return anInside;
 }
-
-//=================================================================================================
-
 
 //=================================================================================================
 
@@ -1178,7 +1149,951 @@ void BRepOffset_MakeOffset::MakeOffsetShape(const Message_ProgressRange& theRang
 
 //=================================================================================================
 
+//! Whether the walls <theMaker> made going into the body <theBody> miss a face they need: a face of
+//! the body beside the caps <theCaps> has no offset face, though the middle of it moved by the
+//! offset is in the body and no other face beside the caps is nearer to that point. A face with
+//! its offset past the walls of other faces is rightly without one.
+static bool lacksWall(
+  BRepOffset_MakeOffset&                                                    theMaker,
+  const TopoDS_Shape&                                                       theBody,
+  const NCollection_List<TopoDS_Shape>&                                     theCaps,
+  const NCollection_DataMap<TopoDS_Shape, double, TopTools_ShapeMapHasher>& theOffsets,
+  const double                                                              theOffset)
+{
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aCaps;
+  for (NCollection_List<TopoDS_Shape>::Iterator anIt(theCaps); anIt.More(); anIt.Next())
+  {
+    aCaps.Add(anIt.Value());
+  }
+  for (TopExp_Explorer anExp(theBody, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    const TopoDS_Face& aFace    = TopoDS::Face(anExp.Current());
+    const double*      anOwn    = theOffsets.Seek(aFace);
+    const double       anOffset = anOwn != nullptr ? *anOwn : theOffset;
+    if (anOffset >= 0.0 || aCaps.Contains(aFace) || !theMaker.Generated(aFace).IsEmpty())
+    {
+      continue;
+    }
+    gp_Pnt   aMiddle;
+    gp_Pnt2d aUV;
+    if (BOPTools_AlgoTools3D::PointInFace(aFace, aMiddle, aUV, new IntTools_Context) != 0)
+    {
+      continue;
+    }
+    const BRepAdaptor_Surface aSurface(aFace, false);
+    BRepLProp_SLProps         aProps(aSurface, aUV.X(), aUV.Y(), 1, Precision::Confusion());
+    if (!aProps.IsNormalDefined())
+    {
+      continue;
+    }
+    gp_Vec aMove(aProps.Normal());
+    aMove *= aFace.Orientation() == TopAbs_REVERSED ? -anOffset : anOffset;
+    const gp_Pnt aMoved = aMiddle.Translated(aMove);
+    if (BRepClass3d_SolidClassifier(theBody, aMoved, Precision::Confusion()).State() != TopAbs_IN)
+    {
+      continue;
+    }
+    const TopoDS_Vertex aPoint = BRepLib_MakeVertex(aMoved);
+    bool                isFree = true;
+    for (TopExp_Explorer aNear(theBody, TopAbs_FACE); aNear.More() && isFree; aNear.Next())
+    {
+      if (aCaps.Contains(aNear.Current()))
+      {
+        continue;
+      }
+      const double* aNearOwn = theOffsets.Seek(aNear.Current());
+      const double  aGap     = std::abs(aNearOwn != nullptr ? *aNearOwn : theOffset);
+      Bnd_Box       aBox;
+      BRepBndLib::Add(aNear.Current(), aBox, false);
+      aBox.Enlarge(aGap);
+      if (aBox.IsOut(aMoved))
+      {
+        continue;
+      }
+      const BRepExtrema_DistShapeShape aDist(aPoint, aNear.Current());
+      isFree = aDist.IsDone() && aDist.Value() >= aGap - Precision::Confusion();
+    }
+    if (isFree)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+//=================================================================================================
+
+//! The faces of a shape, found by their boxes and crossed by lines. The boxes stand in a tree and
+//! the intersector of a face is made at the first line that comes near it, so a probe costs the
+//! faces around it and not all the faces of the shape.
+class FacesByBoxes
+{
+public:
+  //! Adds a face, its box widened by <theGap>.
+  void Add(const TopoDS_Face& theFace, const double theGap)
+  {
+    Bnd_Box aBox;
+    BRepBndLib::Add(theFace, aBox, false);
+    aBox.Enlarge(theGap + Precision::Confusion());
+    myFiller.Add(static_cast<int>(myFaces.size()), aBox);
+    myFaces.push_back({theFace, {}});
+  }
+
+  //! Lays the faces added in the tree.
+  void Fill() { myFiller.Fill(); }
+
+  const TopoDS_Face& Face(const int theIndex) const { return myFaces[theIndex].Face; }
+
+  //! The faces whose boxes hold the point or are crossed by the line <theWhat>.
+  template <class What>
+  std::vector<int> Around(const What& theWhat) const
+  {
+    struct Selector : public NCollection_UBTree<int, Bnd_Box>::Selector
+    {
+      Selector(const What& theOne)
+          : myWhat(theOne)
+      {
+      }
+
+      bool Reject(const Bnd_Box& theBox) const override { return theBox.IsOut(myWhat); }
+
+      bool Accept(const int& theIndex) override
+      {
+        Found.push_back(theIndex);
+        return true;
+      }
+
+      const What&      myWhat;
+      std::vector<int> Found;
+    };
+
+    Selector aSelector(theWhat);
+    myTree.Select(aSelector);
+    return aSelector.Found;
+  }
+
+  IntCurvesFace_Intersector& Intersector(const int theIndex)
+  {
+    occ::handle<IntCurvesFace_Intersector>& anOwn = myFaces[theIndex].Crossed;
+    if (anOwn.IsNull())
+    {
+      anOwn = new IntCurvesFace_Intersector(myFaces[theIndex].Face, Precision::Confusion());
+    }
+    return *anOwn;
+  }
+
+private:
+  struct Item
+  {
+    TopoDS_Face                            Face;
+    occ::handle<IntCurvesFace_Intersector> Crossed;
+  };
+
+  std::vector<Item>                      myFaces;
+  NCollection_UBTree<int, Bnd_Box>       myTree;
+  NCollection_UBTreeFiller<int, Bnd_Box> myFiller{myTree};
+};
+
+//=================================================================================================
+
+//! The states of the points of a line against the solids of a shape. The line is crossed with the
+//! shape once for all of its points. Where the crossings do not go in and out in turn - the line
+//! runs through an edge or touches a face - each point is classified by itself.
+class StatesAlongLine
+{
+public:
+  explicit StatesAlongLine(const TopoDS_Shape& theShape)
+      : myShape(theShape)
+  {
+    for (TopExp_Explorer anExp(theShape, TopAbs_FACE); anExp.More(); anExp.Next())
+    {
+      myFaces.Add(TopoDS::Face(anExp.Current()), 0.0);
+    }
+    myFaces.Fill();
+  }
+
+  void SetLine(const gp_Lin& theLine)
+  {
+    myLine    = theLine;
+    myIsClear = true;
+    myCrossings.clear();
+    for (const int anIndex : myFaces.Around(theLine))
+    {
+      IntCurvesFace_Intersector& aFace = myFaces.Intersector(anIndex);
+      aFace.Perform(theLine, -RealLast(), RealLast());
+      myIsClear = myIsClear && aFace.IsDone();
+      for (int i = 1; aFace.IsDone() && i <= aFace.NbPnt(); ++i)
+      {
+        const IntCurveSurface_TransitionOnCurve aWay = aFace.Transition(i);
+        myIsClear = myIsClear && aFace.State(i) == TopAbs_IN && aWay != IntCurveSurface_Tangent;
+        myCrossings.push_back({aFace.WParameter(i), aWay == IntCurveSurface_In});
+      }
+    }
+    std::sort(myCrossings.begin(),
+              myCrossings.end(),
+              [](const Crossing& theOne, const Crossing& theOther) {
+                return theOne.Parameter < theOther.Parameter;
+              });
+    for (size_t i = 0; i < myCrossings.size(); ++i)
+    {
+      myIsClear = myIsClear && myCrossings[i].IsIn == (i % 2 == 0);
+    }
+    myIsClear = myIsClear && myCrossings.size() % 2 == 0;
+  }
+
+  //! The parameter of the first crossing past <theParameter>, or it where there is none.
+  double Next(const double theParameter) const
+  {
+    for (const Crossing& aCrossing : myCrossings)
+    {
+      if (aCrossing.Parameter > theParameter)
+      {
+        return aCrossing.Parameter;
+      }
+    }
+    return theParameter;
+  }
+
+  TopAbs_State State(const double theParameter)
+  {
+    if (!myIsClear)
+    {
+      return classified(ElCLib::Value(theParameter, myLine));
+    }
+    bool isIn = false;
+    for (const Crossing& aCrossing : myCrossings)
+    {
+      if (std::abs(aCrossing.Parameter - theParameter) <= Precision::Confusion())
+      {
+        return TopAbs_ON;
+      }
+      if (aCrossing.Parameter > theParameter)
+      {
+        break;
+      }
+      isIn = aCrossing.IsIn;
+    }
+    return isIn ? TopAbs_IN : TopAbs_OUT;
+  }
+
+private:
+  struct Crossing
+  {
+    double Parameter;
+    bool   IsIn;
+  };
+
+  TopAbs_State classified(const gp_Pnt& thePoint)
+  {
+    if (mySolids.empty())
+    {
+      for (TopExp_Explorer anExp(myShape, TopAbs_SOLID); anExp.More(); anExp.Next())
+      {
+        mySolids.push_back(std::make_unique<BRepClass3d_SolidClassifier>(anExp.Current()));
+      }
+    }
+    for (const std::unique_ptr<BRepClass3d_SolidClassifier>& aSolid : mySolids)
+    {
+      aSolid->Perform(thePoint, Precision::Confusion());
+      if (aSolid->State() != TopAbs_OUT)
+      {
+        return aSolid->State();
+      }
+    }
+    return TopAbs_OUT;
+  }
+
+  TopoDS_Shape                                              myShape;
+  FacesByBoxes                                              myFaces;
+  gp_Lin                                                    myLine;
+  std::vector<Crossing>                                     myCrossings;
+  bool                                                      myIsClear = true;
+  std::vector<std::unique_ptr<BRepClass3d_SolidClassifier>> mySolids;
+};
+
+//=================================================================================================
+
+//! The normal of <theFace> out of the body at the parameter <theParameter> of its edge <theEdge>.
+//! Returns false where there is none.
+static bool normalAtEdge(const BRepAdaptor_Surface& theSurface,
+                         const Geom2d_Curve&        thePCurve,
+                         const double               theParameter,
+                         gp_Dir&                    theNormal)
+{
+  const gp_Pnt2d    aUV = thePCurve.Value(theParameter);
+  BRepLProp_SLProps aProps(theSurface, aUV.X(), aUV.Y(), 1, Precision::Confusion());
+  if (!aProps.IsNormalDefined())
+  {
+    return false;
+  }
+  theNormal = aProps.Normal();
+  if (theSurface.Face().Orientation() == TopAbs_REVERSED)
+  {
+    theNormal.Reverse();
+  }
+  return true;
+}
+
+//=================================================================================================
+
+//! Whether the wall <theWall> of the body <theBody> is thinner than its offset beside an edge a
+//! face curves up from tangent to its cap (the tangent edges of <theGroups>). The body is probed on
+//! both sides of the surface normal to the cap along the edge, from the cap to the far side of the
+//! body: a point nearer to a face than its offset is of the wall. The opening beside the edge is
+//! left free of the walls of the faces over it, and where the nearest point of a face is on the
+//! outline of a cap the wall has ended in its rim. True is returned too where the check is stopped.
+static bool isThinBesideTangentEdges(
+  const TopoDS_Shape&                                                       theWall,
+  const TopoDS_Shape&                                                       theBody,
+  const NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>&      theCaps,
+  const NCollection_DynamicArray<BRepOffset_CapParts::Group>&               theGroups,
+  const NCollection_DataMap<TopoDS_Shape, double, TopTools_ShapeMapHasher>& theOffsets,
+  const double                                                              theOffset,
+  const Message_ProgressRange&                                              theRange)
+{
+  constexpr double THE_SIDE_STEP = 0.1;  // of the offset, from the surface to the points probed
+  constexpr double THE_HELD_PART = 0.95; // of the offset, the thickness asked for
+  constexpr int    THE_NB_ALONG  = 8;    // the spans the edge is probed at
+  constexpr int    THE_NB_DEEP   = 6;    // the spans the depth of the body is probed at
+
+  int aNbTangent = 0;
+  for (const BRepOffset_CapParts::Group& aGroup : theGroups)
+  {
+    aNbTangent += aGroup.Tangent.Extent();
+  }
+  if (aNbTangent == 0)
+  {
+    return false;
+  }
+  Message_ProgressScope aPS(theRange,
+                            "Measuring the walls beside the caps",
+                            aNbTangent * THE_NB_ALONG);
+
+  FacesByBoxes        aFaces;
+  std::vector<double> aWalled;
+  for (TopExp_Explorer anExp(theBody, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    const double* anOwn    = theOffsets.Seek(anExp.Current());
+    const double  anOffset = anOwn != nullptr ? *anOwn : theOffset;
+    if (!theCaps.Contains(anExp.Current()) && anOffset != 0.0)
+    {
+      aFaces.Add(TopoDS::Face(anExp.Current()), std::abs(anOffset));
+      aWalled.push_back(anOffset);
+    }
+  }
+  aFaces.Fill();
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> anOutlines;
+  for (int i = 1; i <= theCaps.Extent(); ++i)
+  {
+    for (const TopAbs_ShapeEnum aType : {TopAbs_EDGE, TopAbs_VERTEX})
+    {
+      for (TopExp_Explorer anExp(theCaps(i), aType); anExp.More(); anExp.Next())
+      {
+        anOutlines.Add(anExp.Current());
+      }
+    }
+  }
+  StatesAlongLine aBody(theBody), aWall(theWall);
+
+  const auto isOfWall =
+    [&](const gp_Pnt& thePoint, const gp_Pln& theCap, const bool isOpen, const bool isInBody) {
+      for (const int anIndex : aFaces.Around(thePoint))
+      {
+        if ((aWalled[anIndex] < 0.0) != isInBody)
+        {
+          continue;
+        }
+        const BRepExtrema_DistShapeShape aNear(BRepLib_MakeVertex(thePoint).Vertex(),
+                                               aFaces.Face(anIndex));
+        if (!aNear.IsDone() || aNear.Value() > THE_HELD_PART * std::abs(aWalled[anIndex])
+            || (aNear.SupportTypeShape2(1) != BRepExtrema_IsInFace
+                && anOutlines.Contains(aNear.SupportOnShape2(1))))
+        {
+          continue;
+        }
+        const gp_Vec aFromCap(theCap.Location(), aNear.PointOnShape2(1));
+        if (!isOpen || aFromCap.Dot(gp_Vec(theCap.Axis().Direction())) < -Precision::Confusion())
+        {
+          return true;
+        }
+      }
+      return false;
+    };
+
+  const double aSize = std::abs(theOffset);
+  for (const BRepOffset_CapParts::Group& aGroup : theGroups)
+  {
+    NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aTangent;
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(aGroup.Tangent); anIt.More(); anIt.Next())
+    {
+      aTangent.Add(anIt.Value());
+    }
+    for (NCollection_List<TopoDS_Shape>::Iterator aCap(aGroup.Caps); aCap.More(); aCap.Next())
+    {
+      const TopoDS_Face&        aCapFace = TopoDS::Face(aCap.Value());
+      const BRepAdaptor_Surface aSurface(aCapFace, false);
+      for (TopExp_Explorer anExp(aCapFace, TopAbs_EDGE); anExp.More(); anExp.Next())
+      {
+        const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
+        if (!aTangent.Contains(anEdge))
+        {
+          continue;
+        }
+        double                          aFirst = 0.0, aLast = 0.0;
+        const occ::handle<Geom2d_Curve> aPCurve =
+          BRep_Tool::CurveOnSurface(anEdge, aCapFace, aFirst, aLast);
+        if (aPCurve.IsNull())
+        {
+          continue;
+        }
+        const BRepAdaptor_Curve aCurve(anEdge);
+        for (int i = 0; i < THE_NB_ALONG; ++i, aPS.Next())
+        {
+          if (!aPS.More())
+          {
+            return true;
+          }
+          const double aParameter = aFirst + (i + 0.5) / THE_NB_ALONG * (aLast - aFirst);
+          gp_Pnt       aPoint;
+          gp_Vec       anAlong;
+          gp_Dir       anUp;
+          aCurve.D1(aParameter, aPoint, anAlong);
+          if (anAlong.SquareMagnitude() <= gp::Resolution()
+              || !normalAtEdge(aSurface, *aPCurve, aParameter, anUp))
+          {
+            continue;
+          }
+          const gp_Pln aCapPlane(aPoint, anUp);
+          // the cap is on the left of its edge, seen from out of the body
+          gp_Vec aToCap = gp_Vec(anUp).Crossed(anAlong).Normalized() * (THE_SIDE_STEP * aSize);
+          if (anEdge.Orientation() == TopAbs_REVERSED)
+          {
+            aToCap.Reverse();
+          }
+          for (const bool isOpen : {true, false})
+          {
+            const gp_Lin aLine(aPoint.Translated(isOpen ? aToCap : -aToCap), anUp.Reversed());
+            aBody.SetLine(aLine);
+            aWall.SetLine(aLine);
+            const double        aDepth  = aBody.Next(0.1 * aSize);
+            std::vector<double> aDepths = {-0.5 * aSize,
+                                           0.5 * aSize,
+                                           0.9 * aSize,
+                                           aDepth + 0.5 * aSize};
+            for (int j = 0; j < THE_NB_DEEP; ++j)
+            {
+              aDepths.push_back((j + 0.5) / THE_NB_DEEP * aDepth);
+            }
+            for (const double aDeep : aDepths)
+            {
+              const TopAbs_State aState = aBody.State(aDeep);
+              if ((aState == TopAbs_IN || aState == TopAbs_OUT) && aWall.State(aDeep) == TopAbs_OUT
+                  && isOfWall(ElCLib::Value(aDeep, aLine), aCapPlane, isOpen, aState == TopAbs_IN))
+              {
+                return true;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return !aPS.More();
+}
+
+//=================================================================================================
+
+//! Whether the solid <theShape> is built and holds a volume. The shells of an offset past the
+//! curvature of the walls come turned inside out, and the check of the shape finds no fault there.
+static bool isSolidMade(const TopoDS_Shape& theShape)
+{
+  if (!BRepCheck_Analyzer(theShape).IsValid())
+  {
+    return false;
+  }
+  GProp_GProps aProps;
+  BRepGProp::VolumeProperties(theShape, aProps);
+  return aProps.Mass() > 0.0;
+}
+
+//=================================================================================================
+
+//! Adds to <theOfOne> the edges of the fuse <theFuse> met by the faces of one of its walls
+//! <theWalls> only: every other edge is a trace of a cut between two parts.
+static void edgesByWalls(BRepAlgoAPI_Fuse&                                              theFuse,
+                         const NCollection_List<TopoDS_Shape>&                          theWalls,
+                         NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>& theOfOne)
+{
+  NCollection_IndexedDataMap<TopoDS_Shape, NCollection_Map<int>, TopTools_ShapeMapHasher> aWallsOf;
+  int                                                                                     aWall = 0;
+  for (NCollection_List<TopoDS_Shape>::Iterator aWallIt(theWalls); aWallIt.More(); aWallIt.Next())
+  {
+    ++aWall;
+    for (TopExp_Explorer aFaceExp(aWallIt.Value(), TopAbs_FACE); aFaceExp.More(); aFaceExp.Next())
+    {
+      NCollection_List<TopoDS_Shape> anImages = theFuse.Modified(aFaceExp.Current());
+      if (anImages.IsEmpty() && !theFuse.IsDeleted(aFaceExp.Current()))
+      {
+        anImages.Append(aFaceExp.Current());
+      }
+      for (NCollection_List<TopoDS_Shape>::Iterator anIt(anImages); anIt.More(); anIt.Next())
+      {
+        for (TopExp_Explorer anExp(anIt.Value(), TopAbs_EDGE); anExp.More(); anExp.Next())
+        {
+          const TopoDS_Shape& anEdge = anExp.Current();
+          if (!aWallsOf.Contains(anEdge))
+          {
+            aWallsOf.Add(anEdge, NCollection_Map<int>());
+          }
+          aWallsOf.ChangeFromKey(anEdge).Add(aWall);
+        }
+      }
+    }
+  }
+  for (int i = 1; i <= aWallsOf.Extent(); ++i)
+  {
+    if (aWallsOf(i).Extent() == 1)
+    {
+      theOfOne.Add(aWallsOf.FindKey(i));
+    }
+  }
+}
+
+//! Follows <theShape> through <theHistory> and adds what it is there to <theImages>: itself where
+//! the history does not change it, nothing where it is gone.
+static void addImages(const BRepTools_History&                                       theHistory,
+                      const TopoDS_Shape&                                            theShape,
+                      NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>& theImages)
+{
+  const NCollection_List<TopoDS_Shape>& aModified = theHistory.Modified(theShape);
+  if (aModified.IsEmpty() && !theHistory.IsRemoved(theShape))
+  {
+    theImages.Add(theShape);
+  }
+  for (NCollection_List<TopoDS_Shape>::Iterator anIt(aModified); anIt.More(); anIt.Next())
+  {
+    theImages.Add(anIt.Value());
+  }
+}
+
+//=================================================================================================
+
+static void addAll(const NCollection_List<TopoDS_Shape>&                          theShapes,
+                   NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>& theMap)
+{
+  for (NCollection_List<TopoDS_Shape>::Iterator anIt(theShapes); anIt.More(); anIt.Next())
+  {
+    theMap.Add(anIt.Value());
+  }
+}
+
+//=================================================================================================
+
+bool BRepOffset_MakeOffset::makeThickSolidOfParts(
+  const NCollection_DynamicArray<BRepOffset_CapParts::Group>& theGroups,
+  const Message_ProgressRange&                                theRange)
+{
+  Message_ProgressScope aPS(theRange, "Making the thick solid by parts", 5);
+  BRepOffset_CapParts   aCutter;
+  if (!aCutter.Perform(myInitialShape, myOriginalFaces, theGroups, aPS.Next()))
+  {
+    return false;
+  }
+  const NCollection_DynamicArray<BRepOffset_CapParts::Part>& aParts = aCutter.Parts();
+
+  // the walls of each part
+  NCollection_List<TopoDS_Shape>                                     aWalls;
+  NCollection_DataMap<TopoDS_Shape, double, TopTools_ShapeMapHasher> anOffsets;
+  for (NCollection_DataMap<TopoDS_Shape, double, TopTools_ShapeMapHasher>::Iterator anIt(
+         myFaceOffset);
+       anIt.More();
+       anIt.Next())
+  {
+    anOffsets.Bind(anIt.Key(), anIt.Value());
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aPieces, anImages;
+    addImages(*aCutter.History(), anIt.Key(), aPieces);
+    for (int i = 1; i <= aPieces.Extent(); ++i)
+    {
+      for (const BRepOffset_CapParts::Part& aPart : aParts)
+      {
+        addImages(*aPart.History, aPieces(i), anImages);
+      }
+    }
+    for (int i = 1; i <= anImages.Extent(); ++i)
+    {
+      anOffsets.Bind(anImages(i), anIt.Value());
+    }
+  }
+
+  // what the shapes of a part became, from the part as it was cut
+  struct PartHistory
+  {
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> Sources;
+    occ::handle<BRepTools_History>                                History;
+  };
+
+  NCollection_DynamicArray<PartHistory> aByParts;
+  Message_ProgressScope                 aPartsPS(aPS.Next(), nullptr, aParts.Length());
+  for (const BRepOffset_CapParts::Part& aPart : aParts)
+  {
+    BRepOffset_MakeOffset aMaker;
+    aMaker.Initialize(aPart.Body,
+                      myOffset,
+                      myTol,
+                      myMode,
+                      myInter,
+                      mySelfInter,
+                      myJoin,
+                      myThickening,
+                      myRemoveIntEdges);
+    aMaker.AllowLinearization(myIsLinearizationAllowed);
+    aMaker.SetCompleteOnCurved(myIsCompleteOnCurved);
+    for (NCollection_List<TopoDS_Shape>::Iterator aCap(aPart.Caps); aCap.More(); aCap.Next())
+    {
+      aMaker.AddFace(TopoDS::Face(aCap.Value()));
+    }
+    for (TopExp_Explorer anExp(aPart.Body, TopAbs_FACE); anExp.More(); anExp.Next())
+    {
+      if (const double* anOffset = anOffsets.Seek(anExp.Current()))
+      {
+        aMaker.SetOffsetOnFace(TopoDS::Face(anExp.Current()), *anOffset);
+      }
+    }
+    aMaker.makeThickSolidOfWhole(aPartsPS.Next());
+    if (!aMaker.IsDone() || !isSolidMade(aMaker.Shape())
+        || lacksWall(aMaker, aPart.Body, aPart.Caps, anOffsets, myOffset))
+    {
+      return false;
+    }
+    aWalls.Append(aMaker.Shape());
+    PartHistory aByPart;
+    aByPart.History = new BRepTools_History;
+    TopExp::MapShapes(aPart.Source, aByPart.Sources);
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aShapes;
+    TopExp::MapShapes(aPart.Body, aShapes);
+    for (int i = 1; i <= aShapes.Extent(); ++i)
+    {
+      const TopoDS_Shape& aShape = aShapes(i);
+      if (!BRepTools_History::IsSupportedType(aShape) || aShape.ShapeType() == TopAbs_SOLID)
+      {
+        continue;
+      }
+      if (aMaker.IsDeleted(aShape))
+      {
+        aByPart.History->Remove(aShape);
+        continue;
+      }
+      for (NCollection_List<TopoDS_Shape>::Iterator anIt(aMaker.Modified(aShape)); anIt.More();
+           anIt.Next())
+      {
+        aByPart.History->AddModified(aShape, anIt.Value());
+      }
+      for (NCollection_List<TopoDS_Shape>::Iterator anIt(aMaker.Generated(aShape)); anIt.More();
+           anIt.Next())
+      {
+        aByPart.History->AddGenerated(aShape, anIt.Value());
+      }
+    }
+    const occ::handle<BRepTools_History> aFromSource = new BRepTools_History;
+    aFromSource->Merge(aPart.History);
+    aFromSource->Merge(aByPart.History);
+    aByPart.History = aFromSource;
+    aByParts.Append(aByPart);
+  }
+
+  // the walls of the parts together
+  NCollection_List<TopoDS_Shape> aFirst, aRest = aWalls;
+  aFirst.Append(aRest.First());
+  aRest.RemoveFirst();
+  BRepAlgoAPI_Fuse aFuse;
+  aFuse.SetArguments(aFirst);
+  aFuse.SetTools(aRest);
+  aFuse.SetNonDestructive(true);
+  aFuse.Build(aPS.Next());
+  if (!aFuse.IsDone() || aFuse.HasErrors())
+  {
+    return false;
+  }
+
+  // the faces a cut went across made whole again, every other edge kept
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aKept;
+  edgesByWalls(aFuse, aWalls, aKept);
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> anAcross;
+  for (TopExp_Explorer anExp(aFuse.Shape(), TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    if (!aKept.Contains(anExp.Current()))
+    {
+      for (TopoDS_Iterator aVertexIt(anExp.Current()); aVertexIt.More(); aVertexIt.Next())
+      {
+        anAcross.Add(aVertexIt.Value());
+      }
+    }
+  }
+  ShapeUpgrade_UnifySameDomain aUnify(aFuse.Shape(), true, true, false);
+  aUnify.SetSafeInputMode(true);
+  for (int i = 1; i <= aKept.Extent(); ++i)
+  {
+    aUnify.KeepShape(aKept(i));
+  }
+  for (TopExp_Explorer anExp(aFuse.Shape(), TopAbs_VERTEX); anExp.More(); anExp.Next())
+  {
+    if (!anAcross.Contains(anExp.Current()))
+    {
+      aUnify.KeepShape(anExp.Current());
+    }
+  }
+  aUnify.Build();
+
+  TopoDS_Compound                aSolids;
+  NCollection_List<TopoDS_Shape> aSolidList;
+  BRep_Builder                   aBuilder;
+  aBuilder.MakeCompound(aSolids);
+  for (TopExp_Explorer anExp(aUnify.Shape(), TopAbs_SOLID); anExp.More(); anExp.Next())
+  {
+    aBuilder.Add(aSolids, anExp.Current());
+    aSolidList.Append(anExp.Current());
+  }
+  if (aSolidList.IsEmpty() || !isSolidMade(aSolids)
+      || isThinBesideTangentEdges(aSolids,
+                                  myInitialShape,
+                                  myOriginalFaces,
+                                  theGroups,
+                                  myFaceOffset,
+                                  myOffset,
+                                  aPS.Next()))
+  {
+    return false;
+  }
+
+  // the result and its history in the maps the whole solid keeps them in: the images of the faces
+  // stored turned, as they are turned back when asked for
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aResult;
+  TopExp::MapShapes(aSolids, aResult);
+  occ::handle<BRepTools_History> aTogether = new BRepTools_History;
+  aTogether->Merge(aFuse.History());
+  aTogether->Merge(aUnify.History());
+  // the images in the result of a piece left by the cuts: of an edge or a face two parts share,
+  // what either of them made of it, so it is gone only where it is gone from both
+  const auto addOfPiece =
+    [&](const TopoDS_Shape&                                            thePiece,
+        const bool                                                     isMade,
+        NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>& theImages) {
+      for (const PartHistory& aByPart : aByParts)
+      {
+        if (!aByPart.Sources.Contains(thePiece))
+        {
+          continue;
+        }
+        NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aOfWall, aOfResult;
+        if (isMade)
+        {
+          addAll(aByPart.History->Generated(thePiece), aOfWall);
+        }
+        else
+        {
+          addImages(*aByPart.History, thePiece, aOfWall);
+        }
+        for (int i = 1; i <= aOfWall.Extent(); ++i)
+        {
+          addImages(*aTogether, aOfWall(i), aOfResult);
+        }
+        for (int i = 1; i <= aOfResult.Extent(); ++i)
+        {
+          if (aResult.Contains(aOfResult(i)))
+          {
+            theImages.Add(aOfResult(i));
+          }
+        }
+      }
+    };
+
+  const NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aCaps = myOriginalFaces;
+  Clear();
+  myOriginalFaces = aCaps;
+  myFaces         = aCaps;
+  myOffsetShape   = aSolidList.Extent() == 1 ? aSolidList.First() : TopoDS_Shape(aSolids);
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> anInitial;
+  TopExp::MapShapes(myInitialShape, anInitial);
+  for (int i = 1; i <= anInitial.Extent(); ++i)
+  {
+    const TopoDS_Shape& aShape = anInitial(i);
+    if (!BRepTools_History::IsSupportedType(aShape) || aShape.ShapeType() == TopAbs_SOLID)
+    {
+      continue;
+    }
+    const bool                                                    isCap = myFaces.Contains(aShape);
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aPieces, aStanding, anImages;
+    addImages(*aCutter.History(), aShape, aPieces);
+    for (int j = 1; j <= aPieces.Extent(); ++j)
+    {
+      addOfPiece(aPieces(j), false, aStanding);
+      if (!isCap)
+      {
+        addOfPiece(aPieces(j), true, anImages);
+      }
+    }
+    if (isCap)
+    {
+      // the rims a cap leaves come from it and from the cuts made for it
+      anImages = aStanding;
+      for (const BRepOffset_CapParts::Cut& aCut : aCutter.Between())
+      {
+        if (aCut.Cap.IsSame(aShape))
+        {
+          addOfPiece(aCut.Face, false, anImages);
+        }
+      }
+    }
+    else if (aStanding.Extent() > 1 || (aStanding.Extent() == 1 && !aStanding(1).IsSame(aShape)))
+    {
+      NCollection_List<TopoDS_Shape> aKeptShapes;
+      for (int j = 1; j <= aStanding.Extent(); ++j)
+      {
+        aKeptShapes.Append(aStanding(j));
+      }
+      myModifiedByParts.Bind(aShape, aKeptShapes);
+    }
+    NCollection_List<TopoDS_Shape> aFaces, anEdges;
+    for (NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>::Iterator anIt(anImages);
+         anIt.More();
+         anIt.Next())
+    {
+      if (anIt.Value().ShapeType() == TopAbs_FACE)
+      {
+        aFaces.Append(anIt.Value().Reversed());
+      }
+      else
+      {
+        anEdges.Append(anIt.Value());
+      }
+    }
+    if (!aFaces.IsEmpty())
+    {
+      myInitOffsetFace.SetRoot(aShape);
+      myInitOffsetFace.Bind(aShape, aFaces);
+    }
+    if (!anEdges.IsEmpty())
+    {
+      myInitOffsetEdge.SetRoot(aShape);
+      myInitOffsetEdge.Bind(aShape, anEdges);
+    }
+  }
+  myError = BRepOffset_NoError;
+  myDone  = true;
+  return true;
+}
+
+//=================================================================================================
+
 void BRepOffset_MakeOffset::MakeThickSolid(const Message_ProgressRange& theRange)
+{
+  // a cap with the body going down from some of its edges and up from others trims the walls of no
+  // one body; met by intersection, neither does a cap of rising edges only
+  const NCollection_DynamicArray<BRepOffset_CapParts::Group> aGroups =
+    BRepOffset_CapParts::Groups(myInitialShape, myOriginalFaces);
+  bool isMixed = false, isRising = false, isTangent = false;
+  for (const BRepOffset_CapParts::Group& aGroup : aGroups)
+  {
+    isMixed   = isMixed || (!aGroup.Rising.IsEmpty() && aGroup.NbFalling > 0);
+    isRising  = isRising || (!aGroup.Rising.IsEmpty() && myJoin == GeomAbs_Intersection);
+    isTangent = isTangent || !aGroup.Tangent.IsEmpty();
+  }
+  if (!isMixed && !isRising && !isTangent)
+  {
+    makeThickSolidOfWhole(theRange);
+    return;
+  }
+
+  const NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>      aCaps = myOriginalFaces;
+  const NCollection_DataMap<TopoDS_Shape, double, TopTools_ShapeMapHasher> anOffsets = myFaceOffset;
+  const double                                                             anOffset  = myOffset;
+
+  Message_ProgressScope aPS(theRange, nullptr, 2);
+  BRepOffset_Error      aWholeError = BRepOffset_NoError;
+  const auto            isMadeWhole = [&]() {
+    try
+    {
+      OCC_CATCH_SIGNALS
+      Message_ProgressScope aWholePS(aPS.Next(), nullptr, 10);
+      makeThickSolidOfWhole(aWholePS.Next(8));
+      if (!myDone)
+      {
+        aWholeError = myError;
+        return false;
+      }
+      if (!isTangent)
+      {
+        return isSolidMade(myOffsetShape);
+      }
+      NCollection_List<TopoDS_Shape> aCapList;
+      for (int i = 1; i <= aCaps.Extent(); ++i)
+      {
+        aCapList.Append(aCaps(i));
+      }
+      return isSolidMade(myOffsetShape)
+             && !lacksWall(*this, myInitialShape, aCapList, anOffsets, anOffset)
+             && !isThinBesideTangentEdges(myOffsetShape,
+                                          myInitialShape,
+                                          aCaps,
+                                          aGroups,
+                                          anOffsets,
+                                          anOffset,
+                                          aWholePS.Next(2));
+    }
+    catch (Standard_Failure const&)
+    {
+      aWholeError = BRepOffset_UnknownError;
+      return false;
+    }
+  };
+  const auto isMadeOfParts = [&]() {
+    try
+    {
+      OCC_CATCH_SIGNALS
+      return makeThickSolidOfParts(aGroups, aPS.Next());
+    }
+    catch (Standard_Failure const&)
+    {
+      return false;
+    }
+  };
+
+  // beside tangent edges alone the walls of the whole body may stand to their thickness
+  const bool isWholeFirst = !isMixed && !isRising;
+  if (isWholeFirst)
+  {
+    if (isMadeWhole())
+    {
+      return;
+    }
+    Clear();
+    myOriginalFaces = aCaps;
+    myFaceOffset    = anOffsets;
+    myOffset        = anOffset;
+  }
+  if (aPS.More() && isMadeOfParts())
+  {
+    return;
+  }
+  if (aPS.More() && !isMixed && !isWholeFirst && isMadeWhole())
+  {
+    return;
+  }
+  const bool isStopped = !aPS.More();
+  Clear();
+  myOriginalFaces = aCaps;
+  myFaceOffset    = anOffsets;
+  myOffset        = anOffset;
+  // the cause the walls of the whole body were not built for, where they were asked for; walls
+  // built and refused, and those of a cap of rising and falling edges, are refused for the cap
+  myError = isStopped                           ? BRepOffset_UserBreak
+            : aWholeError != BRepOffset_NoError ? aWholeError
+                                                : BRepOffset_MixedConnectivity;
+}
+
+//=================================================================================================
+
+void BRepOffset_MakeOffset::makeThickSolidOfWhole(const Message_ProgressRange& theRange)
 {
   //--------------------------------------------------------------
   // Construction of shell parallel to shell (initial without cap).
@@ -1210,29 +2125,44 @@ void BRepOffset_MakeOffset::MakeThickSolid(const Message_ProgressRange& theRange
       NbF++;
       Glue.Add(exp.Current());
     }
-    bool YaResult = false;
     if (!myOffsetShape.IsNull())
     {
       for (exp.Init(myOffsetShape, TopAbs_FACE); exp.More(); exp.Next())
       {
-        YaResult = true;
         Glue.Add(exp.Current().Reversed());
       }
-#ifdef OCCT_DEBUG
-      if (YaResult == 0)
-      {
-        std::cout << "OffsetShape does not contain a FACES." << std::endl;
-      }
-#endif
     }
-#ifdef OCCT_DEBUG
-    else
-    {
-      std::cout << "OffsetShape is null!" << std::endl;
-    }
-#endif
 
-    if (YaResult == 0)
+    // the images of the caps are no walls: caps closed over themselves again with no face offset
+    // give back the body as it was, and so does a face offset and left out of the result
+    bool                                                   hasImage = false;
+    NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> ofCaps;
+    for (NCollection_List<TopoDS_Shape>::Iterator aRoot(myInitOffsetFace.Roots()); aRoot.More();
+         aRoot.Next())
+    {
+      if (!myInitOffsetFace.HasImage(aRoot.Value()))
+      {
+        continue;
+      }
+      const bool isCap = myFaces.Contains(aRoot.Value());
+      for (const TopoDS_Shape& anImage : myInitOffsetFace.Image(aRoot.Value()))
+      {
+        hasImage = hasImage || !isCap;
+        if (isCap)
+        {
+          ofCaps.Add(anImage);
+        }
+      }
+    }
+    bool hasWall = false;
+    if (hasImage && !myOffsetShape.IsNull())
+    {
+      for (exp.Init(myOffsetShape, TopAbs_FACE); exp.More() && !hasWall; exp.Next())
+      {
+        hasWall = !ofCaps.Contains(exp.Current());
+      }
+    }
+    if (!hasWall)
     {
       myDone  = false;
       myError = BRepOffset_NoOffsetFaces;
@@ -5517,6 +6447,15 @@ const NCollection_List<TopoDS_Shape>& BRepOffset_MakeOffset::Generated(const Top
 const NCollection_List<TopoDS_Shape>& BRepOffset_MakeOffset::Modified(const TopoDS_Shape& theShape)
 {
   myGenerated.Clear();
+
+  if (const NCollection_List<TopoDS_Shape>* anImages = myModifiedByParts.Seek(theShape))
+  {
+    for (NCollection_List<TopoDS_Shape>::Iterator it(*anImages); it.More(); it.Next())
+    {
+      myGenerated.Append(it.Value());
+    }
+    return myGenerated;
+  }
 
   if (theShape.ShapeType() == TopAbs_FACE)
   {

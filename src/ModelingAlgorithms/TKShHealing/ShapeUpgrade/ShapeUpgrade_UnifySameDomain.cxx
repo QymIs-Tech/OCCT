@@ -1902,7 +1902,51 @@ void ShapeUpgrade_UnifySameDomain::UnionPCurves(const NCollection_Sequence<TopoD
       TopoDS_Edge anEdge    = TopoDS::Edge(theChain.Value(i));
       bool        isForward = (anEdge.Orientation() != TopAbs_REVERSED);
 
-      if (anIsSeam && j == 2)
+      // an edge keeps both curves of a seam where the other side of it is gone from the shape (the
+      // wall of a boss below its foot): it is no seam, its curve is of the side it is on. The two
+      // sides of a seam may be of two faces on the surface, so the uses are counted over them all.
+      const TopoDS_Face& aFaceOfSeq = TopoDS::Face(aFaceSeq(j));
+      bool               isOneSided = false;
+      if (BRep_Tool::IsClosed(anEdge, aFaceOfSeq))
+      {
+        TopLoc_Location                  aLocOfSeq;
+        const occ::handle<Geom_Surface>& aSurfOfSeq = BRep_Tool::Surface(aFaceOfSeq, aLocOfSeq);
+        NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aCounted;
+        int                                                    aNbUses = 0;
+        TopAbs_Orientation                                     aSide   = TopAbs_FORWARD;
+        for (NCollection_List<TopoDS_Shape>::Iterator aFaceIt(myEFmap.FindFromKey(anEdge));
+             aFaceIt.More();
+             aFaceIt.Next())
+        {
+          TopoDS_Shape aFace = aFaceIt.Value();
+          if (myFaceNewFace.IsBound(aFace))
+          {
+            aFace = myFaceNewFace(aFace);
+          }
+          TopLoc_Location aLoc;
+          if (!aCounted.Add(aFace) || BRep_Tool::Surface(TopoDS::Face(aFace), aLoc) != aSurfOfSeq
+              || !aLoc.IsEqual(aLocOfSeq))
+          {
+            continue;
+          }
+          for (TopExp_Explorer anExp(aFace.Oriented(TopAbs_FORWARD), TopAbs_EDGE); anExp.More();
+               anExp.Next())
+          {
+            if (anExp.Current().IsSame(anEdge))
+            {
+              ++aNbUses;
+              aSide = anExp.Current().Orientation();
+            }
+          }
+        }
+        isOneSided = aNbUses == 1;
+        if (isOneSided)
+        {
+          anEdge.Orientation(aSide);
+        }
+      }
+
+      if (anIsSeam && j == 2 && !isOneSided)
       { // second pass
         anEdge.Reverse();
       }
@@ -1914,7 +1958,7 @@ void ShapeUpgrade_UnifySameDomain::UnionPCurves(const NCollection_Sequence<TopoD
         continue;
       }
 
-      if (aFaceSeq.Length() == 1)
+      if (aFaceSeq.Length() == 1 && !isOneSided)
       {
         TopoDS_Edge aReversedEdge = anEdge;
         aReversedEdge.Reverse();

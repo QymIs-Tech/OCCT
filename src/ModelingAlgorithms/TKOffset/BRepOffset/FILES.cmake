@@ -7,6 +7,8 @@ set(OCCT_BRepOffset_FILES
   BRepOffset_Analyse.cxx
   BRepOffset_Analyse.hxx
 
+  BRepOffset_CapParts.cxx
+  BRepOffset_CapParts.hxx
   BRepOffset_Error.hxx
   BRepOffset_Inter2d.cxx
   BRepOffset_Inter2d.hxx

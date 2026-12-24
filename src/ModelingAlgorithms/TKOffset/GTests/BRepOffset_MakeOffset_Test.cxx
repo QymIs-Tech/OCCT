@@ -39,6 +39,7 @@
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 
+#include <BRepOffsetAPI_MakeOffsetShape.hxx>
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepOffset_MakeOffset.hxx>
@@ -1464,5 +1465,32 @@ TEST(BRepOffset_MakeOffsetTest,
     BRepGProp::VolumeProperties(aPlainCut, aBefore);
     BRepGProp::VolumeProperties(aCopy.Shape(), anAfter);
     EXPECT_LT(std::abs(anAfter.Mass()), aBefore.Mass()) << "the offset inward grew the body";
+  }
+}
+
+// A boss R8 on the long side of a plate 60 x 40 x 10, the two offset together by arcs 1 outward,
+// wherever the seam of the boss stands. The seam cuts the round edge at the bottom in two, and the
+// section of the two offsets comes whole for each half: kept twice, it left no shell to build.
+TEST(BRepOffset_MakeOffsetTest, AnOffsetByArcsOfABossOnTheSideIsTheSameWhereverItsSeamStands)
+{
+  for (int aTurn = 0; aTurn < 360; aTurn += 45)
+  {
+    SCOPED_TRACE(testing::Message() << "the seam at " << aTurn);
+    const double                 anAngle = aTurn * M_PI / 180.0;
+    const gp_Ax2                 anAxis(gp_Pnt(30.0, 40.0, 0.0),
+                                        gp::DZ(),
+                                        gp_Dir(std::cos(anAngle), std::sin(anAngle), 0.0));
+    BRepAlgoAPI_Fuse             aFuse(BRepPrimAPI_MakeBox(60.0, 40.0, 10.0).Shape(),
+                                       BRepPrimAPI_MakeCylinder(anAxis, 8.0, 20.0).Shape());
+    ShapeUpgrade_UnifySameDomain aUnify(aFuse.Shape(), true, true, false);
+    aUnify.Build();
+    BRepOffsetAPI_MakeOffsetShape aMaker;
+    aMaker.PerformByJoin(aUnify.Shape(), 1.0, 1.e-3, BRepOffset_Skin, false, false, GeomAbs_Arc);
+    ASSERT_TRUE(aMaker.IsDone());
+    ASSERT_FALSE(aMaker.Shape().IsNull());
+    EXPECT_TRUE(BRepCheck_Analyzer(aMaker.Shape()).IsValid());
+    GProp_GProps aProps;
+    BRepGProp::VolumeProperties(aMaker.Shape(), aProps, 1.e-7);
+    EXPECT_NEAR(aProps.Mass(), 34995.895, 1.e-2);
   }
 }

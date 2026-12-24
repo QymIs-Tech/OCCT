@@ -16,8 +16,10 @@
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepAlgoAPI_Splitter.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepCheck_Analyzer.hxx>
@@ -35,8 +37,11 @@
 #include <gp_Pnt2d.hxx>
 #include <gp_Vec2d.hxx>
 #include <GProp_GProps.hxx>
+#include <NCollection_List.hxx>
+#include <NCollection_IndexedMap.hxx>
 #include <Precision.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
@@ -44,6 +49,7 @@
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shell.hxx>
 #include <TopoDS_Wire.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
 
 #include <cmath>
 
@@ -697,4 +703,34 @@ TEST(ShapeUpgrade_UnifySameDomainTest, EveryTurnOfTheSeamsMergesEachCornerWithIt
     BRepGProp::VolumeProperties(aMerged, aProps);
     EXPECT_NEAR(aProps.Mass(), 6247.847310, 1.e-4) << "the seams turned " << aTurn << " deg";
   }
+}
+
+// A cylinder R5, 10 high, its side in two faces and the seam between them in two pieces: the pieces
+// become one edge, a seam still - each face keeps the curve of its own side. An edge met once by
+// each of two faces on one surface has both sides, though either face alone meets it once.
+TEST(ShapeUpgrade_UnifySameDomainTest, TheSeamBetweenTwoFacesOfACylinderIsJoinedAsASeam)
+{
+  NCollection_List<TopoDS_Shape> aBodies, aTools;
+  aBodies.Append(BRepPrimAPI_MakeCylinder(5.0, 10.0).Shape());
+  aTools.Append(BRepBuilderAPI_MakeEdge(gp_Pnt(-5, 0, 0), gp_Pnt(-5, 0, 10)).Shape());
+  aTools.Append(BRepBuilderAPI_MakeVertex(gp_Pnt(5, 0, 5)).Shape());
+  BRepAlgoAPI_Splitter aSplit;
+  aSplit.SetArguments(aBodies);
+  aSplit.SetTools(aTools);
+  aSplit.Build();
+  ASSERT_TRUE(aSplit.IsDone());
+  const TopoDS_Shape aBody    = aSplit.Shape();
+  const auto         aNbEdges = [](const TopoDS_Shape& theShape) {
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> anEdges;
+    TopExp::MapShapes(theShape, TopAbs_EDGE, anEdges);
+    return anEdges.Extent();
+  };
+  ASSERT_EQ(aNbEdges(aBody), 7);
+  ShapeUpgrade_UnifySameDomain aUnify(aBody, true, false, false);
+  aUnify.Build();
+  EXPECT_EQ(aNbEdges(aUnify.Shape()), 6);
+  EXPECT_TRUE(BRepCheck_Analyzer(aUnify.Shape()).IsValid());
+  GProp_GProps aProps;
+  BRepGProp::VolumeProperties(aUnify.Shape(), aProps);
+  EXPECT_NEAR(aProps.Mass(), 250.0 * M_PI, 1.e-6);
 }

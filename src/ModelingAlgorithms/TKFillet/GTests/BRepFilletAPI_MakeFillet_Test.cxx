@@ -5291,3 +5291,55 @@ TEST(BRepFilletAPI_MakeFilletTest, TheFootOfABossRoundedAsHighAsTheBossStandsKee
     aPrevious = anAdded;
   }
 }
+
+// The foot of a boss on a corner or on a side of a plate, rounded, wherever the seam of the boss
+// stands - over the side of the plate too, where the end of the fillet is laid along the seam: the
+// body comes out sound, of one volume, and its faces unify without a throw.
+TEST(BRepFilletAPI_MakeFilletTest, TheFootOfABossOnTheSideOfAPlateIsRoundedWhereverItsSeamStands)
+{
+  struct Case
+  {
+    gp_Pnt Foot;
+    double Volume;
+  };
+
+  for (const Case& aCase :
+       {Case{gp_Pnt(0.0, 0.0, 0.0), 27521.3558}, Case{gp_Pnt(30.0, 40.0, 0.0), 27021.4731}})
+  {
+    for (const double aTurn : {0.0, 40.0, 90.0, 180.0, 270.0})
+    {
+      SCOPED_TRACE(testing::Message() << "the boss at " << aCase.Foot.X() << ", " << aCase.Foot.Y()
+                                      << ", its seam at " << aTurn << " deg");
+      const double anAngle = aTurn * M_PI / 180.0;
+      const gp_Ax2 aFrame(aCase.Foot, gp::DZ(), gp_Dir(std::cos(anAngle), std::sin(anAngle), 0.0));
+      BRepAlgoAPI_Fuse         aFuse(BRepPrimAPI_MakeBox(60.0, 40.0, 10.0).Shape(),
+                                     BRepPrimAPI_MakeCylinder(aFrame, 8.0, 20.0).Shape());
+      const TopoDS_Shape       aBody = aFuse.Shape();
+      BRepFilletAPI_MakeFillet aFoot(aBody);
+      for (TopExp_Explorer anExp(aBody, TopAbs_EDGE); anExp.More(); anExp.Next())
+      {
+        const TopoDS_Edge       anEdge = TopoDS::Edge(anExp.Current());
+        const BRepAdaptor_Curve aCurve(anEdge);
+        const gp_Pnt aMid = aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()));
+        if (aCurve.GetType() == GeomAbs_Circle && std::abs(aMid.Z() - 10.0) < 1.e-7
+            && aFoot.Contour(anEdge) == 0)
+        {
+          aFoot.Add(1.0, anEdge);
+        }
+      }
+      aFoot.Build();
+      ASSERT_TRUE(aFoot.IsDone());
+      EXPECT_TRUE(BRepCheck_Analyzer(aFoot.Shape()).IsValid());
+      GProp_GProps aProps;
+      BRepGProp::VolumeProperties(aFoot.Shape(), aProps);
+      EXPECT_NEAR(aProps.Mass(), aCase.Volume, 1.e-3);
+
+      ShapeUpgrade_UnifySameDomain aUnify(aFoot.Shape(), true, true, true);
+      ASSERT_NO_THROW(aUnify.Build());
+      EXPECT_TRUE(BRepCheck_Analyzer(aUnify.Shape()).IsValid());
+      GProp_GProps aUnified;
+      BRepGProp::VolumeProperties(aUnify.Shape(), aUnified);
+      EXPECT_NEAR(aUnified.Mass(), aCase.Volume, 1.e-3);
+    }
+  }
+}

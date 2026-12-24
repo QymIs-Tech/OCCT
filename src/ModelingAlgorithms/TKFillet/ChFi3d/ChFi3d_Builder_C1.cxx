@@ -705,6 +705,49 @@ bool ChFi3d_SelectStripe(NCollection_List<occ::handle<ChFiDS_Stripe>>::Iterator&
   return false;
 }
 
+//=================================================================================================
+
+//! Whether the curve <theCurve> runs along the edge <theEdge> from its vertex <theVertex> and ends
+//! inside it. <theEnd> is the parameter on the edge where it ends.
+static bool ChFi3d_LiesOnEdgeFrom(const occ::handle<Geom_Curve>& theCurve,
+                                  const TopoDS_Edge&             theEdge,
+                                  const TopoDS_Vertex&           theVertex,
+                                  const double                   theTol,
+                                  double&                        theEnd)
+{
+  const TopoDS_Vertex aFirstV = TopExp::FirstVertex(theEdge);
+  const TopoDS_Vertex aLastV  = TopExp::LastVertex(theEdge);
+  if (aFirstV.IsSame(aLastV) || (!aFirstV.IsSame(theVertex) && !aLastV.IsSame(theVertex)))
+  {
+    return false;
+  }
+  double                        aFirst = 0.0, aLast = 0.0;
+  const occ::handle<Geom_Curve> anEdgeCurve = BRep_Tool::Curve(theEdge, aFirst, aLast);
+  if (anEdgeCurve.IsNull())
+  {
+    return false;
+  }
+  const double aTol   = std::max(theTol, BRep_Tool::Tolerance(theEdge));
+  const double aStart = theCurve->FirstParameter();
+  const double aStop  = theCurve->LastParameter();
+  for (const double aPart : {0.0, 0.25, 0.5, 0.75, 1.0})
+  {
+    const gp_Pnt                aPoint = theCurve->Value(aStart + aPart * (aStop - aStart));
+    GeomAPI_ProjectPointOnCurve aFoot(aPoint, anEdgeCurve, aFirst, aLast);
+    if (aPart == 0.0 && aPoint.Distance(BRep_Tool::Pnt(theVertex)) <= aTol)
+    {
+      continue;
+    }
+    if (aFoot.NbPoints() == 0 || aFoot.LowerDistance() > aTol)
+    {
+      return false;
+    }
+    theEnd = aFoot.LowerDistanceParameter();
+  }
+  return anEdgeCurve->Value(theEnd).Distance(BRep_Tool::Pnt(aFirstV)) > aTol
+         && anEdgeCurve->Value(theEnd).Distance(BRep_Tool::Pnt(aLastV)) > aTol;
+}
+
 //=======================================================================
 // function : PerformOneCorner
 // purpose  : Calculate a corner with three edges and a fillet.
@@ -1807,6 +1850,23 @@ void ChFi3d_Builder::PerformOneCorner(const int Index, const bool thePrepareOnSa
         }
       }
     }
+    // a curve laid along the seam of Fop from the vertex bounds Fop from the side of the edge it
+    // carries on, not from the side the line of contact ends on: a boss whose seam stands over the
+    // side of a plate, its foot rounded up to that side
+    double     aSeamEnd = 0.0;
+    const bool isAlongSeam =
+      !intcouture && couture && !BRep_Tool::Degenerated(edgecouture)
+      && ChFi3d_LiesOnEdgeFrom(zob3d, edgecouture, Vtx, tolreached, aSeamEnd);
+    if (isAlongSeam)
+    {
+      const occ::handle<Geom2d_Curve> aCarried =
+        BRep_Tool::CurveOnSurface(TopoDS::Edge(Arcprol.Oriented(OArcprolop)), Fop, Ubid, Vbid);
+      if (!aCarried.IsNull())
+      {
+        const gp_Vec2d aTurn(zob2dop->Value(Udeb), aCarried->Value(parVtx));
+        zob2dop = occ::down_cast<Geom2d_Curve>(zob2dop->Translated(aTurn));
+      }
+    }
     if (intcouture)
     {
 
@@ -1886,6 +1946,17 @@ void ChFi3d_Builder::PerformOneCorner(const int Index, const bool thePrepareOnSa
       int icc    = stripe->IndexPoint(isfirst, IFopArc);
       interfprol = ChFi3d_FilPointInDS(TopAbs_REVERSED, IZob, icc, Ufin);
       DStr.ChangeCurveInterferences(IZob).Append(interfprol);
+      // the curve laid along the seam of Fop from the vertex: the seam begins at its end
+      if (isAlongSeam)
+      {
+        const bool isFromFirst = TopExp::FirstVertex(edgecouture).IsSame(Vtx);
+        const int  aSeam       = DStr.AddShape(edgecouture);
+        DStr.ChangeShapeInterferences(aSeam).Append(
+          ChFi3d_FilPointInDS(isFromFirst ? TopAbs_FORWARD : TopAbs_REVERSED,
+                              aSeam,
+                              icc,
+                              aSeamEnd));
+      }
 #ifdef VARIANT1
       {
         if (IFopArc == 1)

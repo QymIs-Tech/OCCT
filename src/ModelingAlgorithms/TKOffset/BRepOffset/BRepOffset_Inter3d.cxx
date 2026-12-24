@@ -257,6 +257,52 @@ void BRepOffset_Inter3d::FaceInter(const TopoDS_Face&    F1,
 
 //=================================================================================================
 
+//! Takes out of the sections of a pair of faces those the pair already holds: the pair shares a
+//! round edge cut in two by a seam, and the section comes for each of the halves as the whole
+//! circle. Held twice, the circle closes no loop on either face, the face stays untrimmed and the
+//! shell comes out empty. A section is the same when its ends and its middle are.
+static void RemoveStoredSections(const NCollection_List<TopoDS_Shape>& theStored,
+                                 NCollection_List<TopoDS_Shape>&       theLInt1,
+                                 NCollection_List<TopoDS_Shape>&       theLInt2)
+{
+  if (theStored.IsEmpty() || theLInt1.Extent() != theLInt2.Extent())
+  {
+    return;
+  }
+  const auto areSame = [](const TopoDS_Edge& theE1, const TopoDS_Edge& theE2) {
+    const BRepAdaptor_Curve aC1(theE1), aC2(theE2);
+    const double            aF1 = aC1.FirstParameter(), aL1 = aC1.LastParameter();
+    const double            aF2 = aC2.FirstParameter(), aL2 = aC2.LastParameter();
+    const double            aTol = BRep_Tool::Tolerance(theE1) + BRep_Tool::Tolerance(theE2);
+    const gp_Pnt            aP1 = aC1.Value(aF1), aQ1 = aC1.Value(aL1);
+    const gp_Pnt            aP2 = aC2.Value(aF2), aQ2 = aC2.Value(aL2);
+    return aC1.Value(0.5 * (aF1 + aL1)).Distance(aC2.Value(0.5 * (aF2 + aL2))) <= aTol
+           && ((aP1.Distance(aP2) <= aTol && aQ1.Distance(aQ2) <= aTol)
+               || (aP1.Distance(aQ2) <= aTol && aQ1.Distance(aP2) <= aTol));
+  };
+  NCollection_List<TopoDS_Shape>::Iterator anIt1(theLInt1), anIt2(theLInt2);
+  while (anIt1.More())
+  {
+    bool isStored = false;
+    for (const TopoDS_Shape& aStored : theStored)
+    {
+      isStored = isStored || areSame(TopoDS::Edge(anIt1.Value()), TopoDS::Edge(aStored));
+    }
+    if (isStored)
+    {
+      theLInt1.Remove(anIt1);
+      theLInt2.Remove(anIt2);
+    }
+    else
+    {
+      anIt1.Next();
+      anIt2.Next();
+    }
+  }
+}
+
+//=================================================================================================
+
 void BRepOffset_Inter3d::ConnexIntByArc(const NCollection_List<TopoDS_Shape>& /*SetOfFaces*/,
                                         const TopoDS_Shape&          ShapeInit,
                                         const BRepOffset_Analyse&    Analyse,
@@ -306,6 +352,11 @@ void BRepOffset_Inter3d::ConnexIntByArc(const NCollection_List<TopoDS_Shape>& /*
         F1                        = TopoDS::Face(InitOffsetFace.Image(InitF1).First());
         F2                        = TopoDS::Face(InitOffsetFace.Image(InitF2).First());
         BRepOffset_Tool::Inter3D(F1, F2, LInt1, LInt2, mySide, E, InitF1, InitF2);
+        NCollection_List<TopoDS_Shape> aStored;
+        if (IsDone(F1, F2) && myAsDes->HasCommonDescendant(F1, F2, aStored))
+        {
+          RemoveStoredSections(aStored, LInt1, LInt2);
+        }
         Store(F1, F2, LInt1, LInt2);
       }
     }

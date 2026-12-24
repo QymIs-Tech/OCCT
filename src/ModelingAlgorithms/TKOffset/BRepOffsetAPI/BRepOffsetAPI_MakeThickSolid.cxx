@@ -91,20 +91,9 @@ const NCollection_List<TopoDS_Shape>& BRepOffsetAPI_MakeThickSolid::Modified(con
 {
   myGenerated.Clear();
 
-  if (myLastUsedAlgo == OffsetAlgo_JOIN && myOffsetShape.OffsetFacesFromShapes().HasImage(F))
+  if (myLastUsedAlgo == OffsetAlgo_JOIN)
   {
-    if (myOffsetShape.ClosingFaces().Contains(F))
-    {
-      myOffsetShape.OffsetFacesFromShapes().LastImage(F, myGenerated);
-
-      // Reverse generated shapes in case of small solids.
-      // Useful only for faces without influence on others.
-      NCollection_List<TopoDS_Shape>::Iterator it(myGenerated);
-      for (; it.More(); it.Next())
-      {
-        it.ChangeValue().Reverse();
-      }
-    }
+    myGenerated = myOffsetShape.Modified(F);
   }
   else if (myLastUsedAlgo == OffsetAlgo_SIMPLE)
   {
