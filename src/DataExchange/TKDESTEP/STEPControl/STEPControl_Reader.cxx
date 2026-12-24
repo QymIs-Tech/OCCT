@@ -297,8 +297,12 @@ int STEPControl_Reader::NbRootsForTransfer()
 
   occ::handle<StepData_StepModel> aStepModel = occ::down_cast<StepData_StepModel>(WS()->Model());
   // theroots.Clear();
-  int nb = Model()->NbEntities();
-  for (int i = 1; i <= nb; i++)
+  for (const int i :
+       Model()->NumbersOfKinds({STANDARD_TYPE(StepShape_ManifoldSolidBrep),
+                                STANDARD_TYPE(StepShape_ShellBasedSurfaceModel),
+                                STANDARD_TYPE(StepBasic_ProductDefinition),
+                                STANDARD_TYPE(StepShape_ShapeDefinitionRepresentation),
+                                STANDARD_TYPE(StepShape_ShapeRepresentation)}))
   {
     occ::handle<Standard_Transient> ent = Model()->Value(i);
     if (aStepModel->InternalParameters.ReadAllShapes == 1)

@@ -170,12 +170,10 @@ bool STEPConstruct_ExternRefs::LoadExternRefs()
   occ::handle<Standard_Type>            tADR  = STANDARD_TYPE(StepAP214_AppliedDocumentReference);
   occ::handle<Standard_Type>            tPDWAD =
     STANDARD_TYPE(StepBasic_ProductDefinitionWithAssociatedDocuments);
-  int nb = model->NbEntities();
-
   // PTV 28.01.2003 CAX-IF TRJ11, file ext_ref_master.stp
   // search all ADR and PDWAD and exclude excess PDWADs
   NCollection_Sequence<occ::handle<Standard_Transient>> aSeqOfADR, aSeqOfPDWAD;
-  for (int ient = 1; ient <= nb; ient++)
+  for (const int ient : model->NumbersOfKinds({tPDWAD, tADR}))
   {
     occ::handle<Standard_Transient> enti = model->Value(ient);
     if (enti->DynamicType() == tPDWAD)

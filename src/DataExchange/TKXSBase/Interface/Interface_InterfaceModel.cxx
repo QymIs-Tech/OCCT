@@ -35,6 +35,7 @@
 #include <NCollection_DataMap.hxx>
 
 #include <algorithm>
+#include <unordered_map>
 
 IMPLEMENT_STANDARD_RTTIEXT(Interface_InterfaceModel, Standard_Transient)
 
@@ -242,6 +243,49 @@ int Interface_InterfaceModel::DENumber
 const occ::handle<Standard_Transient>& Interface_InterfaceModel::Value(const int num) const
 {
   return theentities.FindKey(num);
+}
+
+//=================================================================================================
+
+std::vector<int> Interface_InterfaceModel::NumbersOfKinds(
+  const std::initializer_list<occ::handle<Standard_Type>>& theTypes) const
+{
+  constexpr int                 THE_PORTION = 4096;
+  const int                     aNbEntities = NbEntities();
+  const int                     aNbPortions = (aNbEntities + THE_PORTION - 1) / THE_PORTION;
+  std::vector<std::vector<int>> aFound(aNbPortions);
+  OSD_Parallel::For(
+    0,
+    aNbPortions,
+    [&](const int thePortion) {
+      // An entity mostly has a type met before it, and a type is asked for its kind once.
+      std::unordered_map<const Standard_Type*, bool> anAnswers;
+      const int aLast = std::min((thePortion + 1) * THE_PORTION, aNbEntities);
+      for (int aNum = thePortion * THE_PORTION + 1; aNum <= aLast; ++aNum)
+      {
+        const Standard_Type* aType       = Value(aNum)->DynamicType().get();
+        const auto [aPlace, isNewAnswer] = anAnswers.try_emplace(aType, false);
+        if (isNewAnswer)
+        {
+          aPlace->second = std::any_of(theTypes.begin(),
+                                       theTypes.end(),
+                                       [aType](const occ::handle<Standard_Type>& theAsked) {
+                                         return aType->SubType(theAsked);
+                                       });
+        }
+        if (aPlace->second)
+        {
+          aFound[thePortion].push_back(aNum);
+        }
+      }
+    },
+    aNbPortions < 2);
+  std::vector<int> aNumbers;
+  for (const std::vector<int>& aPortion : aFound)
+  {
+    aNumbers.insert(aNumbers.end(), aPortion.begin(), aPortion.end());
+  }
+  return aNumbers;
 }
 
 //=================================================================================================

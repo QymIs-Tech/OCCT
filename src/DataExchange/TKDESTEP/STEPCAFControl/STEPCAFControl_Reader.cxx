@@ -599,18 +599,20 @@ bool STEPCAFControl_Reader::Transfer(STEPControl_Reader&                  reader
                                                 PDFileMap;
   const occ::handle<Transfer_TransientProcess>& TP =
     reader.WS()->TransferReader()->TransientProcess();
-  int nb = aModel->NbEntities();
 
   occ::handle<NCollection_HSequence<occ::handle<Standard_Transient>>> SeqPDS =
     new NCollection_HSequence<occ::handle<Standard_Transient>>;
 
-  for (i = 1; i <= nb; i++)
+  int aNbAsked = 0;
+  for (const int aNum : aModel->NumbersOfKinds({STANDARD_TYPE(StepRepr_ProductDefinitionShape),
+                                                STANDARD_TYPE(StepBasic_ProductDefinition),
+                                                STANDARD_TYPE(StepShape_ShapeRepresentation)}))
   {
-    if (i % THE_ASK_EVERY == 0 && aPSRoot.UserBreak())
+    if (++aNbAsked % THE_ASK_EVERY == 0 && aPSRoot.UserBreak())
     {
       return false;
     }
-    occ::handle<Standard_Transient> enti = aModel->Value(i);
+    occ::handle<Standard_Transient> enti = aModel->Value(aNum);
     if (enti->IsKind(STANDARD_TYPE(StepRepr_ProductDefinitionShape)))
     {
       // sequence for acceleration ReadMaterials
@@ -1697,20 +1699,20 @@ bool STEPCAFControl_Reader::ReadNames(
   STEPConstruct_Tool Tool(WS);
 
   // iterate on model to find all SDRs and CDSRs
-  int                        nb    = Model->NbEntities();
   occ::handle<Standard_Type> tNAUO = STANDARD_TYPE(StepRepr_NextAssemblyUsageOccurrence);
   occ::handle<Standard_Type> tPD   = STANDARD_TYPE(StepBasic_ProductDefinition);
   occ::handle<Standard_Type> tPDWAD =
     STANDARD_TYPE(StepBasic_ProductDefinitionWithAssociatedDocuments);
   occ::handle<TCollection_HAsciiString> name;
   TDF_Label                             L;
-  for (int i = 1; i <= nb; i++)
+  int                                   aNbAsked = 0;
+  for (const int aNum : Model->NumbersOfKinds({tNAUO, tPD, tPDWAD}))
   {
-    if (i % THE_ASK_EVERY == 0 && theProgress.UserBreak())
+    if (++aNbAsked % THE_ASK_EVERY == 0 && theProgress.UserBreak())
     {
       return false;
     }
-    occ::handle<Standard_Transient> enti = Model->Value(i);
+    occ::handle<Standard_Transient> enti = Model->Value(aNum);
 
     // get description of NAUO
     if (enti->DynamicType() == tNAUO)

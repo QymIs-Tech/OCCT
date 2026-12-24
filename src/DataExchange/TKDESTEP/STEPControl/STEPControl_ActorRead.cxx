@@ -448,7 +448,7 @@ void STEPControl_ActorRead::prepareSolids(const occ::handle<Transfer_TransientPr
   const occ::handle<Transfer_TransientProcess> anAsked = new Transfer_TransientProcess(16);
   anAsked->SetModel(aModel);
   anAsked->SetMessenger(aSilent);
-  for (int anIndex = 1; anIndex <= aModel->NbEntities(); ++anIndex)
+  for (const int anIndex : aModel->NumbersOfKinds({STANDARD_TYPE(StepShape_ShapeRepresentation)}))
   {
     const occ::handle<StepShape_ShapeRepresentation> aRep =
       occ::down_cast<StepShape_ShapeRepresentation>(aModel->Value(anIndex));

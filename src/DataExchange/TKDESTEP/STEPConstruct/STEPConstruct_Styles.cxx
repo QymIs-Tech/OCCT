@@ -503,13 +503,12 @@ bool STEPConstruct_Styles::LoadStyles()
 
   // find all MDGPRs and DMs and collect all defined styles in myStyles
   occ::handle<Interface_InterfaceModel> model = Model();
-  int                                   nb    = model->NbEntities();
   occ::handle<Standard_Type>            tMDGPR =
     STANDARD_TYPE(StepVisual_MechanicalDesignGeometricPresentationRepresentation);
   occ::handle<Standard_Type> tDM = STANDARD_TYPE(StepVisual_DraughtingModel);
   occ::handle<Standard_Type> tSI = STANDARD_TYPE(StepVisual_StyledItem);
   occ::handle<Standard_Type> tSR = STANDARD_TYPE(StepShape_ShapeRepresentation);
-  for (int i = 1; i <= nb; i++)
+  for (const int i : model->NumbersOfKinds({tMDGPR, tDM, tSI}))
   {
     occ::handle<Standard_Transient> enti = model->Value(i);
     if (enti->DynamicType() == tMDGPR || enti->DynamicType() == tDM)
@@ -560,10 +559,9 @@ bool STEPConstruct_Styles::LoadInvisStyles(
   occ::handle<NCollection_HSequence<occ::handle<Standard_Transient>>>& theInvStyles) const
 {
   occ::handle<Interface_InterfaceModel> model         = Model();
-  int                                   nb            = model->NbEntities();
   occ::handle<Standard_Type>            tInvisibility = STANDARD_TYPE(StepVisual_Invisibility);
   // search for invisibility
-  for (int i = 1; i <= nb; i++)
+  for (const int i : model->NumbersOfKinds({tInvisibility}))
   {
     occ::handle<Standard_Transient> enti = model->Value(i);
     if (enti->DynamicType() != tInvisibility)

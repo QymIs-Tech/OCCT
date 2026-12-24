@@ -19,6 +19,9 @@
 #include <Standard.hxx>
 #include <Standard_Type.hxx>
 
+#include <initializer_list>
+#include <vector>
+
 #include <Standard_Transient.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <Standard_Integer.hxx>
@@ -132,6 +135,12 @@ public:
   //! method returns this Reported Entity.
   //! See ReportEntity for other questions.
   Standard_EXPORT const occ::handle<Standard_Transient>& Value(const int num) const;
+
+  //! Returns in ascending order the numbers of the entities of a kind of any of the given types.
+  //! The entities are gone through by several threads, so whoever looks for the few entities of
+  //! some types among millions asks here and does not go through all of them.
+  Standard_EXPORT std::vector<int> NumbersOfKinds(
+    const std::initializer_list<occ::handle<Standard_Type>>& theTypes) const;
 
   //! Returns the count of DISTINCT types under which an entity may
   //! be processed. Defined by the Protocol, which gives default as

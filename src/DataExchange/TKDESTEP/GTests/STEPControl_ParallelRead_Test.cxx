@@ -618,3 +618,39 @@ TEST(STEPControl_ParallelReadTest, SharedEntitiesAreAskedByManyThreadsAtOnce)
     ASSERT_EQ(aNbWrong, 0) << "round " << aRound;
   }
 }
+
+// The entities of several kinds are found with their descendants, in the order of the model.
+TEST(STEPControl_ParallelReadTest, EntitiesOfAKindAreFoundInTheOrderOfTheModel)
+{
+  for (const int aNb : {0, 3, 4096, 30000})
+  {
+    std::string      aText = THE_HEAD;
+    std::vector<int> anExpected;
+    for (int aNumber = 1; aNumber <= aNb; ++aNumber)
+    {
+      if (aNumber % 7 == 0)
+      {
+        anExpected.push_back(aNumber);
+        aText += "#" + std::to_string(aNumber) + "=VERTEX_POINT('',#1);\n";
+      }
+      else if (aNumber % 1000 == 3)
+      {
+        anExpected.push_back(aNumber);
+        aText += "#" + std::to_string(aNumber) + "=POLYLINE('',(#1,#2));\n";
+      }
+      else
+      {
+        aText += pointRecord(aNumber, "");
+      }
+    }
+    aText += THE_TAIL;
+    STEPControl_Reader                    aReader;
+    const occ::handle<StepData_StepModel> aModel = readText(aReader, aText);
+    ASSERT_EQ(aModel->NbEntities(), aNb);
+    // a polyline is a curve: a kind is asked by its ancestor
+    EXPECT_EQ(aModel->NumbersOfKinds(
+                {STANDARD_TYPE(StepShape_VertexPoint), STANDARD_TYPE(StepGeom_BoundedCurve)}),
+              anExpected)
+      << aNb << " entities";
+  }
+}
