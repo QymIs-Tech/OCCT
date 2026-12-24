@@ -19,6 +19,7 @@
 
 #include <ChFi3d_FaceTools.hxx>
 #include <ChFiDS_CommonPoint.hxx>
+#include <ChFi3d_RidgePair.hxx>
 #include <ChFi3d_WorkDone.hxx>
 #include <Message_ProgressRange.hxx>
 #include <Message_ProgressScope.hxx>
@@ -46,6 +47,8 @@
 #include <TopAbs_Orientation.hxx>
 #include <TopAbs_State.hxx>
 #include <BRepTools_ReShape.hxx>
+
+#include <vector>
 
 class TopOpeBRepDS_HDataStructure;
 class TopOpeBRepBuild_HBuilder;
@@ -254,6 +257,10 @@ public:
   //! Whether the last Compute walked a side of the blend along theSpine on its face extended past a
   //! wall it ran off onto.
   Standard_EXPORT bool RanOffAWall(const occ::handle<ChFiDS_Spine>& theSpine) const;
+
+  //! The pairs of contours the last computation found meeting in a ridge, whether it is done or
+  //! refused: a refused one is built of its contours in parts (BRepFilletAPI_MakeFillet).
+  const std::vector<ChFi3d_RidgePair>& RidgePairs() const { return myRidgePairs; }
 
   //! Whether an edge asked takes along the edges tangent to it.
   Standard_EXPORT bool TangentPropagation() const;
@@ -896,6 +903,7 @@ protected:
   mutable ChFi3d_FaceTools                                                    myFaceTools;
   //! The work done ([`WorkDone`]); the faces read by the tools held now are added to it.
   ChFi3d_WorkDone                                                             myWork;
+  std::vector<ChFi3d_RidgePair>                                               myRidgePairs;
   NCollection_DataMap<TopoDS_Shape, ChFi3d_Overflow, TopTools_ShapeMapHasher> myEdgeOverflow;
   //! The surfaces of the caps laid across stopped ends (ChFi3d_PerformStoppedEnd): the edges they meet
   //! the faces and the blends along are coded continuous only where those meet tangentially.

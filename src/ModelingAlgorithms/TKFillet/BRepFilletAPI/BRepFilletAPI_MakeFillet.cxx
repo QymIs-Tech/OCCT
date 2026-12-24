@@ -25,11 +25,13 @@
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepAlgoAPI_BooleanOperation.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepTools_History.hxx>
 #include <ChFi3d.hxx>
 #include <NCollection_IndexedDataMap.hxx>
+#include <ShapeAnalysis_Edge.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <TopoDS.hxx>
 #include <ChFiDS_ErrorStatus.hxx>
@@ -64,7 +66,13 @@
 #include <gp_Circ.hxx>
 #include <gp_Pln.hxx>
 
+#include <BRep_TEdge.hxx>
+#include <BRep_TVertex.hxx>
+#include <NCollection_DataMap.hxx>
+
+#include <algorithm>
 #include <cmath>
+#include <memory>
 #include <vector>
 
 //=================================================================================================
@@ -1147,8 +1155,8 @@ bool BRepFilletAPI_MakeFillet::ComposeAcrossTheCrossing()
     return false;
   };
   // the corner: two contours apart, the third (the short one) touching both, and the two not
-  // parallel - two parallel roundings crossing on a face eaten between them meet in a ridge, which
-  // no common of the parts is
+  // parallel - two parallel roundings crossing on a face eaten between them meet in a ridge
+  // (ComposeAcrossTheRidges)
   int aFirst = 0, aSecond = 0;
   for (int A = 1; A <= 3 && aFirst == 0; ++A)
   {
@@ -1188,102 +1196,438 @@ bool BRepFilletAPI_MakeFillet::ComposeAcrossTheCrossing()
   {
     const int aLeft = aPart == &aWithout1 ? aFirst : aSecond;
     aPart->myLaysOtherwise = LaysOtherwise::No;
-    CopyInto(*aPart, aLeft, NCollection_Map<int>());
+    NCollection_Map<int> aLeftOut;
+    aLeftOut.Add(aLeft);
+    CopyInto(*aPart, aLeftOut, NCollection_Map<int>());
     aPart->Build();
     if (!aPart->IsDone())
     {
       return false;
     }
   }
-  BRepAlgoAPI_Common aCommon(aWithout1.Shape(), aWithout2.Shape());
-  if (!aCommon.IsDone() || aCommon.HasErrors())
+  return LayJoined({&aWithout1, &aWithout2}, BOPAlgo_COMMON, Message_ProgressRange());
+}
+
+//=================================================================================================
+
+//! What theMaker made of theShape, itself where it was left as it is, added to theOut.
+static void AddOnward(BRepBuilderAPI_MakeShape&       theMaker,
+                      const TopoDS_Shape&             theShape,
+                      NCollection_List<TopoDS_Shape>& theOut)
+{
+  if (theMaker.IsDeleted(theShape))
+  {
+    return;
+  }
+  const NCollection_List<TopoDS_Shape>& aModified = theMaker.Modified(theShape);
+  if (aModified.IsEmpty())
+  {
+    theOut.Append(theShape);
+  }
+  for (NCollection_List<TopoDS_Shape>::Iterator anIt(aModified); anIt.More(); anIt.Next())
+  {
+    theOut.Append(anIt.Value());
+  }
+}
+
+//=================================================================================================
+
+bool BRepFilletAPI_MakeFillet::LayJoined(const std::vector<BRepFilletAPI_MakeFillet*>& theParts,
+                                         const BOPAlgo_Operation                       theHow,
+                                         const Message_ProgressRange&                  theRange)
+{
+  NCollection_List<TopoDS_Shape> anArguments, aTools;
+  for (BRepFilletAPI_MakeFillet* aPart : theParts)
+  {
+    (anArguments.IsEmpty() ? anArguments : aTools).Append(aPart->Shape());
+  }
+  BRepAlgoAPI_BooleanOperation aJoin;
+  aJoin.SetArguments(anArguments);
+  aJoin.SetTools(aTools);
+  aJoin.SetOperation(theHow);
+  aJoin.Build(theRange);
+  if (theRange.UserBreak())
+  {
+    myStoppedLaying = true;
+    return false;
+  }
+  if (!aJoin.IsDone() || aJoin.HasErrors())
   {
     return false;
   }
-  ShapeUpgrade_UnifySameDomain anUnify(aCommon.Shape(), true, true, true);
+  // the faces joined of each shape of the body, and the shapes each of those faces came of: a piece
+  // two parts laid over one another came of what each made it of
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aSources;
+  NCollection_DataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>
+                                                                                   aJoinedOf;
+  NCollection_DataMap<TopoDS_Shape, NCollection_Map<int>, TopTools_ShapeMapHasher> aCameOf;
+  for (const TopAbs_ShapeEnum aKind : {TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX})
+  {
+    TopExp::MapShapes(myBody, aKind, aSources);
+  }
+  for (int i = 1; i <= aSources.Extent(); ++i)
+  {
+    const TopoDS_Shape&            aSource = aSources(i);
+    NCollection_List<TopoDS_Shape> aJoined;
+    for (BRepFilletAPI_MakeFillet* aPart : theParts)
+    {
+      NCollection_List<TopoDS_Shape> aMade;
+      if (aSource.ShapeType() == TopAbs_FACE)
+      {
+        AddOnward(*aPart, aSource, aMade);
+      }
+      else
+      {
+        aMade = aPart->Generated(aSource);
+      }
+      for (NCollection_List<TopoDS_Shape>::Iterator aM(aMade); aM.More(); aM.Next())
+      {
+        AddOnward(aJoin, aM.Value(), aJoined);
+      }
+    }
+    for (NCollection_List<TopoDS_Shape>::Iterator aJ(aJoined); aJ.More(); aJ.Next())
+    {
+      if (!aCameOf.IsBound(aJ.Value()))
+      {
+        aCameOf.Bind(aJ.Value(), NCollection_Map<int>());
+      }
+      aCameOf.ChangeFind(aJ.Value()).Add(i);
+    }
+    aJoinedOf.Bind(aSource, aJoined);
+  }
+  // THE PIECES OF ONE FACE ARE MERGED, TWO FACES STAY TWO: the join cuts a face where the parts
+  // laid it otherwise, and only those cuts are taken out. Two faces of one plane the body kept
+  // apart stay so, with the edge between them, as the walk leaves them. Two that the parts laid
+  // over one another, as the fills between two ribs lay the ends of both, are one
+  ShapeUpgrade_UnifySameDomain anUnify(aJoin.Shape(), true, true, true);
+  NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>
+    anE2F;
+  TopExp::MapShapesAndUniqueAncestors(aJoin.Shape(), TopAbs_EDGE, TopAbs_FACE, anE2F);
+  for (int i = 1; i <= anE2F.Extent(); ++i)
+  {
+    if (anE2F(i).Extent() != 2)
+    {
+      continue;
+    }
+    const NCollection_Map<int>* aFirst  = aCameOf.Seek(anE2F(i).First());
+    const NCollection_Map<int>* aSecond = aCameOf.Seek(anE2F(i).Last());
+    if (aFirst != nullptr && aSecond != nullptr && !aFirst->HasIntersection(*aSecond))
+    {
+      anUnify.KeepShape(anE2F.FindKey(i));
+    }
+  }
+  // a vertex of the body every part left standing is no cut of the join
+  std::vector<NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>> aStanding(
+    theParts.size());
+  for (size_t aPart = 0; aPart < theParts.size(); ++aPart)
+  {
+    TopExp::MapShapes(theParts[aPart]->Shape(), TopAbs_VERTEX, aStanding[aPart]);
+  }
+  for (int i = 1; i <= aSources.Extent(); ++i)
+  {
+    const TopoDS_Shape& aVertex = aSources(i);
+    if (aVertex.ShapeType() != TopAbs_VERTEX
+        || !std::all_of(aStanding.begin(), aStanding.end(), [&aVertex](const auto& theOfPart) {
+             return theOfPart.Contains(aVertex);
+           }))
+    {
+      continue;
+    }
+    NCollection_List<TopoDS_Shape> aJoined;
+    AddOnward(aJoin, aVertex, aJoined);
+    for (NCollection_List<TopoDS_Shape>::Iterator aJ(aJoined); aJ.More(); aJ.Next())
+    {
+      anUnify.KeepShape(aJ.Value());
+    }
+  }
   anUnify.Build();
-  const TopoDS_Shape& aShape  = anUnify.Shape();
-  int                 aSolids = 0;
-  for (TopExp_Explorer anExp(aShape, TopAbs_SOLID); anExp.More(); anExp.Next())
-  {
-    ++aSolids;
-  }
-  if (aSolids != 1 || !BRepCheck_Analyzer(aShape).IsValid())
+  const TopoDS_Shape& aShape   = anUnify.Shape();
+  const auto          nbSolids = [](const TopoDS_Shape& theShape) {
+    int aNb = 0;
+    for (TopExp_Explorer anExp(theShape, TopAbs_SOLID); anExp.More(); anExp.Next())
+    {
+      ++aNb;
+    }
+    return aNb;
+  };
+  if (nbSolids(aShape) != nbSolids(myBody) || !BRepCheck_Analyzer(aShape).IsValid())
   {
     return false;
   }
-  // the history: what each part made of a shape of the body, through the common and the merge
+  // the history: what each part made of a shape of the body, through the join and the merge
   NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aResult;
   TopExp::MapShapes(aShape, TopAbs_FACE, aResult);
   const occ::handle<BRepTools_History> aMerged = anUnify.History();
-  const auto                           onward  = [](BRepBuilderAPI_MakeShape&       theMaker,
-                                                    const TopoDS_Shape&             theShape,
-                                                    NCollection_List<TopoDS_Shape>& theOut) {
-    if (theMaker.IsDeleted(theShape))
-    {
-      return;
-    }
-    const NCollection_List<TopoDS_Shape>& aModified = theMaker.Modified(theShape);
-    if (aModified.IsEmpty())
-    {
-      theOut.Append(theShape);
-    }
-    for (NCollection_List<TopoDS_Shape>::Iterator anIt(aModified); anIt.More(); anIt.Next())
-    {
-      theOut.Append(anIt.Value());
-    }
-  };
   myLaid.Lay(aShape);
-  for (const TopAbs_ShapeEnum aKind : {TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX})
+  for (int i = 1; i <= aSources.Extent(); ++i)
   {
-    for (TopExp_Explorer anExp(myBody, aKind); anExp.More(); anExp.Next())
+    NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aSeen;
+    NCollection_List<TopoDS_Shape>                         anImages;
+    for (NCollection_List<TopoDS_Shape>::Iterator aJ(aJoinedOf.Find(aSources(i))); aJ.More();
+         aJ.Next())
     {
-      if (myLaid.IsBound(anExp.Current()))
+      NCollection_List<TopoDS_Shape> aFinal;
+      if (!aMerged->IsRemoved(aJ.Value()))
+      {
+        aFinal = aMerged->Modified(aJ.Value());
+        if (aFinal.IsEmpty())
+        {
+          aFinal.Append(aJ.Value());
+        }
+      }
+      for (NCollection_List<TopoDS_Shape>::Iterator aF(aFinal); aF.More(); aF.Next())
+      {
+        if (aResult.Contains(aF.Value()) && aSeen.Add(aF.Value()))
+        {
+          anImages.Append(aF.Value());
+        }
+      }
+    }
+    myLaid.Bind(aSources(i), anImages);
+  }
+  return true;
+}
+
+//=================================================================================================
+
+//! THE TOLERANCES OF THE EDGES AND THE VERTICES A FILLET MADE, TAKEN DOWN TO WHAT THEY HOLD: the
+//! walk gives its lines of contact the tolerance it walks with, 1e-4, where they stand 1e-7 off
+//! their faces, and two roundings meeting in a low ridge stand closer than that beside it. Joined
+//! as they were built, the roundings R2 in a gap of 3.98 to 3.995 came back as one of the two, or
+//! as no body; taken down, every gap from 3 to 3.99999 joins within 1e-6 of the section under the
+//! ridge. The edges and the vertices of theBody are left: they are its own.
+static void TightenTheNew(const TopoDS_Shape& theShape, const TopoDS_Shape& theBody)
+{
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> anOwn;
+  TopExp::MapShapes(theBody, anOwn);
+  NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>
+    anE2F;
+  TopExp::MapShapesAndAncestors(theShape, TopAbs_EDGE, TopAbs_FACE, anE2F);
+  // the walk leaves a curve at places between those it is measured at a little further off than at
+  // them
+  constexpr double   THE_MARGIN = 2.0;
+  ShapeAnalysis_Edge aCheck;
+  // what each vertex has to hold: the ends of its edges, each with the tolerance of the edge. An
+  // edge of the body ends at vertices of the body
+  NCollection_IndexedDataMap<TopoDS_Shape, double, TopTools_ShapeMapHasher> aNeeds;
+  for (int i = 1; i <= anE2F.Extent(); ++i)
+  {
+    if (anOwn.Contains(anE2F.FindKey(i)))
+    {
+      continue;
+    }
+    const TopoDS_Edge anEdge = TopoDS::Edge(anE2F.FindKey(i).Oriented(TopAbs_FORWARD));
+    bool   isMeasured        = !BRep_Tool::Degenerated(anEdge) && BRep_Tool::SameParameter(anEdge);
+    double aHolds            = Precision::Confusion();
+    for (NCollection_List<TopoDS_Shape>::Iterator aF(anE2F(i)); aF.More() && isMeasured; aF.Next())
+    {
+      const TopoDS_Face& aFace = TopoDS::Face(aF.Value());
+      double             anOff = 0.0;
+      aCheck.CheckSameParameter(anEdge, aFace, anOff);
+      isMeasured = !aCheck.Status(ShapeExtend_FAIL);
+      aHolds     = std::max({aHolds, THE_MARGIN * anOff, BRep_Tool::Tolerance(aFace)});
+    }
+    if (isMeasured && aHolds < BRep_Tool::Tolerance(anEdge))
+    {
+      occ::down_cast<BRep_TEdge>(anEdge.TShape())->Tolerance(aHolds);
+    }
+    double                        aFirst = 0.0, aLast = 0.0;
+    const occ::handle<Geom_Curve> aCurve = BRep_Tool::Curve(anEdge, aFirst, aLast);
+    TopoDS_Vertex                 anEnds[2];
+    TopExp::Vertices(anEdge, anEnds[0], anEnds[1]);
+    for (const int anEnd : {0, 1})
+    {
+      const TopoDS_Vertex& aVertex = anEnds[anEnd];
+      if (aVertex.IsNull())
       {
         continue;
       }
-      NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aSeen;
-      NCollection_List<TopoDS_Shape>                         anImages;
-      for (BRepFilletAPI_MakeFillet* aPart : {&aWithout1, &aWithout2})
+      // the vertex of an edge that cannot be measured keeps its tolerance
+      const double aNeed =
+        isMeasured
+          ? BRep_Tool::Tolerance(anEdge)
+              + BRep_Tool::Pnt(aVertex).Distance(aCurve->Value(anEnd == 0 ? aFirst : aLast))
+          : BRep_Tool::Tolerance(aVertex);
+      if (double* aHad = aNeeds.ChangeSeek(aVertex))
       {
-        NCollection_List<TopoDS_Shape> aMade;
-        if (aKind == TopAbs_FACE)
+        *aHad = std::max(*aHad, aNeed);
+      }
+      else
+      {
+        aNeeds.Add(aVertex, aNeed);
+      }
+    }
+  }
+  for (int i = 1; i <= aNeeds.Extent(); ++i)
+  {
+    const TopoDS_Vertex& aVertex = TopoDS::Vertex(aNeeds.FindKey(i));
+    if (!anOwn.Contains(aVertex) && aNeeds(i) < BRep_Tool::Tolerance(aVertex))
+    {
+      occ::down_cast<BRep_TVertex>(aVertex.TShape())->Tolerance(aNeeds(i));
+    }
+  }
+}
+
+//=================================================================================================
+
+bool BRepFilletAPI_MakeFillet::ComposeAcrossTheRidges(const Message_ProgressRange& theRange)
+{
+  const std::vector<ChFi3d_RidgePair>& aRidges = myBuilder.RidgePairs();
+  const int                            aNb     = NbContours();
+  if (aRidges.empty())
+  {
+    return false;
+  }
+  NCollection_IndexedDataMap<TopoDS_Shape, NCollection_List<TopoDS_Shape>, TopTools_ShapeMapHasher>
+    anE2F;
+  TopExp::MapShapesAndAncestors(myBody, TopAbs_EDGE, TopAbs_FACE, anE2F);
+  // the contours meeting at a vertex, one after another, are one part: aPartOf leads each to the
+  // first of its part
+  std::vector<int> aPartOf(aNb + 1);
+  for (int IC = 0; IC <= aNb; ++IC)
+  {
+    aPartOf[IC] = IC;
+  }
+  const auto aHead = [&aPartOf](int theIC) {
+    while (aPartOf[theIC] != theIC)
+    {
+      theIC = aPartOf[theIC];
+    }
+    return theIC;
+  };
+  NCollection_DataMap<TopoDS_Shape, int, TopTools_ShapeMapHasher> aFirstAt;
+  int                                                             aConcave = 0, aConvex = 0;
+  for (int IC = 1; IC <= aNb; ++IC)
+  {
+    if (!IsConstant(IC))
+    {
+      return false;
+    }
+    for (int J = 1; J <= NbEdges(IC); ++J)
+    {
+      const TopoDS_Edge& anEdge = Edge(IC, J);
+      if (!anE2F.Contains(anEdge) || anE2F.FindFromKey(anEdge).Extent() != 2)
+      {
+        return false;
+      }
+      const ChFiDS_TypeOfConcavity aKind =
+        ChFi3d::DefineConnectType(anEdge,
+                                  TopoDS::Face(anE2F.FindFromKey(anEdge).First()),
+                                  TopoDS::Face(anE2F.FindFromKey(anEdge).Last()),
+                                  Precision::Confusion(),
+                                  false);
+      // an edge concave along a part of it and convex along the rest adds material and takes it
+      // away: neither a union nor a common of the parts is the fillet of it
+      if (aKind != ChFiDS_Concave && aKind != ChFiDS_Convex)
+      {
+        return false;
+      }
+      aConcave += aKind == ChFiDS_Concave ? 1 : 0;
+      aConvex += aKind == ChFiDS_Convex ? 1 : 0;
+      for (TopExp_Explorer aV(anEdge, TopAbs_VERTEX); aV.More(); aV.Next())
+      {
+        if (const int* aFirst = aFirstAt.Seek(aV.Current()))
         {
-          onward(*aPart, anExp.Current(), aMade);
+          const int aOne = aHead(*aFirst), anOther = aHead(IC);
+          aPartOf[std::max(aOne, anOther)] = std::min(aOne, anOther);
         }
         else
         {
-          aMade = aPart->Generated(anExp.Current());
-        }
-        for (NCollection_List<TopoDS_Shape>::Iterator aM(aMade); aM.More(); aM.Next())
-        {
-          NCollection_List<TopoDS_Shape> aCommoned;
-          onward(aCommon, aM.Value(), aCommoned);
-          for (NCollection_List<TopoDS_Shape>::Iterator aC(aCommoned); aC.More(); aC.Next())
-          {
-            NCollection_List<TopoDS_Shape> aFinal;
-            if (!aMerged->IsRemoved(aC.Value()))
-            {
-              aFinal = aMerged->Modified(aC.Value());
-              if (aFinal.IsEmpty())
-              {
-                aFinal.Append(aC.Value());
-              }
-            }
-            for (NCollection_List<TopoDS_Shape>::Iterator aF(aFinal); aF.More(); aF.Next())
-            {
-              if (aResult.Contains(aF.Value()) && aSeen.Add(aF.Value()))
-              {
-                anImages.Append(aF.Value());
-              }
-            }
-          }
+          aFirstAt.Bind(aV.Current(), IC);
         }
       }
-      myLaid.Bind(anExp.Current(), anImages);
     }
   }
-  return true;
+  if ((aConcave > 0) == (aConvex > 0))
+  {
+    return false;
+  }
+  // each part takes the first round no part it shares a ridge with is in
+  std::vector<int> aRoundOf(aNb + 1, -1);
+  int              aRounds = 0;
+  for (int IC = 1; IC <= aNb; ++IC)
+  {
+    if (aHead(IC) != IC)
+    {
+      continue;
+    }
+    std::vector<bool> isTaken(aRounds + 1, false);
+    for (const ChFi3d_RidgePair& aRidge : aRidges)
+    {
+      if (aRidge.First < 1 || aRidge.First > aNb || aRidge.Second < 1 || aRidge.Second > aNb)
+      {
+        return false;
+      }
+      const int aOne = aHead(aRidge.First), anOther = aHead(aRidge.Second);
+      if (aOne == anOther)
+      {
+        return false;
+      }
+      const int aBeyond = aOne == IC ? anOther : (anOther == IC ? aOne : 0);
+      if (aBeyond > 0 && aRoundOf[aBeyond] >= 0)
+      {
+        isTaken[aRoundOf[aBeyond]] = true;
+      }
+    }
+    int aRound = 0;
+    while (isTaken[aRound])
+    {
+      ++aRound;
+    }
+    aRoundOf[IC] = aRound;
+    aRounds      = std::max(aRounds, aRound + 1);
+  }
+  // the common of an argument with several tools is that with their union, not of them all
+  if (aConvex > 0 && aRounds > 2)
+  {
+    return false;
+  }
+  std::vector<std::unique_ptr<BRepFilletAPI_MakeFillet>> aParts;
+  std::vector<BRepFilletAPI_MakeFillet*>                 aBuilt;
+  Message_ProgressScope                                  aWork(theRange, "Ridges", aRounds + 1);
+  for (int aRound = 0; aRound < aRounds; ++aRound)
+  {
+    NCollection_Map<int> aLeft;
+    for (int IC = 1; IC <= aNb; ++IC)
+    {
+      if (aRoundOf[aHead(IC)] != aRound)
+      {
+        aLeft.Add(IC);
+      }
+    }
+    aParts.push_back(std::make_unique<BRepFilletAPI_MakeFillet>(myBody, GetFilletShape()));
+    BRepFilletAPI_MakeFillet& aPart = *aParts.back();
+    aPart.myLaysOtherwise           = LaysOtherwise::No;
+    CopyInto(aPart, aLeft, NCollection_Map<int>());
+    aPart.Build(aWork.Next());
+    if (aPart.IsStopped() || !aWork.More())
+    {
+      myStoppedLaying = true;
+      return false;
+    }
+    if (!aPart.IsDone())
+    {
+      return false;
+    }
+    TightenTheNew(aPart.Shape(), myBody);
+    aBuilt.push_back(&aPart);
+  }
+  // a join that lost a rounding whole is no fillet of them all
+  bool isLaid = LayJoined(aBuilt, aConcave > 0 ? BOPAlgo_FUSE : BOPAlgo_COMMON, aWork.Next());
+  for (int IC = 1; IC <= aNb && isLaid; ++IC)
+  {
+    bool isKept = false;
+    for (int J = 1; J <= NbEdges(IC) && !isKept; ++J)
+    {
+      isKept = myLaid.IsBound(Edge(IC, J)) && !myLaid.Images(Edge(IC, J)).IsEmpty();
+    }
+    isLaid = isKept;
+  }
+  if (!isLaid)
+  {
+    myLaid.Clear();
+  }
+  return isLaid;
 }
 
 //=================================================================================================
@@ -1366,7 +1710,7 @@ void BRepFilletAPI_MakeFillet::BuildLaid(const Message_ProgressRange& theRange)
     return;
   }
   // the walk, and the build kept on the surface where it is refused rolled on the edge
-  Message_ProgressScope aWork(theRange, "Fillet", 3);
+  Message_ProgressScope aWork(theRange, "Fillet", 4);
   myBuilder.Compute(aWork.Next());
   // done with no face made is not done (BRepFilletAPI_MadeAFace)
   const bool isDone = myBuilder.IsDone() && BRepFilletAPI_MadeAFace(myBuilder, myBody);
@@ -1397,13 +1741,29 @@ void BRepFilletAPI_MakeFillet::BuildLaid(const Message_ProgressRange& theRange)
     // 982.481444021
     // A CONCAVE EDGE KEPT ON ITS SURFACE WHOSE FACE BEYOND GROWS (or past both its faces): the
     // fill laid directly
+    // a fault of the kernel in the parts or in their join leaves the refusal of the walk standing
+    const auto isComposed = [this](const Message_ProgressRange& theOfRidges) {
+      try
+      {
+        OCC_CATCH_SIGNALS
+        return ComposeAcrossTheRidges(theOfRidges);
+      }
+      catch (const Standard_Failure&)
+      {
+        myLaid.Clear();
+        return false;
+      }
+    };
+    // ROUNDINGS MEETING IN A RIDGE WHOSE ENDS NO ONE FACE CLOSES are built apart and joined: two
+    // ribs 10 long on a plate of 20, 3 apart, their feet R2 each, add 16.957816 mm^3 - the section
+    // under the ridge times the length
     const bool isConcaveFill = NbContours() == 1 && NbEdges(1) == 1 && IsConstant(1)
                                && myBuilder.OverflowOf(myBuilder.Value(1)) == ChFi3d_KeepSurface
                                && LayConcaveFillPastItsFaces(myBody, Edge(1, 1), Radius(1), myLaid);
     if (isConcaveFill
         || (aRadius > 0.0
             && BRepFilletAPI_RoundedBox::Lay(myBody, aRadius, Precision::Confusion(), myLaid))
-        || ComposeAcrossTheCrossing())
+        || ComposeAcrossTheCrossing() || isComposed(aWork.Next()))
     {
       TakeTheLaid();
       return;
@@ -1477,7 +1837,7 @@ bool BRepFilletAPI_MakeFillet::LayOnSurfaceWhereTheEdgeCannot(const Message_Prog
   // to the same end (an edge R3 between the rounded feet of two bosses, feet R0.5: refused again
   // kept on its surface after it was refused rolled on its edge, built from the start)
   BRepFilletAPI_MakeFillet aPart(myBody, GetFilletShape());
-  CopyInto(aPart, 0, anOnSurface);
+  CopyInto(aPart, NCollection_Map<int>(), anOnSurface);
   aPart.Build(theRange);
   if (aPart.IsStopped())
   {
@@ -1574,7 +1934,7 @@ bool BRepFilletAPI_MakeFillet::WalkAsItEndsWhereRunningOffFails(
   // built afresh, every contour as asked, each side that runs off onto a wall ended as the walk
   // ends it
   BRepFilletAPI_MakeFillet aPart(myBody, GetFilletShape());
-  CopyInto(aPart, 0, NCollection_Map<int>());
+  CopyInto(aPart, NCollection_Map<int>(), NCollection_Map<int>());
   aPart.myBuilder.SetRunOff(ChFi3d_RunOff::AsTheWalkEnds);
   aPart.Build(theRange);
   if (aPart.IsStopped())
@@ -1599,7 +1959,7 @@ bool BRepFilletAPI_MakeFillet::WalkAsItEndsWhereRunningOffFails(
 //=================================================================================================
 
 void BRepFilletAPI_MakeFillet::CopyInto(BRepFilletAPI_MakeFillet&   thePart,
-                                        const int                   theLeft,
+                                        const NCollection_Map<int>& theLeft,
                                         const NCollection_Map<int>& theOnSurface)
 {
   thePart.SetTangentPropagation(myBuilder.TangentPropagation());
@@ -1624,7 +1984,7 @@ void BRepFilletAPI_MakeFillet::CopyInto(BRepFilletAPI_MakeFillet&   thePart,
   }
   for (int IC = 1; IC <= NbContours(); ++IC)
   {
-    if (IC == theLeft)
+    if (theLeft.Contains(IC))
     {
       continue;
     }

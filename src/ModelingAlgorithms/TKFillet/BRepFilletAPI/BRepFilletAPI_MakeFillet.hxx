@@ -17,6 +17,7 @@
 #ifndef _BRepFilletAPI_MakeFillet_HeaderFile
 #define _BRepFilletAPI_MakeFillet_HeaderFile
 
+#include <BOPAlgo_Operation.hxx>
 #include <ChFi3d_Overflow.hxx>
 #include <BlendFunc_SectionFamily.hxx>
 #include <Standard.hxx>
@@ -37,6 +38,7 @@
 #include <GeomAbs_Shape.hxx>
 #include <gp_Pnt2d.hxx>
 #include <optional>
+#include <vector>
 #include <NCollection_Array1.hxx>
 #include <Standard_Integer.hxx>
 #include <NCollection_List.hxx>
@@ -467,6 +469,23 @@ private:
   //! where the contours are not such a corner.
   bool ComposeAcrossTheCrossing();
 
+  //! THE CONTOURS MEETING IN RIDGES (ChFi3d_Builder::RidgePairs) AND REFUSED, composed: the
+  //! fillets of the contours sharing no ridge, each built on the body on its own, united where
+  //! every edge asked is concave (each only adds material) and their common taken where every one
+  //! is convex (each only takes it away). Contours meeting at a vertex stay in one part, the corner
+  //! being of them all. False, nothing laid, where edges of both kinds are asked or one is of both,
+  //! a contour is of a radius that varies, two contours of one ridge meet at a vertex, a part is
+  //! refused, or the result is not sound.
+  bool ComposeAcrossTheRidges(const Message_ProgressRange& theRange);
+
+  //! The fillets theParts of this body joined by theHow, laid as the result (myLaid) with the
+  //! history of each part carried through; the pieces the join cut a face into are merged, two
+  //! faces of the body stay two. False, nothing laid, where the join fails or is stopped, is not
+  //! sound or has not as many solids as the body.
+  bool LayJoined(const std::vector<BRepFilletAPI_MakeFillet*>& theParts,
+                 const BOPAlgo_Operation                       theHow,
+                 const Message_ProgressRange&                  theRange);
+
   //! THE CORNERS OF CURVATURE CONTINUOUS ROUNDINGS LAID CURVATURE CONTINUOUS
   //! (BRepFilletAPI_G2Corner): each face the walk filled a corner with, every stripe beside it of a
   //! section continuous in curvature, is laid again on its own as pieces G2 across its borders, the
@@ -499,10 +518,10 @@ private:
   //! one with its history: each face, edge and vertex of the body bound to what thePart made of it.
   void TakeLaid(BRepFilletAPI_MakeFillet& thePart);
 
-  //! thePart given the settings and the contours of this fillet, but contour theLeft (0: none),
+  //! thePart given the settings and the contours of this fillet, but the contours theLeft,
   //! the contours of theOnSurface kept on their surfaces.
   void CopyInto(BRepFilletAPI_MakeFillet&   thePart,
-                const int                   theLeft,
+                const NCollection_Map<int>& theLeft,
                 const NCollection_Map<int>& theOnSurface);
 
   //! theShape laid as the result, its history the history so far carried through theSplits (a face
@@ -562,7 +581,7 @@ private:
   };
 
   //! Whether a refused build is laid otherwise (BRepFilletAPI_RoundedBox,
-  //! ComposeAcrossTheCrossing): not for the parts a composition builds.
+  //! ComposeAcrossTheCrossing, ComposeAcrossTheRidges): not for the parts a composition builds.
   LaysOtherwise myLaysOtherwise = LaysOtherwise::Yes;
   //! The fillet laid otherwise where the walk of the blends refuses it: every edge of a box at half
   //! its least side, a corner of two mitres composed.

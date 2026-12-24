@@ -938,7 +938,7 @@ void ChFi3d_Builder::Compute(const Message_ProgressRange& theRange)
   std::vector<ChFi3d_RidgeEnd> aRidgeEnds;
   if (done)
   {
-    myWork.StripePairs += ChFi3d_LayRidges(myListStripe, DStr, tolesp, aRidgeEnds);
+    myWork.StripePairs += ChFi3d_LayRidges(myListStripe, DStr, tolesp, aRidgeEnds, myRidgePairs);
   }
   if (done)
   {
@@ -1311,6 +1311,15 @@ void ChFi3d_Builder::Compute(const Message_ProgressRange& theRange)
         {
           OCC_CATCH_SIGNALS
           aHolds = ChFi3d_ResultHolds(myShape, myShapeResult);
+          // A RIDGE NEEDS ONE FACE CLOSING BOTH ROUNDINGS AT EACH END: where the face between them
+          // runs on past their ends (two ribs shorter than the plate they stand on, a gap of 3
+          // between them, their feet rounded R2) their caps are two faces that would have to become
+          // one, and the merge leaves wires that do not close. Looked at by the whole check only
+          // where contours meet in a ridge, and a body not sound before is not held to it
+          if (aHolds && !myRidgePairs.empty() && !BRepCheck_Analyzer(myShapeResult).IsValid())
+          {
+            aHolds = !BRepCheck_Analyzer(myShape).IsValid();
+          }
         }
         catch (Standard_Failure const&)
         {
@@ -1743,6 +1752,7 @@ void ChFi3d_Builder::Reset()
   myRunOutCuts.Clear();
   done   = false;
   myWork = ChFi3d_WorkDone();
+  myRidgePairs.clear();
   myFaceTools.Clear();
   myVDataMap.Clear();
   myOverflowed.Clear();

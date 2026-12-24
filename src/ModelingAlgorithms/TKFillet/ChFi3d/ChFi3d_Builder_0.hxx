@@ -18,6 +18,7 @@
 #define ChFi3d_Builder_0_HeaderFile
 
 #include <ChFi3d_FaceTools.hxx>
+#include <ChFi3d_RidgePair.hxx>
 #include <vector>
 #include <TopOpeBRepDS_SurfaceCurveInterference.hxx>
 #include <TopOpeBRepDS_CurvePointInterference.hxx>
@@ -624,16 +625,19 @@ struct ChFi3d_RidgeEnd
   int                          OnS;
 };
 
-//! THE ROUNDINGS OF TWO EDGES OF ONE PLANE FACE WHOSE CONTACTS CROSS OVER IT MEET IN A RIDGE: every
-//! pair of stripes of one cylinder each between two planes, sharing a plane face B, their axes
-//! parallel, whose circles meet inside both arcs nearer B, has the side of each on B laid on the
-//! line where the two cylinders meet; the two lines on B then coincide and are merged, and B is
-//! eaten. The ends of the sides laid are added to theEnds; how many pairs were looked at. Defined
+//! THE ROUNDINGS OF TWO EDGES OF ONE FACE WHOSE CONTACTS CROSS OVER IT MEET IN A RIDGE: every pair
+//! of stripes of one cylinder each between two faces swept along its axis (a plane, a cylinder of a
+//! parallel axis), sharing a face B, their axes parallel, whose circles meet inside both arcs
+//! nearer B, has the side of each on B laid on the line where the two cylinders meet; the two lines
+//! on B then coincide and are merged, and B is eaten. The ends of the sides laid are added to
+//! theEnds, the contours of each such pair to thePairs, and those of a pair whose contacts stand
+//! within the tolerance of one another, which is not laid; how many pairs were looked at. Defined
 //! in ChFi3d_Builder_Ridge.cxx.
 int ChFi3d_LayRidges(const NCollection_List<occ::handle<ChFiDS_Stripe>>& theStripes,
                      TopOpeBRepDS_DataStructure&                         theDS,
                      const double                                        theTol3d,
-                     std::vector<ChFi3d_RidgeEnd>&                       theEnds);
+                     std::vector<ChFi3d_RidgeEnd>&                       theEnds,
+                     std::vector<ChFi3d_RidgePair>&                      thePairs);
 
 //! The tolerance of every point ending a side laid on a ridge (theEnds) from what stands at it: the
 //! common point, the ridge line, the cylinder there and the end of the cork, not the face under the

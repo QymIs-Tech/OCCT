@@ -3962,6 +3962,319 @@ TEST(BRepFilletAPI_MakeFilletTest, RoundingsOfBothEdgesOfAFaceNarrowerThanTheirT
   }
 }
 
+namespace
+{
+//! What the ridge test stands on: two ribs on a plate, or a tongue out of a block.
+enum class RidgeBody
+{
+  RibsShortBothEnds,
+  RibsShortOneEnd,
+  RibsAsLongAsThePlate,
+  Tongue
+};
+
+//! The area two circles of theR tangent to a line and to the two sides of a gap theGap fill of the
+//! corners, what both cover once: twice the area under one up to the middle of the gap, where they
+//! meet, or whole where the gap is wider than both.
+double AreaUnderTheRidge(const double theR, const double theGap)
+{
+  const double aTo   = std::min(theGap / 2.0, theR);
+  const auto   aRoot = [theR](const double theU) {
+    return 0.5
+           * (theU * std::sqrt(std::max(0.0, theR * theR - theU * theU))
+              + theR * theR * std::asin(theU / theR));
+  };
+  return 2.0 * (theR * aTo - (aRoot(theR) - aRoot(theR - aTo)));
+}
+
+TopoDS_Shape OneBody(const TopoDS_Shape& theShape)
+{
+  ShapeUpgrade_UnifySameDomain anUnify(theShape, true, true, true);
+  anUnify.Build();
+  return anUnify.Shape();
+}
+
+double VolumeKept(const TopoDS_Shape& theShape)
+{
+  GProp_GProps aProps;
+  BRepGProp::VolumeProperties(theShape, aProps);
+  return aProps.Mass();
+}
+
+//! The straight edges of theBody whose middles stand in theMiddles.
+std::vector<TopoDS_Edge> EdgesAt(const TopoDS_Shape& theBody, const std::vector<gp_Pnt>& theMiddles)
+{
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> anEdges;
+  TopExp::MapShapes(theBody, TopAbs_EDGE, anEdges);
+  std::vector<TopoDS_Edge> aFound;
+  for (const gp_Pnt& aMiddle : theMiddles)
+  {
+    for (int i = 1; i <= anEdges.Extent(); ++i)
+    {
+      const BRepAdaptor_Curve aCurve(TopoDS::Edge(anEdges(i)));
+      if (aCurve.GetType() == GeomAbs_Line
+          && aCurve.Value(0.5 * (aCurve.FirstParameter() + aCurve.LastParameter()))
+                 .Distance(aMiddle)
+               < 1.e-6)
+      {
+        aFound.push_back(TopoDS::Edge(anEdges(i)));
+      }
+    }
+  }
+  return aFound;
+}
+} // namespace
+
+// Two roundings meeting in a ridge over a face that runs on past their ends: two ribs on a plate 30
+// x 20 x 5, theGap apart, their feet rounded R2, the ribs shorter than the plate at both ends, at
+// one, at none; and the top edges of a tongue rounded, its top one plane with the block it stands
+// out of. What is added or taken is the section under the ridge times the length, for every gap
+// down to a millionth short of the sum of the radii, a hair over it and well over it; each edge has
+// its rounding in the result.
+TEST(BRepFilletAPI_MakeFilletTest, RoundingsMeetingInARidgeOverAFaceThatRunsOnAreJoined)
+{
+  const double aR = 2.0;
+  for (const RidgeBody aKind : {RidgeBody::RibsShortBothEnds,
+                                RidgeBody::RibsShortOneEnd,
+                                RidgeBody::RibsAsLongAsThePlate,
+                                RidgeBody::Tongue})
+  {
+    for (const double aGap :
+         {2.5, 3.0, 3.5, 3.9, 3.97, 3.98, 3.985, 3.99, 3.995, 3.999, 3.9999, 3.99999, 4.5})
+    {
+      const std::string aCase =
+        "body " + std::to_string(static_cast<int>(aKind)) + ", gap " + std::to_string(aGap);
+      TopoDS_Shape        aBody;
+      std::vector<gp_Pnt> aMiddles;
+      double              aLength = 10.0;
+      if (aKind == RidgeBody::Tongue)
+      {
+        aBody = OneBody(
+          BRepAlgoAPI_Fuse(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(20, 10, 8)).Shape(),
+                           BRepPrimAPI_MakeBox(gp_Pnt(8, 10, 0), gp_Pnt(8 + aGap, 20, 8)).Shape())
+            .Shape());
+        aMiddles = {gp_Pnt(8, 15, 8), gp_Pnt(8 + aGap, 15, 8)};
+      }
+      else
+      {
+        const double aFrom = aKind == RidgeBody::RibsAsLongAsThePlate ? 0.0 : 5.0;
+        const double aTo   = aKind == RidgeBody::RibsShortBothEnds ? 15.0 : 20.0;
+        aLength            = aTo - aFrom;
+        aBody              = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(30, 20, 5)).Shape();
+        for (const double anX : {5.0, 10.0 + aGap})
+        {
+          aBody = BRepAlgoAPI_Fuse(
+                    aBody,
+                    BRepPrimAPI_MakeBox(gp_Pnt(anX, aFrom, 5), gp_Pnt(anX + 5.0, aTo, 12)).Shape())
+                    .Shape();
+        }
+        aBody    = OneBody(aBody);
+        aMiddles = {gp_Pnt(10, 0.5 * (aFrom + aTo), 5), gp_Pnt(10 + aGap, 0.5 * (aFrom + aTo), 5)};
+      }
+      const std::vector<TopoDS_Edge> anEdges = EdgesAt(aBody, aMiddles);
+      ASSERT_EQ(anEdges.size(), 2u) << aCase;
+      BRepFilletAPI_MakeFillet aFillet(aBody);
+      for (const TopoDS_Edge& anEdge : anEdges)
+      {
+        aFillet.Add(aR, anEdge);
+      }
+      aFillet.Build();
+      ASSERT_TRUE(aFillet.IsDone()) << aCase;
+      EXPECT_TRUE(BRepCheck_Analyzer(aFillet.Shape()).IsValid()) << aCase;
+      const double aWay = aKind == RidgeBody::Tongue ? -1.0 : 1.0;
+      EXPECT_NEAR(aWay * (VolumeKept(aFillet.Shape()) - VolumeKept(aBody)),
+                  AreaUnderTheRidge(aR, aGap) * aLength,
+                  1.e-5)
+        << aCase;
+      for (const TopoDS_Edge& anEdge : anEdges)
+      {
+        EXPECT_FALSE(aFillet.Generated(anEdge).IsEmpty()) << aCase;
+      }
+    }
+  }
+}
+
+namespace
+{
+//! Two ribs 3 apart on a plate, the ribs shorter than it at both ends, the plate and the ribs of
+//! two pieces each, their faces left in two: a plate 30 x 20 x 5 with 10 more along X, ribs 4 high
+//! with 3 more on top.
+TopoDS_Shape RibsOfTwoPieces()
+{
+  NCollection_List<TopoDS_Shape> aFirst, aRest;
+  aFirst.Append(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), gp_Pnt(30, 20, 5)).Shape());
+  aRest.Append(BRepPrimAPI_MakeBox(gp_Pnt(30, 0, 0), gp_Pnt(40, 20, 5)).Shape());
+  for (const double anX : {5.0, 13.0})
+  {
+    aRest.Append(BRepPrimAPI_MakeBox(gp_Pnt(anX, 5, 5), gp_Pnt(anX + 5, 15, 9)).Shape());
+    aRest.Append(BRepPrimAPI_MakeBox(gp_Pnt(anX, 5, 9), gp_Pnt(anX + 5, 15, 12)).Shape());
+  }
+  BRepAlgoAPI_BooleanOperation aFuse;
+  aFuse.SetArguments(aFirst);
+  aFuse.SetTools(aRest);
+  aFuse.SetOperation(BOPAlgo_FUSE);
+  aFuse.Build();
+  return aFuse.Shape();
+}
+} // namespace
+
+// The roundings joined at a ridge leave the faces of the body as they were: the faces a body keeps
+// in two pieces on one surface stay two, each face of the body has its image, and each face of the
+// result comes of the body. The ends of the two ribs, which the ends of the fills between them make
+// one, are one face standing for both.
+TEST(BRepFilletAPI_MakeFilletTest, RoundingsJoinedAtARidgeKeepTheFacesOfTheBodyApart)
+{
+  const TopoDS_Shape             aBody   = RibsOfTwoPieces();
+  const std::vector<TopoDS_Edge> anEdges = EdgesAt(aBody, {gp_Pnt(10, 10, 5), gp_Pnt(13, 10, 5)});
+  ASSERT_EQ(anEdges.size(), 2u);
+  BRepFilletAPI_MakeFillet aFillet(aBody);
+  for (const TopoDS_Edge& anEdge : anEdges)
+  {
+    aFillet.Add(2.0, anEdge);
+  }
+  aFillet.Build();
+  ASSERT_TRUE(aFillet.IsDone());
+  EXPECT_TRUE(BRepCheck_Analyzer(aFillet.Shape()).IsValid());
+  EXPECT_NEAR(VolumeKept(aFillet.Shape()) - VolumeKept(aBody),
+              AreaUnderTheRidge(2.0, 3.0) * 10.0,
+              1.e-5);
+
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aBefore, anAfter, aTold;
+  TopExp::MapShapes(aBody, TopAbs_FACE, aBefore);
+  TopExp::MapShapes(aFillet.Shape(), TopAbs_FACE, anAfter);
+  // the plate 10, each rib 9; the two ends of the ribs at y = 5 and at y = 15 become one each, and
+  // there are two roundings
+  EXPECT_EQ(aBefore.Extent(), 28);
+  EXPECT_EQ(anAfter.Extent(), 28);
+  for (int i = 1; i <= aBefore.Extent(); ++i)
+  {
+    NCollection_List<TopoDS_Shape> anImages = aFillet.Modified(aBefore(i));
+    if (anImages.IsEmpty() && !aFillet.IsDeleted(aBefore(i)))
+    {
+      anImages.Append(aBefore(i));
+    }
+    EXPECT_EQ(anImages.Extent(), 1) << "the face " << i << " of the body";
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(anImages); anIt.More(); anIt.Next())
+    {
+      EXPECT_TRUE(anAfter.Contains(anIt.Value())) << "the face " << i << " told as one not there";
+      aTold.Add(anIt.Value());
+    }
+  }
+  for (const TopoDS_Edge& anEdge : anEdges)
+  {
+    const NCollection_List<TopoDS_Shape>& aRound = aFillet.Generated(anEdge);
+    for (NCollection_List<TopoDS_Shape>::Iterator anIt(aRound); anIt.More(); anIt.Next())
+    {
+      aTold.Add(anIt.Value());
+    }
+  }
+  for (int i = 1; i <= anAfter.Extent(); ++i)
+  {
+    EXPECT_TRUE(aTold.Contains(anAfter(i)))
+      << "the face " << i << " of the result comes of nothing";
+  }
+}
+
+// The parts of roundings joined at a ridge, and their join, ask the stop of the range they are
+// built in: stopped at any ask, the fillet is not done and says it was stopped.
+TEST(BRepFilletAPI_MakeFilletTest, RoundingsJoinedAtARidgeHearTheStop)
+{
+  const TopoDS_Shape             aBody   = RibsOfTwoPieces();
+  const std::vector<TopoDS_Edge> anEdges = EdgesAt(aBody, {gp_Pnt(10, 10, 5), gp_Pnt(13, 10, 5)});
+  const auto aBuilt = [&](const int theFrom, bool& theIsDone, bool& theIsStopped) {
+    occ::handle<CountingStop> aStop = new CountingStop(theFrom);
+    BRepFilletAPI_MakeFillet  aFillet(aBody);
+    for (const TopoDS_Edge& anEdge : anEdges)
+    {
+      aFillet.Add(2.0, anEdge);
+    }
+    aFillet.Build(aStop->Start());
+    theIsDone    = aFillet.IsDone();
+    theIsStopped = aFillet.IsStopped();
+    return aStop->Asks();
+  };
+  bool      isDone = false, isStopped = false;
+  const int aNbAsks = aBuilt(INT_MAX, isDone, isStopped);
+  EXPECT_TRUE(isDone);
+  EXPECT_FALSE(isStopped);
+  // the last ask but a few comes in the join
+  const int aStep = std::max(1, aNbAsks / 40);
+  for (int aFrom = 1; aFrom < aNbAsks; aFrom += aStep)
+  {
+    aBuilt(aFrom, isDone, isStopped);
+    EXPECT_FALSE(isDone) << "stopped at ask " << aFrom << " of " << aNbAsks;
+    EXPECT_TRUE(isStopped) << "stopped at ask " << aFrom << " of " << aNbAsks;
+  }
+}
+
+// The strip of a column between the roundings of its two edges eaten: a pocket with a column R5 at
+// each corner, a wall a little nearer to the columns at one side, the eight upright edges rounded
+// at once. Columns as high as the rim close the roundings by one face, higher ones do not: both
+// build, and what is added is the same. (R8.6 with the wall 6.05 in is reported behaviour: refused,
+// where 6.0 was built.)
+TEST(BRepFilletAPI_MakeFilletTest, RoundingsOfAColumnWhoseStripBetweenThemIsEatenAreJoined)
+{
+  for (const double aWall : {6.0, 5.945, 6.05})
+  {
+    for (const double aR : {8.0, 8.6, 9.0, 10.0})
+    {
+      double anAdded[2] = {0.0, 0.0};
+      for (const int aHigher : {0, 1})
+      {
+        const std::string aCase =
+          "wall " + std::to_string(aWall) + ", R" + std::to_string(aR)
+          + (aHigher == 1 ? ", columns over the rim" : ", columns to the rim");
+        const double aTop = aHigher == 1 ? 6.0 : 4.0;
+        TopoDS_Shape aBody =
+          BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(gp_Pnt(0, 0, -2), gp_Pnt(49, 67, 4)).Shape(),
+                          BRepPrimAPI_MakeBox(gp_Pnt(6, 6, 0), gp_Pnt(43, 67 - aWall, 4)).Shape())
+            .Shape();
+        for (const double anX : {5.0, 44.0})
+        {
+          for (const double anY : {5.0, 62.0})
+          {
+            aBody =
+              BRepAlgoAPI_Fuse(
+                aBody,
+                BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(anX, anY, 0), gp::DZ()), 5.0, aTop).Shape())
+                .Shape();
+          }
+        }
+        aBody = OneBody(aBody);
+        // where a wall crosses the circle of a column: 1 off its axis, or 62 - (67 - aWall)
+        const double        aNear = std::sqrt(24.0);
+        const double        aFar  = std::sqrt(25.0 - (aWall - 5.0) * (aWall - 5.0));
+        std::vector<gp_Pnt> aPlaces;
+        for (const double anX : {5.0, 44.0})
+        {
+          const double anIn = anX < 20.0 ? 1.0 : -1.0;
+          aPlaces.push_back(gp_Pnt(anX + anIn, 5.0 + aNear, 2.0));
+          aPlaces.push_back(gp_Pnt(anX + anIn * aNear, 6.0, 2.0));
+          aPlaces.push_back(gp_Pnt(anX + anIn, 62.0 - aNear, 2.0));
+          aPlaces.push_back(gp_Pnt(anX + anIn * aFar, 67.0 - aWall, 2.0));
+        }
+        const std::vector<TopoDS_Edge> anEdges = EdgesAt(aBody, aPlaces);
+        ASSERT_EQ(anEdges.size(), 8u) << aCase;
+        BRepFilletAPI_MakeFillet aFillet(aBody);
+        for (const TopoDS_Edge& anEdge : anEdges)
+        {
+          aFillet.Add(aR, anEdge);
+        }
+        aFillet.Build();
+        ASSERT_TRUE(aFillet.IsDone()) << aCase;
+        EXPECT_TRUE(BRepCheck_Analyzer(aFillet.Shape()).IsValid()) << aCase;
+        anAdded[aHigher] = VolumeKept(aFillet.Shape()) - VolumeKept(aBody);
+        for (const TopoDS_Edge& anEdge : anEdges)
+        {
+          EXPECT_FALSE(aFillet.Generated(anEdge).IsEmpty()) << aCase;
+        }
+      }
+      EXPECT_GT(anAdded[0], 0.0);
+      EXPECT_NEAR(anAdded[0], anAdded[1], 1.e-5) << "wall " << aWall << ", R" << aR;
+    }
+  }
+}
+
 // The work of rounding a plate of pockets grows as its edges: a plate (8 n)^2 x 10 with n x n
 // pockets 4 wide and 3 deep on a pitch of 8, every edge of its top face rounded R0.5. From 4 x 4 to
 // 8 x 8 its edges grow 3.82 times; each count of the work done (pairs of stripes looked at, curves

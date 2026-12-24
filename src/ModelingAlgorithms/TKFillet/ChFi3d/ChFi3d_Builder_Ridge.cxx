@@ -8,12 +8,15 @@
 // OCCT_LGPL_EXCEPTION.txt. Consult the file LICENSE_LGPL_21.txt included in OCCT
 // distribution for complete text of the license and disclaimer of any warranty.
 
-// THE RIDGE OF TWO ROUNDINGS OF ONE PLANE FACE: two cylinders of plane-plane roundings sharing a
-// plane face B whose lines of contact on B cross over one another meet where the two cylinders
-// meet. A slot 4 wide and 3 deep in a block 20 x 10 x 10, both bottom edges R2.01, keeps
-// 1897.340256 mm^3, a wall 20 x 2 x 10 both top edges R1.3 385.632505: over 1404 runs of slots 2 to
-// 6 wide, 3 and 5 deep, walls 2 and 4 thick, equal and unequal radii, mirrored and turned, every
-// result is sound and within 1e-8 of the closed form.
+// THE RIDGE OF TWO ROUNDINGS OF ONE FACE: two cylinders of roundings sharing a face B, all their
+// faces swept along the edges (a plane, a cylinder of an axis along them), whose lines of contact
+// on B cross over one another meet where the two cylinders meet. A slot 4 wide and 3 deep in a
+// block 20 x 10 x 10, both bottom edges R2.01, keeps 1897.340256 mm^3, a wall 20 x 2 x 10 both top
+// edges R1.3 385.632505: over 1404 runs of slots 2 to 6 wide, 3 and 5 deep, walls 2 and 4 thick,
+// equal and unequal radii, mirrored and turned, every result is sound and within 1e-8 of the closed
+// form. A column R5 standing 1 off two walls at right angles, its edges with both rounded R8.6, has
+// its strip between the roundings eaten: the ridge stands on no face but between the two cylinders
+// the same way.
 
 #include <Bnd_Box.hxx>
 #include <BndLib_AddSurface.hxx>
@@ -83,8 +86,59 @@ struct ChFi3d_RidgeSide
   double                               UO  = 0.0;
 };
 
+//! Whether theFace is swept along theAxis: a plane, or a cylinder of an axis along it. A rounding
+//! of a straight edge touches such a face along a line of the direction of the edge. A plane needs
+//! no look at the axis: the line of contact on it is an isoline of the cylinder of the rounding.
+bool ChFi3d_SweptAlong(const TopoDS_Face& theFace, const gp_Dir& theAxis)
+{
+  const BRepAdaptor_Surface aSurf(theFace, false);
+  return aSurf.GetType() == GeomAbs_Plane
+         || (aSurf.GetType() == GeomAbs_Cylinder
+             && aSurf.Cylinder().Axis().Direction().IsParallel(theAxis, Precision::Angular()));
+}
+
+//! How far theP stands from the surface of theFace, a plane or a cylinder.
+double ChFi3d_OffFace(const TopoDS_Face& theFace, const gp_Pnt& theP)
+{
+  const BRepAdaptor_Surface aSurf(theFace, false);
+  if (aSurf.GetType() == GeomAbs_Plane)
+  {
+    return aSurf.Plane().Distance(theP);
+  }
+  const gp_Cylinder aCyl = aSurf.Cylinder();
+  return std::abs(gp_Lin(aCyl.Axis()).Distance(theP) - aCyl.Radius());
+}
+
+//! The line on theFace, a plane or a cylinder swept along theAlong, under the line of space through
+//! theP along theAlong, of one parameter with it. On a cylinder its u is the one nearest to that of
+//! the line of theFI it replaces, in the turn that one was laid in.
+occ::handle<Geom2d_Line> ChFi3d_LineUnder(const TopoDS_Face&             theFace,
+                                          const gp_Pnt&                  theP,
+                                          const gp_Dir&                  theAlong,
+                                          const ChFiDS_FaceInterference& theFI)
+{
+  const BRepAdaptor_Surface aSurf(theFace, false);
+  double                    aU = 0.0, aV = 0.0;
+  if (aSurf.GetType() == GeomAbs_Plane)
+  {
+    const gp_Ax3 aPos = aSurf.Plane().Position();
+    ElSLib::PlaneParameters(aPos, theP, aU, aV);
+    return new Geom2d_Line(
+      gp_Pnt2d(aU, aV),
+      gp_Dir2d(theAlong.Dot(aPos.XDirection()), theAlong.Dot(aPos.YDirection())));
+  }
+  const gp_Cylinder aCyl = aSurf.Cylinder();
+  ElSLib::CylinderParameters(aCyl.Position(), aCyl.Radius(), theP, aU, aV);
+  const bool isUp = theAlong.Dot(aCyl.Axis().Direction()) > 0.0;
+  if (!theFI.PCurveOnFace().IsNull())
+  {
+    aU = ChFi3d_Near(aU, theFI.PCurveOnFace()->Value(theFI.FirstParameter()).X());
+  }
+  return new Geom2d_Line(gp_Pnt2d(aU, aV), gp_Dir2d(0.0, isUp ? 1.0 : -1.0));
+}
+
 //! The side of theSD on the face of index theB; false where theSD is no cylinder laid between two
-//! planes with isolines on both sides.
+//! faces swept along its axis with isolines on both sides.
 bool ChFi3d_RidgeSideOn(const TopOpeBRepDS_DataStructure&   theDS,
                         const occ::handle<ChFiDS_SurfData>& theSD,
                         const int                           theB,
@@ -103,8 +157,8 @@ bool ChFi3d_RidgeSideOn(const TopOpeBRepDS_DataStructure&   theDS,
   }
   for (int aS = 1; aS <= 2; ++aS)
   {
-    if (BRepAdaptor_Surface(TopoDS::Face(theDS.Shape(theSD->Index(aS))), false).GetType()
-        != GeomAbs_Plane)
+    if (!ChFi3d_SweptAlong(TopoDS::Face(theDS.Shape(theSD->Index(aS))),
+                           theSide.Cyl->Axis().Direction()))
     {
       return false;
     }
@@ -139,18 +193,13 @@ void ChFi3d_LayOnRidge(TopOpeBRepDS_DataStructure& theDS,
   gp_Pnt                              aP0;
   gp_Vec                              aDu, aDv;
   theSide.Cyl->D1(aU, aV0, aP0, aDu, aDv);
-  const gp_Dir anAlong(aDv * aDV);
-  const gp_Pln aPlane = BRepAdaptor_Surface(aFace, false).Plane();
-  double       aPu = 0.0, aPv = 0.0;
-  ElSLib::PlaneParameters(aPlane.Position(), aP0, aPu, aPv);
-  const gp_Dir2d           aDir(gp_Vec(anAlong).Dot(gp_Vec(aPlane.Position().XDirection())),
-                                gp_Vec(anAlong).Dot(gp_Vec(aPlane.Position().YDirection())));
+  const gp_Dir             anAlong(aDv * aDV);
   occ::handle<Geom_Line>   aLine    = new Geom_Line(gp_Lin(aP0, anAlong));
   const TopAbs_Orientation aTransit = aFI.Transition();
   const double             aFirst = aFI.FirstParameter(), aLast = aFI.LastParameter();
   aFI.SetInterference(ChFiKPart_IndexCurveInDS(aLine, theDS),
                       aTransit,
-                      new Geom2d_Line(gp_Pnt2d(aPu, aPv), aDir),
+                      ChFi3d_LineUnder(aFace, aP0, anAlong, aFI),
                       new Geom2d_Line(gp_Pnt2d(aU, aV0), anOld->Direction()));
   aFI.SetFirstParameter(aFirst);
   aFI.SetLastParameter(aLast);
@@ -172,7 +221,8 @@ void ChFi3d_LayOnRidge(TopOpeBRepDS_DataStructure& theDS,
 int ChFi3d_LayRidges(const NCollection_List<occ::handle<ChFiDS_Stripe>>& theStripes,
                      TopOpeBRepDS_DataStructure&                         theDS,
                      const double                                        theTol3d,
-                     std::vector<ChFi3d_RidgeEnd>&                       theEnds)
+                     std::vector<ChFi3d_RidgeEnd>&                       theEnds,
+                     std::vector<ChFi3d_RidgePair>&                      thePairs)
 {
   // two stripes laid on a ridge have a point of it on both cylinders inside both arcs and both
   // spans: the boxes of their patches (the arc between their sides, the span of both sides) meet.
@@ -377,16 +427,23 @@ int ChFi3d_LayRidges(const NCollection_List<occ::handle<ChFiDS_Stripe>>& theStri
         const double anAlong = (aR1 * aR1 - aR2 * aR2 + aDist * aDist) / (2.0 * aDist);
         const double aHeight = std::sqrt(std::max(0.0, aR1 * aR1 - anAlong * anAlong));
         const gp_Pnt aM      = aC1.Translated(gp_Vec(aE) * anAlong);
-        const gp_Pln aPlane  = BRepAdaptor_Surface(TopoDS::Face(theDS.Shape(aB)), false).Plane();
+        const TopoDS_Face aFaceB  = TopoDS::Face(theDS.Shape(aB));
         gp_Pnt       aRidge  = aM.Translated(gp_Vec(aF) * aHeight);
         const gp_Pnt anOther = aM.Translated(gp_Vec(aF) * -aHeight);
-        if (aPlane.Distance(anOther) < aPlane.Distance(aRidge))
+        if (ChFi3d_OffFace(aFaceB, anOther) < ChFi3d_OffFace(aFaceB, aRidge))
         {
           aRidge = anOther;
         }
         double aU1 = 0.0, aV1 = 0.0, aU2 = 0.0, aV2 = 0.0;
         ElSLib::CylinderParameters(aS1.Cyl->Position(), aR1, aRidge, aU1, aV1);
         ElSLib::CylinderParameters(aS2.Cyl->Position(), aR2, aRidge, aU2, aV2);
+        // contacts apart or past one another by no more than the tolerance are laid on no ridge,
+        // and the merge takes the two for one line or not as it falls: such a pair is told too
+        if (!ChFi3d_InsideArc(aS1, aU1, -theTol3d) || !ChFi3d_InsideArc(aS2, aU2, -theTol3d))
+        {
+          continue;
+        }
+        thePairs.push_back(ChFi3d_RidgePair{static_cast<int>(i1) + 1, static_cast<int>(i2) + 1});
         if (!ChFi3d_InsideArc(aS1, aU1, theTol3d) || !ChFi3d_InsideArc(aS2, aU2, theTol3d))
         {
           continue;
