@@ -13,7 +13,7 @@
 
 inline int Interface_ParamList::Length() const
 {
-  return myVector.Length();
+  return myLength;
 }
 
 inline int Interface_ParamList::Lower() const
@@ -23,5 +23,5 @@ inline int Interface_ParamList::Lower() const
 
 inline int Interface_ParamList::Upper() const
 {
-  return (myVector.Length());
+  return myLength;
 }

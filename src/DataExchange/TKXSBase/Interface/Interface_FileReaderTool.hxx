@@ -28,6 +28,7 @@
 #include <NCollection_HArray1.hxx>
 #include <Message_ProgressRange.hxx>
 
+#include <functional>
 #include <vector>
 class Interface_Protocol;
 class Interface_FileReaderData;
@@ -36,6 +37,7 @@ class Message_Messenger;
 class Interface_Check;
 class Standard_Transient;
 class Interface_GeneralLib;
+class Interface_GeneralModule;
 class Interface_ReaderLib;
 
 //! Defines services which are required to load an InterfaceModel
@@ -64,7 +66,7 @@ public:
   Standard_EXPORT occ::handle<Interface_Protocol> Protocol() const;
 
   //! Returns the FileReaderData which is used to work
-  Standard_EXPORT occ::handle<Interface_FileReaderData> Data() const;
+  Standard_EXPORT const occ::handle<Interface_FileReaderData>& Data() const;
 
   //! Stores a Model. Used when the Model has been loaded
   Standard_EXPORT void SetModel(const occ::handle<Interface_InterfaceModel>& amodel);
@@ -200,8 +202,46 @@ public:
   Standard_EXPORT void Clear();
 
 protected:
+  //! How the library recognizes a type of records: the module that creates its entities and the
+  //! number of the case in it.
+  struct LibCase
+  {
+    occ::handle<Interface_GeneralModule> Module; //!< null when the entity was not made by NewVoid
+    int                                  Number = 0;
+  };
+
+  //! Does the work of RecognizeByLib and tells the case found. The iterators of the libraries are
+  //! moved, so each thread gives libraries of its own.
+  Standard_EXPORT bool FindLibCase(const int                        num,
+                                   Interface_GeneralLib&            glib,
+                                   Interface_ReaderLib&             rlib,
+                                   occ::handle<Interface_Check>&    ach,
+                                   occ::handle<Standard_Transient>& ent,
+                                   LibCase&                         theCase) const;
+
+  //! What recognition says of one record.
+  struct Recognition
+  {
+    occ::handle<Interface_Check>    Check;
+    occ::handle<Standard_Transient> Entity;
+    bool                            IsDone = false;
+  };
+
+  //! Recognizes records that follow one another in theRecords, those from theFirst up to theLast
+  //! excluded, and tells theTake the number of each record and what is said of it. A check nothing
+  //! is written to may be given for several records. By default asks Recognize for each. Called
+  //! from several threads at once when IsRecognitionParallel.
+  Standard_EXPORT virtual void RecognizePortion(
+    const std::vector<int>&                             theRecords,
+    const int                                           theFirst,
+    const int                                           theLast,
+    const std::function<void(const int, Recognition&)>& theTake);
+
   //! Constructor; sets default fields
   Standard_EXPORT Interface_FileReaderTool();
+
+  //! Tells whether RecognizePortion may be called for several portions at once. False by default.
+  Standard_EXPORT virtual bool IsRecognitionParallel() const;
 
   //! Tells whether AnalyseRecord may be called for several records at once: it must change nothing
   //! but the entity and the check it is given. False by default.

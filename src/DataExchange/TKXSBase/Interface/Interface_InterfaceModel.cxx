@@ -106,7 +106,7 @@ void Interface_InterfaceModel::SetGTool(const occ::handle<Interface_GTool>& gtoo
 
 //=================================================================================================
 
-occ::handle<Interface_GTool> Interface_InterfaceModel::GTool() const
+const occ::handle<Interface_GTool>& Interface_InterfaceModel::GTool() const
 {
   return thegtool;
 }

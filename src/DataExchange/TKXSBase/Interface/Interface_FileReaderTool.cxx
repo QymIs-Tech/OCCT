@@ -37,6 +37,7 @@
   #include <OSD_Signal.hxx>
 #endif
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <mutex>
 
@@ -83,7 +84,7 @@ occ::handle<Interface_Protocol> Interface_FileReaderTool::Protocol() const
 
 //=================================================================================================
 
-occ::handle<Interface_FileReaderData> Interface_FileReaderTool::Data() const
+const occ::handle<Interface_FileReaderData>& Interface_FileReaderTool::Data() const
 {
   return thereader;
 }
@@ -163,22 +164,65 @@ bool Interface_FileReaderTool::ErrorHandle() const
 
 bool Interface_FileReaderTool::SetEntities(const Message_ProgressRange& theProgress)
 {
-  int num;
-  int aNbSet = 0;
-  thenbreps  = 0;
-  thenbrep0  = 0;
+  thenbreps = 0;
+  thenbrep0 = 0;
 
-  for (num = thereader->FindNextRecord(0); num > 0; num = thereader->FindNextRecord(num))
+  std::vector<int> aRecords;
+  aRecords.reserve(thereader->NbRecords());
+  for (int aNum = thereader->FindNextRecord(0); aNum > 0; aNum = thereader->FindNextRecord(aNum))
   {
-    if (++aNbSet % THE_PORTION == 0 && theProgress.UserBreak())
+    aRecords.push_back(aNum);
+  }
+
+  //! A record to be reported: not recognized, or with a message said of it.
+  struct Report
+  {
+    int                                 Record;
+    occ::handle<Interface_ReportEntity> Entity;
+  };
+
+  const int                        aNbRecords  = static_cast<int>(aRecords.size());
+  const int                        aNbPortions = (aNbRecords + THE_PORTION - 1) / THE_PORTION;
+  std::vector<std::vector<Report>> aReports(aNbPortions);
+  std::atomic<bool>                isStopped(false);
+  OSD_Parallel::For(
+    0,
+    aNbPortions,
+    [&](const int thePortion) {
+      if (theProgress.UserBreak())
+      {
+        isStopped = true;
+        return;
+      }
+      RecognizePortion(aRecords,
+                       thePortion * THE_PORTION,
+                       std::min((thePortion + 1) * THE_PORTION, aNbRecords),
+                       [&](const int theNum, Recognition& theWhat) {
+                         if (!theWhat.IsDone)
+                         {
+                           theWhat.Entity = UnknownEntity();
+                         }
+                         if (!theWhat.IsDone
+                             || (theWhat.Check->NbFails() + theWhat.Check->NbWarnings() > 0
+                                 && !theWhat.Entity.IsNull()))
+                         {
+                           aReports[thePortion].push_back(
+                             {theNum, new Interface_ReportEntity(theWhat.Check, theWhat.Entity)});
+                           theWhat.Check = new Interface_Check;
+                         }
+                         thereader->BindEntity(theNum, theWhat.Entity);
+                       });
+    },
+    aNbPortions < 2 || !IsRecognitionParallel());
+  if (isStopped || theProgress.UserBreak())
+  {
+    return false;
+  }
+
+  for (const std::vector<Report>& aPortion : aReports)
+  {
+    for (const Report& aReport : aPortion)
     {
-      return false;
-    }
-    occ::handle<Standard_Transient> newent;
-    occ::handle<Interface_Check>    ach = new Interface_Check;
-    if (!Recognize(num, ach, newent))
-    {
-      newent = UnknownEntity();
       if (thereports.IsNull())
       {
         thereports =
@@ -186,22 +230,27 @@ bool Interface_FileReaderTool::SetEntities(const Message_ProgressRange& theProgr
       }
       thenbreps++;
       thenbrep0++;
-      thereports->SetValue(num, new Interface_ReportEntity(ach, newent));
+      thereports->SetValue(aReport.Record, aReport.Entity);
     }
-    else if ((ach->NbFails() + ach->NbWarnings() > 0) && !newent.IsNull())
-    {
-      if (thereports.IsNull())
-      {
-        thereports =
-          new NCollection_HArray1<occ::handle<Standard_Transient>>(1, thereader->NbRecords());
-      }
-      thenbreps++;
-      thenbrep0++;
-      thereports->SetValue(num, new Interface_ReportEntity(ach, newent));
-    }
-    thereader->BindEntity(num, newent);
   }
   return true;
+}
+
+//=================================================================================================
+
+void Interface_FileReaderTool::RecognizePortion(
+  const std::vector<int>&                             theRecords,
+  const int                                           theFirst,
+  const int                                           theLast,
+  const std::function<void(const int, Recognition&)>& theTake)
+{
+  for (int anIndex = theFirst; anIndex < theLast; ++anIndex)
+  {
+    Recognition aWhat;
+    aWhat.Check  = new Interface_Check;
+    aWhat.IsDone = Recognize(theRecords[anIndex], aWhat.Check, aWhat.Entity);
+    theTake(theRecords[anIndex], aWhat);
+  }
 }
 
 //=================================================================================================
@@ -212,10 +261,22 @@ bool Interface_FileReaderTool::RecognizeByLib(const int                        n
                                               occ::handle<Interface_Check>&    ach,
                                               occ::handle<Standard_Transient>& ent) const
 {
-  occ::handle<Interface_GeneralModule> gmod;
-  occ::handle<Interface_ReaderModule>  rmod;
-  occ::handle<Interface_Protocol>      proto;
-  int                                  CN = 0;
+  LibCase aCase;
+  return FindLibCase(num, glib, rlib, ach, ent, aCase);
+}
+
+//=================================================================================================
+
+bool Interface_FileReaderTool::FindLibCase(const int                        num,
+                                           Interface_GeneralLib&            glib,
+                                           Interface_ReaderLib&             rlib,
+                                           occ::handle<Interface_Check>&    ach,
+                                           occ::handle<Standard_Transient>& ent,
+                                           LibCase&                         theCase) const
+{
+  occ::handle<Interface_ReaderModule> rmod;
+  occ::handle<Interface_Protocol>     proto;
+  int                                 CN = 0;
   //   Search in ReaderLib : Case recognition -> CN , proto
   for (rlib.Start(); rlib.More(); rlib.Next())
   {
@@ -251,6 +312,8 @@ bool Interface_FileReaderTool::RecognizeByLib(const int                        n
     bool res = glib.Module()->NewVoid(CN, ent);
     if (res)
     {
+      theCase.Module = glib.Module();
+      theCase.Number = CN;
       return res;
     }
     if (!rmod.IsNull())
@@ -282,6 +345,13 @@ void Interface_FileReaderTool::EndRead(const occ::handle<Interface_InterfaceMode
 } // by default, does nothing; redefinable as needed
 
 //  ....               (Sa Majeste le) CHARGEMENT DU MODELE               ....
+
+//=================================================================================================
+
+bool Interface_FileReaderTool::IsRecognitionParallel() const
+{
+  return false;
+}
 
 //=================================================================================================
 
@@ -325,6 +395,7 @@ bool Interface_FileReaderTool::analyseRecords(const Message_ProgressRange& thePr
   const int         aNbRecords  = static_cast<int>(aRecords.size());
   const int         aNbPortions = (aNbRecords + THE_PORTION - 1) / THE_PORTION;
   std::mutex        aChecksMutex;
+  std::atomic<bool> isStopped(false);
   myRecordStates.assign(thereader->NbRecords() + 1, RecordState::NotAnalysed);
   OSD_Parallel::For(
     0,
@@ -332,6 +403,7 @@ bool Interface_FileReaderTool::analyseRecords(const Message_ProgressRange& thePr
     [&](const int thePortion) {
       if (theProgress.UserBreak())
       {
+        isStopped = true;
         return;
       }
       occ::handle<Interface_Check> aCheck = new Interface_Check();
@@ -369,7 +441,7 @@ bool Interface_FileReaderTool::analyseRecords(const Message_ProgressRange& thePr
       }
     },
     aNbPortions < 2);
-  return !theProgress.UserBreak();
+  return !isStopped && !theProgress.UserBreak();
 }
 
 //=================================================================================================
@@ -632,8 +704,16 @@ bool Interface_FileReaderTool::LoadModel(const occ::handle<Interface_InterfaceMo
 
 occ::handle<Standard_Transient> Interface_FileReaderTool::LoadedEntity(const int num)
 {
-  occ::handle<Standard_Transient>     anent = thereader->BoundEntity(num);
-  occ::handle<Interface_Check>        ach   = new Interface_Check(anent);
+  occ::handle<Standard_Transient> anent = thereader->BoundEntity(num);
+  const RecordState               aState =
+    num < static_cast<int>(myRecordStates.size()) ? myRecordStates[num] : RecordState::NotAnalysed;
+  if (aState == RecordState::Clean)
+  {
+    // Only a record without a report is analysed ahead, and never when each one is traced.
+    themodel->AddEntity(anent);
+    return anent;
+  }
+  occ::handle<Interface_Check>        ach = new Interface_Check(anent);
   occ::handle<Interface_ReportEntity> rep; // entite Report, s il y a lieu
   int                                 irep = 0;
   // int nbe  = 0; svv #2
@@ -660,13 +740,6 @@ occ::handle<Standard_Transient> Interface_FileReaderTool::LoadedEntity(const int
     }
   }
   //  ..        Actual Loading : Standard Specific        ..
-  const RecordState aState =
-    num < static_cast<int>(myRecordStates.size()) ? myRecordStates[num] : RecordState::NotAnalysed;
-  if (aState == RecordState::Clean)
-  {
-    themodel->AddEntity(anent);
-    return anent;
-  }
   if (aState == RecordState::Reported)
   {
     ach = myRecordChecks.Find(num);

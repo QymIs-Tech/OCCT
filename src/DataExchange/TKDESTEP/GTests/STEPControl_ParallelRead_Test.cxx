@@ -29,9 +29,13 @@
 #include <STEPControl_Reader.hxx>
 #include <STEPControl_Writer.hxx>
 #include <StepBasic_ProductDefinition.hxx>
+#include <StepBasic_SiUnitAndLengthUnit.hxx>
 #include <StepData_StepModel.hxx>
+#include <StepGeom_BoundedCurve.hxx>
 #include <StepGeom_CartesianPoint.hxx>
+#include <StepGeom_Polyline.hxx>
 #include <StepRepr_NextAssemblyUsageOccurrence.hxx>
+#include <StepShape_VertexPoint.hxx>
 #include <TCollection_HAsciiString.hxx>
 #include <TDocStd_Document.hxx>
 #include <TopExp.hxx>
@@ -47,6 +51,7 @@
 #include <atomic>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -353,10 +358,11 @@ TEST(STEPControl_ParallelReadTest, ALongReadingAsksWhetherToStopInEveryStage)
   ASSERT_EQ(aReader.ReadStream("points", aStream, aCount->Start()), IFSelect_RetDone);
   EXPECT_EQ(aReader.Model()->NbEntities(), THE_NB);
 
-  // the records set, numbered, referred, recognised, analysed, loaded; the graph; the checks: each
-  // asks for its 40 portions, the rest are of the text and the marks of progress.
+  // the records set and referred, two for each entity here, recognised, analysed, loaded; the
+  // graph; the checks: each asks for its portions of 4096, the rest are of the text and the marks
+  // of progress.
   // Half the asks of one stage below the whole count, so a stage that asks nothing is seen.
-  constexpr int THE_NB_ASKS       = 514;
+  constexpr int THE_NB_ASKS       = 442;
   constexpr int THE_NB_OF_A_STAGE = THE_NB / 4096 + 1;
   EXPECT_GE(aCount->Count(), THE_NB_ASKS - THE_NB_OF_A_STAGE / 2);
 }
@@ -425,6 +431,162 @@ TEST(STEPControl_ParallelReadTest, ADocumentStoppedAnywhereIsNotSaidToHaveCome)
     // the solids are made side by side: the last of the asks may not come
     const bool hasCome = aReader.Transfer(partsDocument(), aStop->Start());
     EXPECT_EQ(hasCome, !aStop->HasStopped()) << "after " << anAfter;
+  }
+}
+
+// A reference to a record of any portion, before or after the one that refers, finds its record,
+// alone and in a list; the identifiers follow one another or lie far apart.
+TEST(STEPControl_ParallelReadTest, ReferencesOfEveryPortionFindTheirRecords)
+{
+  constexpr int THE_NB = 30000; // points, vertices, polylines in turn
+  for (const int aStep : {1, 1000})
+  {
+    SCOPED_TRACE("identifiers by " + std::to_string(aStep));
+    const auto aLabel = [aStep](const int theNumber) {
+      return "#" + std::to_string(theNumber * aStep);
+    };
+    // the point of the vertex or of the polyline theNumber: as far from it as the file is long
+    const auto  aFar  = [](const int theNumber) { return (THE_NB - theNumber) / 3 * 3 + 1; };
+    std::string aText = THE_HEAD;
+    for (int aNumber = 1; aNumber <= THE_NB; ++aNumber)
+    {
+      aText += aLabel(aNumber);
+      if (aNumber % 3 == 1)
+      {
+        aText += "=CARTESIAN_POINT('',(" + std::to_string(aNumber) + ".,0.,0.));\n";
+      }
+      else if (aNumber % 3 == 2)
+      {
+        aText += "=VERTEX_POINT('v'," + aLabel(aFar(aNumber)) + ");\n";
+      }
+      else
+      {
+        aText += "=POLYLINE('p',(" + aLabel(aNumber - 2) + "," + aLabel(aFar(aNumber)) + "));\n";
+      }
+    }
+    aText += THE_TAIL;
+    STEPControl_Reader                    aReader;
+    const occ::handle<StepData_StepModel> aModel = readText(aReader, aText);
+    ASSERT_EQ(aModel->NbEntities(), THE_NB);
+    EXPECT_EQ(aModel->GlobalCheck()->NbFails(), 0);
+    int aNbAstray = 0;
+    for (int aNumber = 1; aNumber <= THE_NB; ++aNumber)
+    {
+      const occ::handle<Standard_Transient>& anEntity = aModel->Value(aNumber);
+      bool isRight = aModel->IdentLabel(anEntity) == aNumber * aStep;
+      if (aNumber % 3 == 2)
+      {
+        const occ::handle<StepShape_VertexPoint> aVertex =
+          occ::down_cast<StepShape_VertexPoint>(anEntity);
+        isRight =
+          isRight && !aVertex.IsNull() && aVertex->VertexGeometry() == aModel->Value(aFar(aNumber));
+      }
+      else if (aNumber % 3 == 0)
+      {
+        const occ::handle<StepGeom_Polyline> aLine = occ::down_cast<StepGeom_Polyline>(anEntity);
+        isRight = isRight && !aLine.IsNull() && aLine->NbPoints() == 2
+                  && aLine->PointsValue(1) == aModel->Value(aNumber - 2)
+                  && aLine->PointsValue(2) == aModel->Value(aFar(aNumber));
+      }
+      aNbAstray += isRight ? 0 : 1;
+    }
+    EXPECT_EQ(aNbAstray, 0);
+  }
+}
+
+// References that lead nowhere are told in the order of the file, whichever portion met them first.
+TEST(STEPControl_ParallelReadTest, LostReferencesAreToldInTheOrderOfTheFile)
+{
+  constexpr int    THE_NB = 40000;
+  std::string      aText  = THE_HEAD;
+  std::vector<int> aLost;
+  for (int aNumber = 1; aNumber <= THE_NB; ++aNumber)
+  {
+    if (aNumber % 1111 == 0)
+    {
+      aLost.push_back(aNumber);
+      aText += "#" + std::to_string(aNumber) + "=VERTEX_POINT('',#"
+               + std::to_string(THE_NB + aNumber) + ");\n";
+      continue;
+    }
+    aText += pointRecord(aNumber, "");
+  }
+  aText += THE_TAIL;
+  STEPControl_Reader                    aReader;
+  const occ::handle<StepData_StepModel> aModel = readText(aReader, aText);
+  ASSERT_EQ(aModel->NbEntities(), THE_NB);
+  const occ::handle<Interface_Check> aCheck = aModel->GlobalCheck();
+  size_t                             aTold  = 0;
+  for (int aFail = 1; aFail <= aCheck->NbFails(); ++aFail)
+  {
+    const std::string aSaid = aCheck->CFail(aFail);
+    if (aSaid.find("Unresolved Reference") == std::string::npos)
+    {
+      continue;
+    }
+    ASSERT_LT(aTold, aLost.size());
+    const std::string anExpected = "Unresolved Reference, Ent.Id.#" + std::to_string(aLost[aTold])
+                                   + " Param.n0 2 (Id.#" + std::to_string(THE_NB + aLost[aTold])
+                                   + ")";
+    EXPECT_EQ(aSaid, anExpected);
+    ++aTold;
+  }
+  EXPECT_EQ(aTold, aLost.size());
+}
+
+// An identifier past the integers wraps to a negative number, the mark of a sub-list. Its record is
+// told and passed over, a reference to it is told as lost, and the rest of the file is read.
+TEST(STEPControl_ParallelReadTest, AnIdentifierPastTheIntegersIsToldAndPassedOver)
+{
+  constexpr int THE_NB      = 20000;
+  constexpr int THE_NB_PAST = THE_NB / 4000;
+  std::string   aText       = THE_HEAD;
+  for (int aNumber = 1; aNumber <= THE_NB; ++aNumber)
+  {
+    aText += aNumber % 4000 == 0 ? "#3000000000=CARTESIAN_POINT('',(0.,0.,0.));\n"
+                                 : pointRecord(aNumber, "");
+  }
+  aText += "#" + std::to_string(THE_NB + 1) + "=VERTEX_POINT('',#3000000000);\n";
+  aText += THE_TAIL;
+  STEPControl_Reader                    aReader;
+  const occ::handle<StepData_StepModel> aModel = readText(aReader, aText);
+  EXPECT_EQ(aModel->NbEntities(), THE_NB - THE_NB_PAST + 1);
+  const occ::handle<Interface_Check> aCheck  = aModel->GlobalCheck();
+  int                                aNbPast = 0;
+  int                                aNbLost = 0;
+  for (int aFail = 1; aFail <= aCheck->NbFails(); ++aFail)
+  {
+    const std::string aSaid = aCheck->CFail(aFail);
+    aNbPast += aSaid.find("Identifier out of range") != std::string::npos ? 1 : 0;
+    aNbLost += aSaid.find("Unresolved Reference") != std::string::npos ? 1 : 0;
+  }
+  EXPECT_EQ(aNbPast, THE_NB_PAST);
+  EXPECT_EQ(aNbLost, 1);
+}
+
+// The parts of an entity of several types stand in records without an identifier of their own: they
+// are chained whichever records a portion ends between.
+TEST(STEPControl_ParallelReadTest, EntitiesOfSeveralTypesAreWholeInEveryPortion)
+{
+  constexpr int THE_NB = 12000;
+  std::string   aText  = THE_HEAD;
+  for (int aNumber = 1; aNumber <= THE_NB; ++aNumber)
+  {
+    aText +=
+      "#" + std::to_string(aNumber) + "=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n";
+  }
+  aText += THE_TAIL;
+  STEPControl_Reader                    aReader;
+  const occ::handle<StepData_StepModel> aModel = readText(aReader, aText);
+  ASSERT_EQ(aModel->NbEntities(), THE_NB);
+  EXPECT_EQ(aModel->GlobalCheck()->NbWarnings(), 0);
+  for (int aNumber = 1; aNumber <= THE_NB; ++aNumber)
+  {
+    const occ::handle<StepBasic_SiUnitAndLengthUnit> aUnit =
+      occ::down_cast<StepBasic_SiUnitAndLengthUnit>(aModel->Value(aNumber));
+    ASSERT_FALSE(aUnit.IsNull()) << "entity " << aNumber;
+    ASSERT_TRUE(aUnit->HasPrefix()) << "entity " << aNumber;
+    ASSERT_EQ(aModel->IdentLabel(aUnit), aNumber);
   }
 }
 

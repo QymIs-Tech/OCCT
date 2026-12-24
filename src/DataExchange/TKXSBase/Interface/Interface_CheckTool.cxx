@@ -508,10 +508,11 @@ bool Interface_CheckTool::verifyInParallel(Interface_CheckIterator&     theCheck
           continue;
         }
         // The library is asked and not the tool: the tool keeps a table of the types it has met.
-        const occ::handle<Standard_Transient>& anEntity = aModel->Value(i);
-        occ::handle<Interface_GeneralModule>   aModule;
-        int                                    aCaseNumber = 0;
-        if (!thegtool->Lib().Select(anEntity, aModule, aCaseNumber))
+        const occ::handle<Standard_Transient>&      anEntity    = aModel->Value(i);
+        int                                         aCaseNumber = 0;
+        const occ::handle<Interface_GeneralModule>& aModule =
+          thegtool->Lib().Find(anEntity, aCaseNumber);
+        if (aModule.IsNull())
         {
           if (anEntity->IsKind(STANDARD_TYPE(Interface_ReportEntity)))
           {

@@ -161,7 +161,13 @@ void StepData_StepModel::ClearLabels()
 // The identifier is typically a number like #123 that appears in STEP files
 void StepData_StepModel::SetIdentLabel(const occ::handle<Standard_Transient>& ent, const int ident)
 {
-  int num = Number(ent);
+  SetIdentLabel(Number(ent), ident);
+}
+
+//=================================================================================================
+
+void StepData_StepModel::SetIdentLabel(const int num, const int ident)
+{
   if (!num)
   {
     return; // Entity not found in model

@@ -95,6 +95,18 @@ public:
   Standard_EXPORT void EndRead(const occ::handle<Interface_InterfaceModel>& amodel) override;
 
 protected:
+  //! Recognizes records: those of one type are created by the case found for the first of them, but
+  //! those of complex types, which are recognized by all their components.
+  Standard_EXPORT void RecognizePortion(
+    const std::vector<int>&                             theRecords,
+    const int                                           theFirst,
+    const int                                           theLast,
+    const std::function<void(const int, Recognition&)>& theTake) override;
+
+  //! Records are recognised in parallel by the library; a recognizer given keeps what it found
+  //! last, so it is asked by one thread.
+  Standard_EXPORT bool IsRecognitionParallel() const override;
+
   //! Records of a STEP file are analysed in parallel: the data of the file are only read, and every
   //! module fills the entity of its record alone.
   Standard_EXPORT bool IsAnalysisParallel() const override;
@@ -106,6 +118,9 @@ protected:
     const occ::handle<Standard_Transient>& theEntity) const override;
 
 private:
+  //! The data of the tool as what they are. Each record is asked about by several threads at once,
+  //! so no handle to what they all share is copied for one.
+  occ::handle<StepData_StepReaderData> myRecords;
   occ::handle<StepData_FileRecognizer> thereco;
   Interface_GeneralLib                 theglib;
   Interface_ReaderLib                  therlib;

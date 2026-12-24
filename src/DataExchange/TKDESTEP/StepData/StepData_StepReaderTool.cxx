@@ -12,6 +12,7 @@
 // commercial license or contractual agreement.
 
 #include <Interface_Check.hxx>
+#include <Interface_GeneralModule.hxx>
 #include <MoniTool_Macros.hxx>
 #include <Message.hxx>
 #include <Message_Messenger.hxx>
@@ -35,7 +36,8 @@
 // Constructor: Initialize the STEP reader tool with reader data and protocol
 StepData_StepReaderTool::StepData_StepReaderTool(const occ::handle<StepData_StepReaderData>& reader,
                                                  const occ::handle<StepData_Protocol>& protocol)
-    : theglib(protocol), // General library from protocol
+    : myRecords(reader),
+      theglib(protocol), // General library from protocol
       therlib(protocol)  // Reader library from protocol
 {
   SetData(reader, protocol);
@@ -63,6 +65,44 @@ bool StepData_StepReaderTool::Recognize(const int                        num,
   // No Recognizer: Recognition by the library
   // Fall back to standard library recognition when no specific recognizer is set
   return RecognizeByLib(num, theglib, therlib, ach, ent);
+}
+
+//=================================================================================================
+
+void StepData_StepReaderTool::RecognizePortion(
+  const std::vector<int>&                             theRecords,
+  const int                                           theFirst,
+  const int                                           theLast,
+  const std::function<void(const int, Recognition&)>& theTake)
+{
+  Interface_GeneralLib aGeneral = theglib;
+  Interface_ReaderLib  aReader  = therlib;
+  std::vector<LibCase> aCases(static_cast<size_t>(myRecords->NbRecordTypes()) + 1);
+  Recognition          aWhat;
+  aWhat.Check = new Interface_Check;
+  for (int anIndex = theFirst; anIndex < theLast; ++anIndex)
+  {
+    const int aNum = theRecords[anIndex];
+    aWhat.Entity.Nullify();
+    LibCase& aCase = aCases[myRecords->RecordTypeNumber(aNum)];
+    if (!thereco.IsNull())
+    {
+      aWhat.IsDone = Recognize(aNum, aWhat.Check, aWhat.Entity);
+    }
+    else if (myRecords->IsComplex(aNum))
+    {
+      aWhat.IsDone = RecognizeByLib(aNum, aGeneral, aReader, aWhat.Check, aWhat.Entity);
+    }
+    else if (!aCase.Module.IsNull())
+    {
+      aWhat.IsDone = aCase.Module->NewVoid(aCase.Number, aWhat.Entity);
+    }
+    else
+    {
+      aWhat.IsDone = FindLibCase(aNum, aGeneral, aReader, aWhat.Check, aWhat.Entity, aCase);
+    }
+    theTake(aNum, aWhat);
+  }
 }
 
 // ....         Preparation methods specific to StepReaderTool         ....
@@ -218,15 +258,12 @@ bool StepData_StepReaderTool::AnalyseRecord(const int                           
                                             const occ::handle<Standard_Transient>& anent,
                                             occ::handle<Interface_Check>&          acheck)
 {
-  DeclareAndCast(StepData_StepReaderData, stepdat, Data());
-  occ::handle<Interface_ReaderModule> imodule;
-  int                                 CN;
+  const occ::handle<StepData_StepReaderData>& stepdat = myRecords;
+  int                                         CN      = 0;
   // Try to find appropriate reader module for this entity type
-  if (therlib.Select(anent, imodule, CN))
+  const auto* module = dynamic_cast<const StepData_ReadWriteModule*>(therlib.Find(anent, CN).get());
+  if (module != nullptr)
   {
-    // Cast to STEP-specific module and read the entity data
-    occ::handle<StepData_ReadWriteModule> module =
-      occ::down_cast<StepData_ReadWriteModule>(imodule);
     module->ReadStep(CN, stepdat, num, acheck, anent);
   }
   else
@@ -243,6 +280,13 @@ bool StepData_StepReaderTool::AnalyseRecord(const int                           
     }
   }
   return (!acheck->HasFailed());
+}
+
+//=================================================================================================
+
+bool StepData_StepReaderTool::IsRecognitionParallel() const
+{
+  return thereco.IsNull();
 }
 
 //=================================================================================================
@@ -287,12 +331,10 @@ bool StepData_StepReaderTool::IsRecordIndependent(
   {
     return false;
   }
-  const occ::handle<StepData_StepReaderData> aData =
-    occ::down_cast<StepData_StepReaderData>(Data());
   // the parts of an entity of several types stand in records that follow one another
-  for (int aNum = theNum; aNum > 0; aNum = aData->NextForComplex(aNum))
+  for (int aNum = theNum; aNum > 0; aNum = myRecords->NextForComplex(aNum))
   {
-    if (hasDirective(aData, aNum))
+    if (hasDirective(myRecords, aNum))
     {
       return false;
     }
@@ -311,9 +353,18 @@ void StepData_StepReaderTool::EndRead(const occ::handle<Interface_InterfaceModel
   {
     return;
   }
-  int i = 0;
+  // The model takes the entities in the order of the records, so the number of one is mostly the
+  // next after the one before.
+  int i       = 0;
+  int aNumber = 0;
   while ((i = stepdat->FindNextRecord(i)) != 0)
   {
-    stepmodel->SetIdentLabel(stepdat->BoundEntity(i), stepdat->RecordIdent(i));
+    const occ::handle<Standard_Transient>& anEntity = stepdat->BoundEntity(i);
+    ++aNumber;
+    if (aNumber > stepmodel->NbEntities() || stepmodel->Value(aNumber) != anEntity)
+    {
+      aNumber = stepmodel->Number(anEntity);
+    }
+    stepmodel->SetIdentLabel(aNumber, stepdat->RecordIdent(i));
   }
 }

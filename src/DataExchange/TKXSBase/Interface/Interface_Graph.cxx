@@ -241,10 +241,10 @@ void Interface_Graph::collectShared(const int theNumber, PortionRefs& theRefs) c
   }
 
   // The library is asked and not the tool: the tool keeps a table of the types it has met.
-  Interface_EntityIterator             anIter;
-  occ::handle<Interface_GeneralModule> aModule;
-  int                                  aCN;
-  if (themodel->GTool()->Lib().Select(aCurEnt, aModule, aCN))
+  Interface_EntityIterator                    anIter;
+  int                                         aCN     = 0;
+  const occ::handle<Interface_GeneralModule>& aModule = themodel->GTool()->Lib().Find(aCurEnt, aCN);
+  if (!aModule.IsNull())
   {
     aModule->FillShared(themodel, aCN, aCurEnt, anIter);
   }
@@ -601,11 +601,11 @@ Interface_EntityIterator Interface_Graph::Shareds(const occ::handle<Standard_Tra
   // if (num == 0)  throw Standard_DomainError("Interface : Shareds");
   // The library is asked and not the tool: the tool keeps a table of the types it has met, and the
   // checks of a model ask for shared entities from several threads at once.
-  occ::handle<Interface_GeneralModule> module;
-  int                                  CN;
-  if (themodel->GTool()->Lib().Select(aCurEnt, module, CN))
+  int                                         aCN     = 0;
+  const occ::handle<Interface_GeneralModule>& aModule = themodel->GTool()->Lib().Find(aCurEnt, aCN);
+  if (!aModule.IsNull())
   {
-    module->FillShared(themodel, CN, aCurEnt, iter);
+    aModule->FillShared(themodel, aCN, aCurEnt, iter);
   }
   return iter;
 }

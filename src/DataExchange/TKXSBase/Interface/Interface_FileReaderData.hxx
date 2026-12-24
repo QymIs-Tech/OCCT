@@ -174,6 +174,15 @@ public:
   DEFINE_STANDARD_RTTIEXT(Interface_FileReaderData, Standard_Transient)
 
 protected:
+  //! Makes all the parameters the data are created for, empty, to be changed by ChangeParameter()
+  //! in any order, different ones by several threads at once. SetParamsEnd() then tells the records
+  //! where their parameters are.
+  Standard_EXPORT void FillParams();
+
+  //! Sets the absolute rank of the last parameter of a record. The parameters of a record stand
+  //! after those of the one before.
+  Standard_EXPORT void SetParamsEnd(const int num, const int numpar);
+
   //! Initializes arrays of Entities and of ParamLists attached
   //! to registered records
   //! <nbr> must be the maximum number of records to get (no way to

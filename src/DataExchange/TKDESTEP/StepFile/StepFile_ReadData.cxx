@@ -511,32 +511,6 @@ void StepFile_ReadData::AddError(const char* theErrorMessage)
 
 //=================================================================================================
 
-void StepFile_ReadData::Append(StepFile_ReadData& theNext)
-{
-  if (theNext.myFirstRec == nullptr)
-  {
-    return;
-  }
-  if (myLastRec == nullptr)
-  {
-    myFirstRec = theNext.myFirstRec;
-  }
-  else
-  {
-    myLastRec->myNext = theNext.myFirstRec;
-  }
-  myLastRec = theNext.myLastRec;
-  myNbRec += theNext.myNbRec;
-  myNbPar += theNext.myNbPar;
-  theNext.myFirstRec = nullptr;
-  theNext.myLastRec  = nullptr;
-  theNext.myCurRec   = nullptr;
-  theNext.myNbRec    = 0;
-  theNext.myNbPar    = 0;
-}
-
-//=================================================================================================
-
 bool StepFile_ReadData::ErrorHandle(const occ::handle<Interface_Check>& theCheck) const
 {
   if (myFirstError != nullptr)

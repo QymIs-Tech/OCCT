@@ -18,11 +18,17 @@
 #include <Interface_ParamSet.hxx>
 #include <Standard_Type.hxx>
 
+#include <algorithm>
+
 IMPLEMENT_STANDARD_RTTIEXT(Interface_ParamSet, Standard_Transient)
+
+//! The largest block of the list of parameters: 1.5 MB, so a file of tens of millions of parameters
+//! takes hundreds of blocks laid out side by side.
+static constexpr int THE_LARGEST_BLOCK = 65536;
 
 Interface_ParamSet::Interface_ParamSet(const int nres, const int) // nst)
 {
-  thelist  = new Interface_ParamList; // (nst,nst+nres+2);
+  thelist  = new Interface_ParamList(std::clamp(nres, 256, THE_LARGEST_BLOCK));
   themxpar = nres;
   thenbpar = 0;
   thelnval = 0;
@@ -127,6 +133,12 @@ int Interface_ParamSet::Append(const Interface_FileParameter& FP)
   }
   thelist->SetValue(thenbpar, FP);
   return thenbpar;
+}
+
+void Interface_ParamSet::Fill()
+{
+  thelist->Extend(themxpar);
+  thenbpar = themxpar;
 }
 
 int Interface_ParamSet::NbParams() const

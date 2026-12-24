@@ -57,6 +57,10 @@ public:
   //! Returns new count of recorded Parameters
   Standard_EXPORT int Append(const Interface_FileParameter& FP);
 
+  //! Makes all the parameters the set is created for, empty, to be changed by ChangeParam() in any
+  //! order, different ones by several threads at once.
+  Standard_EXPORT void Fill();
+
   //! Returns the total count of parameters (including nexts)
   Standard_EXPORT int NbParams() const;
 

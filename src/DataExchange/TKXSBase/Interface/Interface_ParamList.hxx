@@ -18,10 +18,13 @@
 
 #include <Standard.hxx>
 
-#include <NCollection_DynamicArray.hxx>
 #include <Interface_FileParameter.hxx>
 #include <Standard_Transient.hxx>
+#include <Standard_Type.hxx>
 #include <Standard_Integer.hxx>
+
+#include <memory>
+#include <vector>
 class Interface_FileParameter;
 
 class Interface_ParamList : public Standard_Transient
@@ -59,10 +62,17 @@ public:
 
   Standard_EXPORT void Clear();
 
+  //! Makes the list at least as long as given; the new parameters are empty. They are laid out by
+  //! several threads, for a list of a large file takes hundreds of megabytes. After it, different
+  //! parameters may be changed by several threads at once.
+  Standard_EXPORT void Extend(const int theLength);
+
   DEFINE_STANDARD_RTTIEXT(Interface_ParamList, Standard_Transient)
 
 private:
-  NCollection_DynamicArray<Interface_FileParameter> myVector;
+  std::vector<std::unique_ptr<Interface_FileParameter[]>> myBlocks; //!< of 2^myBlockShift each
+  int                                                     myBlockShift;
+  int                                                     myLength = 0;
 };
 
 #include <Interface_ParamList.lxx>

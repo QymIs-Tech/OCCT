@@ -64,6 +64,16 @@ void Interface_FileReaderData::InitParams(const int num)
   thenumpar.SetValue(num, theparams->NbParams());
 }
 
+void Interface_FileReaderData::FillParams()
+{
+  theparams->Fill();
+}
+
+void Interface_FileReaderData::SetParamsEnd(const int num, const int numpar)
+{
+  thenumpar.SetValue(num, numpar);
+}
+
 void Interface_FileReaderData::AddParam(const int /*num*/,
                                         const char* const         aval,
                                         const Interface_ParamType atype,

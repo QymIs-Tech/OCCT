@@ -21,6 +21,7 @@
 #include <NCollection_HArray1.hxx>
 #include <MoniTool_Macros.hxx>
 #include <Interface_ParamList.hxx>
+#include <OSD_Parallel.hxx>
 #include <Message.hxx>
 #include <Message_Messenger.hxx>
 #include <Standard_Transient.hxx>
@@ -46,8 +47,98 @@
 #include <StepData_UndefinedEntity.hxx>
 #include <Resource_Unicode.hxx>
 
+#include <algorithm>
+#include <atomic>
 #include <cstdio>
+
 IMPLEMENT_STANDARD_RTTIEXT(StepData_StepReaderData, Interface_FileReaderData)
+
+namespace
+{
+//! The records of the entities of a file by their identifiers.
+class RecordsByIdent
+{
+public:
+  //! What stands for a record of an identifier given to several entities.
+  static constexpr int THE_CONFLICT = -1;
+
+  RecordsByIdent(const NCollection_Array1<int>& theIdents)
+  {
+    int aLargest = 0;
+    int aNbNamed = 0;
+    for (int aNum = theIdents.Lower(); aNum <= theIdents.Upper(); ++aNum)
+    {
+      aLargest = std::max(aLargest, theIdents.Value(aNum));
+      aNbNamed += theIdents.Value(aNum) > 0 ? 1 : 0;
+    }
+    // The identifiers of most files follow one another: a table of them is smaller than a map, and
+    // is read without a search.
+    if (aLargest <= static_cast<int64_t>(aNbNamed) * THE_SPARSENESS)
+    {
+      myTable.assign(static_cast<size_t>(aLargest) + 1, 0);
+    }
+    else
+    {
+      myMap.ReSize(aNbNamed);
+    }
+    for (int aNum = theIdents.Lower(); aNum <= theIdents.Upper(); ++aNum)
+    {
+      const int anIdent = theIdents.Value(aNum);
+      if (anIdent <= 0)
+      {
+        continue;
+      }
+      int* aPlace =
+        myTable.empty() ? myMap.ChangeSeek(anIdent) : &myTable[static_cast<size_t>(anIdent)];
+      if (aPlace == nullptr)
+      {
+        myMap.Bind(anIdent, aNum);
+      }
+      else if (*aPlace == 0)
+      {
+        *aPlace = aNum;
+      }
+      else
+      {
+        *aPlace      = THE_CONFLICT;
+        myIsConflict = true;
+      }
+    }
+  }
+
+  //! Returns the number of the record, 0 if there is none, or THE_CONFLICT.
+  int Find(const int theIdent) const
+  {
+    if (myTable.empty())
+    {
+      const int* aNum = myMap.Seek(theIdent);
+      return aNum == nullptr ? 0 : *aNum;
+    }
+    return theIdent < 0 || static_cast<size_t>(theIdent) >= myTable.size() ? 0 : myTable[theIdent];
+  }
+
+  //! Tells whether an identifier is given to several entities.
+  bool HasConflict() const { return myIsConflict; }
+
+private:
+  //! How many times the largest identifier may be greater than their count for the table: a place
+  //! of the table takes 4 bytes, a node of the map with its bucket 32.
+  static constexpr int THE_SPARSENESS = 8;
+
+  std::vector<int>              myTable;
+  NCollection_DataMap<int, int> myMap;
+  bool                          myIsConflict = false;
+};
+
+//! A reference that leads nowhere.
+struct LostReference
+{
+  int  Record;    //!< record that refers
+  int  Param;     //!< its parameter
+  int  Reference; //!< number of the entity or of the sub-list referred to
+  bool IsSubList; //!< whether a sub-list is referred to
+};
+} // namespace
 
 // The Header consists of entities analogous in principle to those
 // of the Data, except that they are without identifier, and can neither
@@ -366,19 +457,28 @@ StepData_StepReaderData::StepData_StepReaderData(const int                 nbhea
 
 //=================================================================================================
 
-void StepData_StepReaderData::SetRecord(const int         num,
+void StepData_StepReaderData::StartPortions()
+{
+  FillParams();
+}
+
+//=================================================================================================
+
+void StepData_StepReaderData::SetRecord(RecordPortion&    thePortion,
+                                        const int         num,
                                         const char* const ident,
-                                        const char* const type,
-                                        const int /* nbpar */)
+                                        const char* const type)
 {
   int numlst;
 
   if (type[0] != '(')
   {
-    thenbents++; // total number of proper file terms
+    thePortion.NbEntities++; // total number of proper file terms
   }
 
-  thetypes.ChangeValue(num) = thenametypes.Add(TCollection_AsciiString(type));
+  // the number in the portion: JoinPortions() puts the one in the file
+  thetypes.ChangeValue(num) = thePortion.Types.Add(TCollection_AsciiString(type));
+  theidents.SetValue(num, 0);
 
   if (ident[0] == '$')
   {
@@ -390,112 +490,142 @@ void StepData_StepReaderData::SetRecord(const int         num,
     {
       numlst = ident[1] - 48;
     }
-    if (thelastn < numlst)
-    {
-      thelastn = numlst; // highest sub-list number
-    }
+    thePortion.LastSubList = std::max(thePortion.LastSubList, numlst); // highest sub-list number
     theidents.SetValue(num, -2 - numlst);
   }
   else if (ident[0] == '#')
   {
     numlst = atoi(&ident[1]);
     theidents.SetValue(num, numlst);
-    if (numlst == 0 && num > thenbhead)
+    if (numlst == 0)
     {
-      //    Header, or Complex Type ...
-      //    If Complex Type, find Previous Type (we consider this is rare)
-      //    Chain the previous type to the next one
-      //    VERIFICATION that types are in alphabetical order
-      for (int prev = num - 1; prev > thenbhead; prev--)
-      {
-        if (theidents(prev) >= 0)
-        {
-
-          // themults.SetValue(prev,num);
-          themults.Bind(prev, num);
-          if (thenametypes.FindKey(thetypes.Value(num))
-                .IsLess(thenametypes.FindKey(thetypes.Value(prev))))
-          {
-            //  Warning: components in complex entity are not in alphabetical order.
-            TCollection_AsciiString errm("Complex Type incorrect : ");
-            errm.AssignCat(thenametypes.FindKey(thetypes.Value(prev)));
-            errm.AssignCat(" / ");
-            errm.AssignCat(thenametypes.FindKey(thetypes.Value(num)));
-            errm.AssignCat(" ... ");
-            while (theidents(prev) <= 0)
-            {
-              prev--;
-              if (prev <= 0)
-              {
-                break;
-              }
-            }
-
-            Message_Messenger::StreamBuffer sout = Message::SendTrace();
-            sout << "  ***  Incorrect record " << num << " (on " << NbRecords() << " -> "
-                 << num * 100 / NbRecords() << " % in File)  ***";
-            if (prev > 0)
-            {
-              sout << "  Ident #" << theidents(prev);
-            }
-            sout << "\n" << errm << '\n';
-            thecheck->AddWarning(errm.ToCString(), "Complex Type incorrect : ");
-          }
-          break;
-        }
-      }
+      thePortion.WithoutIdent.push_back(num); // Header, or Complex Type ...
     }
   }
   else if (!strcmp(ident, "SCOPE"))
   {
     theidents.SetValue(num, -1); // SCOPE
-    thenbscop++;
+    thePortion.NbScopes++;
   }
   else if (!strcmp(ident, "ENDSCOPE"))
   {
     theidents.SetValue(num, -2); // ENDSCOPE
   }
   //      Reste 0
-
-  // InitParams(num);
 }
 
 //=================================================================================================
 
-void StepData_StepReaderData::AddStepParam(const int                 num,
+void StepData_StepReaderData::AddStepParam(RecordPortion&            thePortion,
                                            const char* const         aval,
-                                           const Interface_ParamType atype,
-                                           const int                 nument)
+                                           const Interface_ParamType atype)
 {
+  Interface_FileParameter& aParam = ChangeParameter(++thePortion.LastParam);
+  aParam.Init(aval, atype);
   if (atype == Interface_ParamSub)
   {
-    int numid = 0;
-    if (aval[2] != '\0')
-    {
-      numid = atoi(&aval[1]);
-      //      if (numid <= Maxlst) Interface_FileReaderData::AddParam
-      //	(num,subl[numid-1].ToCString(),atype,numid);
-      Interface_FileReaderData::AddParam(num, aval, atype, numid);
-    }
-    else
-    {
-      char* numlstchar = (char*)(aval + 1);
-      numid            = (*numlstchar) - 48; // -48 ('0') -1 (adresse [] depuis 0)
-      //      Interface_FileReaderData::AddParam (num,subl[numid].ToCString(),atype,numid);
-      Interface_FileReaderData::AddParam(num, aval, atype, numid);
-    }
+    aParam.SetEntityNumber(aval[2] != '\0' ? atoi(&aval[1]) : aval[1] - 48);
   }
   else if (atype == Interface_ParamIdent)
   {
-    int numid = atoi(&aval[1]);
-    Interface_FileReaderData::AddParam(num, aval, atype, numid);
+    aParam.SetEntityNumber(atoi(&aval[1]));
   }
-  else
-  {
-    Interface_FileReaderData::AddParam(num, aval, atype, nument);
-  }
+}
 
-  //  Interface_FileReaderData::AddParam (num,parval,atype,numid);
+//=================================================================================================
+
+void StepData_StepReaderData::EndRecord(const RecordPortion& thePortion, const int num)
+{
+  SetParamsEnd(num, thePortion.LastParam);
+}
+
+//=================================================================================================
+
+void StepData_StepReaderData::JoinPortions(const std::vector<RecordPortion>& thePortions)
+{
+  // The names are added in the order of the file, so their numbers do not depend on the portions.
+  const int                     aNbPortions = static_cast<int>(thePortions.size());
+  std::vector<std::vector<int>> aNumbers(aNbPortions);
+  for (int aPortion = 0; aPortion < aNbPortions; ++aPortion)
+  {
+    const RecordPortion& aPart = thePortions[aPortion];
+    aNumbers[aPortion].push_back(0);
+    for (int aType = 1; aType <= aPart.Types.Extent(); ++aType)
+    {
+      aNumbers[aPortion].push_back(thenametypes.Add(aPart.Types.FindKey(aType)));
+    }
+    thenbents += aPart.NbEntities;
+    thenbscop += aPart.NbScopes;
+    thelastn = std::max(thelastn, aPart.LastSubList);
+  }
+  OSD_Parallel::For(
+    0,
+    aNbPortions,
+    [&](const int thePortion) {
+      const RecordPortion& aPart = thePortions[thePortion];
+      for (int aNum = aPart.FirstRecord; aNum <= aPart.LastRecord; ++aNum)
+      {
+        thetypes.ChangeValue(aNum) = aNumbers[thePortion][thetypes.Value(aNum)];
+      }
+    },
+    aNbPortions < 2);
+  for (const RecordPortion& aPart : thePortions)
+  {
+    for (const int aNum : aPart.WithoutIdent)
+    {
+      if (aNum > thenbhead)
+      {
+        chainComponent(aNum);
+      }
+    }
+  }
+}
+
+//=================================================================================================
+
+void StepData_StepReaderData::chainComponent(const int num)
+{
+  //    If Complex Type, find Previous Type (we consider this is rare)
+  //    Chain the previous type to the next one
+  //    VERIFICATION that types are in alphabetical order
+  for (int prev = num - 1; prev > thenbhead; prev--)
+  {
+    if (theidents(prev) < 0)
+    {
+      continue;
+    }
+
+    themults.Bind(prev, num);
+    if (thenametypes.FindKey(thetypes.Value(num))
+          .IsLess(thenametypes.FindKey(thetypes.Value(prev))))
+    {
+      //  Warning: components in complex entity are not in alphabetical order.
+      TCollection_AsciiString errm("Complex Type incorrect : ");
+      errm.AssignCat(thenametypes.FindKey(thetypes.Value(prev)));
+      errm.AssignCat(" / ");
+      errm.AssignCat(thenametypes.FindKey(thetypes.Value(num)));
+      errm.AssignCat(" ... ");
+      while (theidents(prev) <= 0)
+      {
+        prev--;
+        if (prev <= 0)
+        {
+          break;
+        }
+      }
+
+      Message_Messenger::StreamBuffer sout = Message::SendTrace();
+      sout << "  ***  Incorrect record " << num << " (on " << NbRecords() << " -> "
+           << num * 100 / NbRecords() << " % in File)  ***";
+      if (prev > 0)
+      {
+        sout << "  Ident #" << theidents(prev);
+      }
+      sout << "\n" << errm << '\n';
+      thecheck->AddWarning(errm.ToCString(), "Complex Type incorrect : ");
+    }
+    break;
+  }
 }
 
 //=================================================================================================
@@ -2196,114 +2326,148 @@ bool StepData_StepReaderData::SetEntityNumbers(const bool                   with
   constexpr int THE_ASK_EVERY = 4096;
 
   Message_Messenger::StreamBuffer sout = Message::SendTrace();
-  //   Initial pass: Direct resolution by Map
+  //   Initial pass: Direct resolution by identifiers
   //   if everything passes (no collision), OK. Otherwise, other passes to plan
   //   We resolve sub-lists at the same time
-  //   The Map approach is O(1) lookup but requires unique identifiers
   //   If identifiers collide (due to SCOPE sections), we fall back to linear search
-  int                                   nbdirec = NbRecords();
-  occ::handle<NCollection_IncAllocator> anAlloc =
-    new NCollection_IncAllocator(NCollection_IncAllocator::THE_MINIMUM_BLOCK_SIZE);
-  NCollection_Array1<int> subn(0, thelastn);
-
-  bool                        pbmap = false; // at least one conflict
-  int                         nbmap = 0;
-  NCollection_IndexedMap<int> imap(thenbents, anAlloc);
-  NCollection_Array1<int>     indm(0, nbdirec); // Index Map -> Record Number (only if map)
-
-  int num; // svv Jan11 2000 : porting on DEC
-  for (num = 1; num <= nbdirec; num++)
+  const int nbdirec = NbRecords();
+  if (theProgress.UserBreak())
   {
-    if (num % THE_ASK_EVERY == 0 && theProgress.UserBreak())
+    return false;
+  }
+  const RecordsByIdent aRecords(theidents);
+  bool                 pbmap = aRecords.HasConflict(); // at least one conflict
+
+  // Sub-lists are numbered anew for each entity and stand before the record that refers to them, so
+  // the records may be parted after any entity with an identifier. With scopes entities stand
+  // inside one another: such records are gone through as one portion.
+  std::vector<int> aBounds(1, 0);
+  for (int aLast = THE_ASK_EVERY; thenbscop == 0 && aLast < nbdirec;)
+  {
+    if (theidents(aLast) > 0)
     {
-      return false;
+      aBounds.push_back(aLast);
+      aLast += THE_ASK_EVERY;
     }
-    int ident = theidents(num);
-    if (ident > 0)
-    { // Ident normal -> Map ?
-      //  Map: if Overlap, inhibit it. Otherwise, note index
-      int indmap = imap.Add(ident);
-      if (indmap <= nbmap)
-      {
-        indmap       = imap.FindIndex(ident); // safer
-        indm(indmap) = -1;                    // Map -> pb
-        pbmap        = true;
-        //  pbmap means another pass will be necessary ...
-      }
-      else
-      {
-        nbmap        = indmap;
-        indm(indmap) = num; // Map ->ident
-      }
+    else
+    {
+      ++aLast;
     }
   }
-
-  for (num = 1; num <= nbdirec; num++)
-  {
-    if (num % THE_ASK_EVERY == 0 && theProgress.UserBreak())
-    {
-      return false;
-    }
-    int ident = theidents(num);
-    if (ident < -2)
-    {
-      subn(-(ident + 2)) = num; // toujours a jour ...
-    }
-
-    int nba = NbParams(num);
-    int nda = (num == 1 ? 0 : ParamFirstRank(num - 1));
-
-    for (int na = nba; na > 0; na--)
-    {
-      //    We process: sub-lists (except subn), idents (if Map says OK ...)
-      Interface_FileParameter& FP = ChangeParameter(nda + na);
-      //      Interface_FileParameter& FP = ChangeParam (num,na);
-      Interface_ParamType letype = FP.ParamType();
-      if (letype == Interface_ParamSub)
+  aBounds.push_back(nbdirec);
+  const int                               aNbPortions = static_cast<int>(aBounds.size()) - 1;
+  std::vector<std::vector<LostReference>> aLost(aNbPortions);
+  std::vector<std::vector<int>>           aNameless(aNbPortions);
+  std::atomic<bool>                       isStopped(false);
+  OSD_Parallel::For(
+    0,
+    aNbPortions,
+    [&](const int thePortion) {
+      if (theProgress.UserBreak())
       {
-        int numsub = FP.EntityNumber();
-        if (numsub > thelastn)
-        {
-          Message::SendInfo() << "Bad Sub.N0, Record " << num << " Param " << na << ":$" << numsub
-                              << '\n';
-          continue;
-        }
-        FP.SetEntityNumber(subn(numsub));
+        isStopped = true;
+        return;
       }
-      else if (letype == Interface_ParamIdent)
+      std::vector<int> subn; // record of a sub-list, by its number
+      for (int num = aBounds[thePortion] + 1; num <= aBounds[thePortion + 1]; num++)
       {
-        int id     = FP.EntityNumber();
-        int indmap = imap.FindIndex(id);
-        if (indmap > 0)
-        { // the map found it
-          int num0 = indm(indmap);
-          if (num0 > 0)
+        const int ident = theidents(num);
+        if (ident < -2)
+        {
+          const int aSub = -(ident + 2);
+          if (aSub > thelastn)
           {
-            FP.SetEntityNumber(num0); // AND THERE, we have resolved
+            // an identifier past the integers comes out negative and is the number of no sub-list
+            aNameless[thePortion].push_back(num);
           }
           else
           {
-            FP.SetEntityNumber(-id); // CONFLICT -> will need to resolve ...
+            if (static_cast<size_t>(aSub) >= subn.size())
+            {
+              subn.resize(static_cast<size_t>(aSub) + 1, 0);
+            }
+            subn[aSub] = num; // toujours a jour ...
           }
         }
-        else
-        { // NOT RESOLVED, if no pbmap, say it
-          if (pbmap)
+
+        const int nba = NbParams(num);
+        const int nda = (num == 1 ? 0 : ParamFirstRank(num - 1));
+        for (int na = nba; na > 0; na--)
+        {
+          //    We process: sub-lists, idents (if not given several times)
+          Interface_FileParameter&  FP     = ChangeParameter(nda + na);
+          const Interface_ParamType letype = FP.ParamType();
+          if (letype == Interface_ParamSub)
           {
-            FP.SetEntityNumber(-id);
-            continue; // pbmap: we will find ourselves again
+            const int numsub = FP.EntityNumber();
+            if (numsub > thelastn)
+            {
+              aLost[thePortion].push_back({num, na, numsub, true});
+              continue;
+            }
+            FP.SetEntityNumber(static_cast<size_t>(numsub) < subn.size() ? subn[numsub] : 0);
           }
-          char failmess[100];
-          //  ...  Build the Check  ...
-          Sprintf(failmess, "Unresolved Reference, Ent.Id.#%d Param.n0 %d (Id.#%d)", ident, na, id);
-          thecheck->AddFail(failmess, "Unresolved Reference");
-          //  ...  And output a more complete message
-          sout << "*** ERR StepReaderData *** Entite #" << ident << "\n    Type:" << RecordType(num)
-               << "  Param.n0 " << na << ": #" << id << " Not found" << '\n';
-        } // END  Mapping
-      } // END  Reference Processing
-    } // END  Parameters Loop
-  } // END  Directory Loop
+          else if (letype == Interface_ParamIdent)
+          {
+            const int id   = FP.EntityNumber();
+            const int num0 = aRecords.Find(id);
+            if (num0 > 0)
+            {
+              FP.SetEntityNumber(num0); // AND THERE, we have resolved
+            }
+            else if (num0 == RecordsByIdent::THE_CONFLICT || pbmap)
+            {
+              FP.SetEntityNumber(-id); // -> will need to resolve ...
+            }
+            else
+            {
+              aLost[thePortion].push_back({num, na, id, false});
+            }
+          }
+        }
+      }
+    },
+    aNbPortions < 2);
+  if (isStopped || theProgress.UserBreak())
+  {
+    return false;
+  }
+
+  // The faults are told in the order of the file.
+  for (const std::vector<int>& aPortion : aNameless)
+  {
+    for (const int aRecord : aPortion)
+    {
+      char aText[100];
+      Sprintf(aText, "Identifier out of range, Record %d is not read", aRecord);
+      thecheck->AddFail(aText, "Identifier out of range");
+    }
+  }
+  for (const std::vector<LostReference>& aPortion : aLost)
+  {
+    for (const LostReference& aFault : aPortion)
+    {
+      if (aFault.IsSubList)
+      {
+        Message::SendInfo() << "Bad Sub.N0, Record " << aFault.Record << " Param " << aFault.Param
+                            << ":$" << aFault.Reference << '\n';
+        continue;
+      }
+      const int ident = theidents(aFault.Record);
+      char      failmess[100];
+      //  ...  Build the Check  ...
+      Sprintf(failmess,
+              "Unresolved Reference, Ent.Id.#%d Param.n0 %d (Id.#%d)",
+              ident,
+              aFault.Param,
+              aFault.Reference);
+      thecheck->AddFail(failmess, "Unresolved Reference");
+      //  ...  And output a more complete message
+      sout << "*** ERR StepReaderData *** Entite #" << ident
+           << "\n    Type:" << RecordType(aFault.Record) << "  Param.n0 " << aFault.Param << ": #"
+           << aFault.Reference << " Not found" << '\n';
+    }
+  }
 
   if (!pbmap)
   {
@@ -2317,10 +2481,13 @@ bool StepData_StepReaderData::SetEntityNumbers(const bool                   with
   NCollection_Array1<int>               indr(0, nbdirec); // inverse of nds
   occ::handle<NCollection_HArray1<int>> indx;             // for EXPORT (if any)
 
-  imap.Clear();
-  anAlloc->Reset();
-  bool iamap = withmap; // (default True)
-  nbmap      = 0;
+  occ::handle<NCollection_IncAllocator> anAlloc =
+    new NCollection_IncAllocator(NCollection_IncAllocator::THE_MINIMUM_BLOCK_SIZE);
+  NCollection_IndexedMap<int> imap(thenbents, anAlloc);
+  NCollection_Array1<int>     indm(0, nbdirec); // Index Map -> Record Number (only if map)
+  bool                        iamap = withmap;  // (default True)
+  int                         nbmap = 0;
+  int                         num;
 
   NCollection_Sequence<int> scopile(anAlloc); // scope chaining noted by stack
   int                       nr = 0;

@@ -114,26 +114,29 @@ bool LibCtl_Library::Select(const TheObject&        theObj,
                             occ::handle<TheModule>& theModule,
                             int&                    theCN) const
 {
-  theModule.Nullify();
+  theModule = Find(theObj, theCN);
+  return theCN > 0;
+}
+
+const occ::handle<TheModule>& LibCtl_Library::Find(const TheObject& theObj, int& theCN) const
+{
+  static const occ::handle<TheModule> THE_NO_MODULE;
+
   theCN = 0; // Response "not found"
-  if (thelist.IsNull())
-    return false;
-  occ::handle<LibCtl_Node> aCurrent = thelist;
-  for (aCurrent = thelist; !aCurrent.IsNull();)
-  { // aCurrent->Next : plus loin
+  for (const LibCtl_Node* aCurrent = thelist.get(); aCurrent != nullptr;
+       aCurrent                    = aCurrent->Next().get())
+  {
     const occ::handle<TheProtocol>& protocol = aCurrent->Protocol();
     if (!protocol.IsNull())
     {
       theCN = protocol->CaseNumber(theObj);
       if (theCN > 0)
       {
-        theModule = aCurrent->Module();
-        return true;
+        return aCurrent->Module();
       }
     }
-    aCurrent = aCurrent->Next(); // this formula is refused in "for"
   }
-  return false; // here, not found
+  return THE_NO_MODULE; // here, not found
 }
 
 void LibCtl_Library::Start()

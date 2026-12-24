@@ -84,6 +84,10 @@ public:
   //! (does nothing if <ent> is not in <me>)
   Standard_EXPORT void SetIdentLabel(const occ::handle<Standard_Transient>& ent, const int ident);
 
+  //! Attaches an ident to the entity of the given number to produce a label (does nothing for the
+  //! number 0)
+  Standard_EXPORT void SetIdentLabel(const int num, const int ident);
+
   //! returns the label ident attached to an entity, 0 if not in me
   Standard_EXPORT int IdentLabel(const occ::handle<Standard_Transient>& ent) const;
 

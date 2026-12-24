@@ -21,6 +21,8 @@
 #include <Standard_Type.hxx>
 #include <Resource_FormatType.hxx>
 
+#include <vector>
+
 #include <TCollection_AsciiString.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <Standard_Integer.hxx>
@@ -62,18 +64,54 @@ public:
     const int                 nbpar,
     const Resource_FormatType theSourceCodePage = Resource_FormatType_UTF8);
 
-  //! Fills the fields of a record
-  Standard_EXPORT void SetRecord(const int         num,
-                                 const char* const ident,
-                                 const char* const type,
-                                 const int         nbpar);
+  //! Records that follow one another in the file and are filled apart from the others, so several
+  //! portions are filled by several threads at once. What is common to the file is put together by
+  //! JoinPortions().
+  struct RecordPortion
+  {
+    int FirstRecord = 1; //!< number of the first record
+    int LastRecord  = 0; //!< number of the last record
+    int LastParam   = 0; //!< rank in the file of the last parameter filled; before the portion is
+                         //!< filled, of the last one before it
 
-  //! Fills the fields of a parameter of a record. This is a variant
+    NCollection_IndexedMap<TCollection_AsciiString> Types; //!< names of types met, in their order
+    std::vector<int> WithoutIdent;    //!< records without an identifier of their own: of the header
+                                      //!< and the next components of complex types
+    int              NbEntities  = 0; //!< count of records but components of complex types
+    int              NbScopes    = 0; //!< count of scopes
+    int              LastSubList = 0; //!< the highest number of a sub-list
+  };
+
+  //! Prepares the data to be filled by portions: the portions together hold all the records and
+  //! parameters the data are created for.
+  Standard_EXPORT void StartPortions();
+
+  //! Fills the fields of a record; the records of a portion are filled in their order, each
+  //! followed by its parameters and EndRecord()
+  Standard_EXPORT void SetRecord(RecordPortion&    thePortion,
+                                 const int         num,
+                                 const char* const ident,
+                                 const char* const type);
+
+  //! Fills the fields of the next parameter of a record. This is a variant
   //! of AddParam, Adapted to STEP (optimized for specific values)
-  Standard_EXPORT void AddStepParam(const int                 num,
+  Standard_EXPORT void AddStepParam(RecordPortion&            thePortion,
                                     const char* const         aval,
-                                    const Interface_ParamType atype,
-                                    const int                 nument = 0);
+                                    const Interface_ParamType atype);
+
+  //! Tells that all the parameters of a record are added
+  Standard_EXPORT void EndRecord(const RecordPortion& thePortion, const int num);
+
+  //! Puts together the portions, given in the order of the file: the names of the types, the counts
+  //! and the components of complex types.
+  Standard_EXPORT void JoinPortions(const std::vector<RecordPortion>& thePortions);
+
+  //! Returns the number of the type of a record: records of one type have the same number, from 1
+  //! to NbRecordTypes()
+  int RecordTypeNumber(const int num) const { return thetypes.Value(num); }
+
+  //! Returns the count of different types of records
+  int NbRecordTypes() const { return thenametypes.Extent(); }
 
   //! Returns Record Type
   Standard_EXPORT const TCollection_AsciiString& RecordType(const int num) const;
@@ -453,6 +491,9 @@ public:
   DEFINE_STANDARD_RTTIEXT(StepData_StepReaderData, Interface_FileReaderData)
 
 private:
+  //! Chains the next component of a complex type to the one before it.
+  void chainComponent(const int num);
+
   //! Searches for a Parameter of the record <num>, which refers to
   //! the Ident <id> (form #nnn). [Used by SetEntityNumbers]
   //! If found, returns its EntityNumber, else returns Zero.

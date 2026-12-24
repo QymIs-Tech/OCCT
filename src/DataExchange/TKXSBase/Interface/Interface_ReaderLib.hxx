@@ -73,6 +73,13 @@ public:
                               occ::handle<Interface_ReaderModule>&   module,
                               int&                                   CN) const;
 
+  //! Works as Select, and returns the Module where the Library keeps it, or a Null Handle. A
+  //! Library asked by several threads for each of many Objects is asked this way: a copy of
+  //! a Handle is counted, and all the threads would wait for the one count.
+  Standard_EXPORT const occ::handle<Interface_ReaderModule>& Find(
+    const occ::handle<Standard_Transient>& obj,
+    int&                                   CN) const;
+
   //! Starts Iteration on the Modules (sets it on the first one)
   Standard_EXPORT void Start();
 

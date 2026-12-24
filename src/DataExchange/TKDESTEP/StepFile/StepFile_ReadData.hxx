@@ -208,11 +208,6 @@ public:
   //! Adds an error message
   void AddError(const char* theErrorMessage);
 
-  //! Adds the records of theNext, read from the text that follows, after the ones of this.
-  //! The records are not copied: theNext has to live as long as they are asked of this, and holds
-  //! none of them to go through any more.
-  void Append(StepFile_ReadData& theNext);
-
   //! Transfers error messages to checker
   bool ErrorHandle(const occ::handle<Interface_Check>& theCheck) const;
 

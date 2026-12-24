@@ -84,7 +84,7 @@ public:
   Standard_EXPORT void SetGTool(const occ::handle<Interface_GTool>& gtool);
 
   //! Returns the GTool, set by SetProtocol or by SetGTool
-  Standard_EXPORT occ::handle<Interface_GTool> GTool() const;
+  Standard_EXPORT const occ::handle<Interface_GTool>& GTool() const;
 
   //! Returns the Dispatch Status, either for get or set
   //! A Model which is produced from Dispatch may share entities

@@ -256,10 +256,10 @@ private:
   bool myHasError = false;
 };
 
-//! Reads theText by several parsers side by side, each its own part, into theParts: the records of
-//! all of them stand after one another in the first, the others keep the texts. False, and nothing
-//! read, when the text is too short to be worth it, cannot be cut, or any part has an error: such a
-//! text is read whole, so an error is told by its line. False on a break of theProgress as well.
+//! Reads theText by several parsers side by side, each its own part, into theParts. False, and
+//! nothing read, when the text is too short to be worth it, cannot be cut, or any part has an
+//! error: such a text is read whole, so an error is told by its line. False on a break of
+//! theProgress as well.
 bool readInParts(const std::string_view                           theText,
                  std::vector<std::unique_ptr<StepFile_ReadData>>& theParts,
                  const Message_ProgressRange&                     theProgress)
@@ -319,10 +319,51 @@ bool readInParts(const std::string_view                           theText,
     theParts.clear();
     return false;
   }
-  for (int anIndex = 1; anIndex < aNbParts; ++anIndex)
+  return true;
+}
+
+//! Fills theRecords with what theParts have read, each part by a thread of its own. False on a
+//! break of theProgress.
+bool fillRecords(const std::vector<std::unique_ptr<StepFile_ReadData>>& theParts,
+                 std::vector<StepData_StepReaderData::RecordPortion>&   thePortions,
+                 StepData_StepReaderData&                               theRecords,
+                 const Message_ProgressRange&                           theProgress)
+{
+  const int aNbParts = static_cast<int>(theParts.size());
+  theRecords.StartPortions();
+  OSD_Parallel::For(
+    0,
+    aNbParts,
+    [&](const int theIndex) {
+      StepFile_ReadData&                      aPart    = *theParts[theIndex];
+      StepData_StepReaderData::RecordPortion& aPortion = thePortions[theIndex];
+      for (int aNum = aPortion.FirstRecord; aNum <= aPortion.LastRecord; ++aNum)
+      {
+        if (aNum % THE_ASK_EVERY == 0 && theProgress.UserBreak())
+        {
+          return;
+        }
+        int   aNbArgs = 0;
+        char* anIdent = nullptr;
+        char* aType   = nullptr;
+        aPart.GetRecordDescription(&anIdent, &aType, &aNbArgs);
+        theRecords.SetRecord(aPortion, aNum, anIdent, aType);
+        Interface_ParamType anArgType = Interface_ParamMisc;
+        char*               aValue    = nullptr;
+        while (aPart.GetArgDescription(&anArgType, &aValue))
+        {
+          theRecords.AddStepParam(aPortion, aValue, anArgType);
+        }
+        theRecords.EndRecord(aPortion, aNum);
+        aPart.NextRecord();
+      }
+    },
+    aNbParts < 2);
+  if (theProgress.UserBreak())
   {
-    theParts.front()->Append(*theParts[anIndex]);
+    return false;
   }
+  theRecords.JoinPortions(thePortions);
   return true;
 }
 
@@ -447,8 +488,6 @@ static int StepFile_Read(const char*                                 theName,
                         << anException << "    ...";
     return 1;
   }
-  StepFile_ReadData& aFileDataModel = *aParts.front();
-
 #ifdef CHRONOMESURE
   c.Show(sout);
 #endif
@@ -457,38 +496,29 @@ static int StepFile_Read(const char*                                 theName,
 
   std::lock_guard<std::mutex> aLock(GetGlobalReadMutex());
 
-  int nbhead, nbrec, nbpar;
-  aFileDataModel.GetFileNbR(&nbhead, &nbrec, &nbpar); // renvoi par lex/yacc
+  int                                                 nbhead = 0, nbrec = 0, nbpar = 0;
+  std::vector<StepData_StepReaderData::RecordPortion> aPortions(aParts.size());
+  for (size_t aPart = 0; aPart < aParts.size(); ++aPart)
+  {
+    int aNbHead = 0, aNbRec = 0, aNbPar = 0;
+    aParts[aPart]->GetFileNbR(&aNbHead, &aNbRec, &aNbPar); // renvoi par lex/yacc
+    aPortions[aPart].FirstRecord = nbrec + 1;
+    aPortions[aPart].LastRecord  = nbrec + aNbRec;
+    aPortions[aPart].LastParam   = nbpar;
+    nbhead += aNbHead;
+    nbrec += aNbRec;
+    nbpar += aNbPar;
+  }
   occ::handle<StepData_StepReaderData> undirec =
     // clang-format off
     new StepData_StepReaderData(nbhead,nbrec,nbpar, theStepModel->SourceCodePage());  // creation tableau de records
   // clang-format on
-  for (int nr = 1; nr <= nbrec; nr++)
+  if (!fillRecords(aParts, aPortions, *undirec, theProgress))
   {
-    if (nr % THE_ASK_EVERY == 0 && theProgress.UserBreak())
-    {
-      return THE_STOPPED;
-    }
-    int   nbarg;
-    char* ident;
-    char* typrec = nullptr;
-    aFileDataModel.GetRecordDescription(&ident, &typrec, &nbarg);
-    undirec->SetRecord(nr, ident, typrec, nbarg);
-
-    if (nbarg > 0)
-    {
-      Interface_ParamType typa;
-      char*               val;
-      while (aFileDataModel.GetArgDescription(&typa, &val) == 1)
-      {
-        undirec->AddStepParam(nr, val, typa);
-      }
-    }
-    undirec->InitParams(nr);
-    aFileDataModel.NextRecord();
+    return THE_STOPPED;
   }
 
-  aFileDataModel.ErrorHandle(undirec->GlobalCheck());
+  aParts.front()->ErrorHandle(undirec->GlobalCheck());
   int anFailsCount = undirec->GlobalCheck()->NbFails();
   if (anFailsCount > 0)
   {
@@ -496,10 +526,9 @@ static int StepFile_Read(const char*                                 theName,
                         << " ****";
   }
 
-  for (const std::unique_ptr<StepFile_ReadData>& aPart : aParts)
-  {
-    aPart->ClearRecorder(1);
-  }
+  OSD_Parallel::For(0, static_cast<int>(aParts.size()), [&aParts](const int theIndex) {
+    aParts[theIndex]->ClearRecorder(1);
+  });
 
   sout << "      ... Step File loaded  ...\n";
   sout << "   " << undirec->NbRecords() << " records (entities,sub-lists,scopes), " << nbpar
