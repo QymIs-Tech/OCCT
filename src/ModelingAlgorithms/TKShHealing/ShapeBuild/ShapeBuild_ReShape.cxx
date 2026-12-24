@@ -191,19 +191,77 @@ TopoDS_Shape ShapeBuild_ReShape::Apply(const TopoDS_Shape&    shape,
 TopoDS_Shape ShapeBuild_ReShape::Apply(const TopoDS_Shape&    theShape,
                                        const TopAbs_ShapeEnum theUntil)
 {
-  NCollection_Map<occ::handle<TopoDS_TShape>> anInFlight;
-  return applyImpl(theShape, theUntil, anInFlight);
+  return applyImpl(theShape, theUntil, nullptr);
 }
 
 //=================================================================================================
 
-TopoDS_Shape ShapeBuild_ReShape::applyImpl(const TopoDS_Shape&                          theShape,
-                                           const TopAbs_ShapeEnum                       theUntil,
-                                           NCollection_Map<occ::handle<TopoDS_TShape>>& theInFlight)
+//! Freezes the sub-shapes down to the given type, as they are when added to a copy of their parent.
+static void freezeSubShapes(const TopoDS_Shape& theShape, const TopAbs_ShapeEnum theUntil)
+{
+  const TopAbs_ShapeEnum aType = theShape.ShapeType();
+  if (aType >= theUntil || aType == TopAbs_VERTEX || aType == TopAbs_SHAPE)
+  {
+    return;
+  }
+  for (TopoDS_Iterator anIt(theShape, false, false); anIt.More(); anIt.Next())
+  {
+    freezeSubShapes(anIt.Value(), theUntil);
+    anIt.Value().TShape()->Free(false);
+  }
+}
+
+//=================================================================================================
+
+//! Adds to a shape under construction the shape that replaces its sub-shape.
+//! @return flags of ShapeExtend_Status to be set
+static int addReplacement(TopoDS_Shape&          theResult,
+                          const TopoDS_Shape&    theNewShape,
+                          const TopAbs_ShapeEnum theOldType)
+{
+  BRep_Builder aBuilder;
+  if (theResult.ShapeType() == TopAbs_COMPOUND || theNewShape.ShapeType() == theOldType)
+  {
+    // Fix for SAMTECH bug OCC322 about absence internal vertices after sewing
+    aBuilder.Add(theResult, theNewShape);
+    return 0;
+  }
+  int aStatus  = 0;
+  int aNbItems = 0;
+  for (TopoDS_Iterator aSubIt(theNewShape); aSubIt.More(); aSubIt.Next(), aNbItems++)
+  {
+    const TopoDS_Shape& aSubSh = aSubIt.Value();
+    if (aSubSh.ShapeType() == theOldType)
+    {
+      aBuilder.Add(theResult, aSubSh);
+    }
+    else
+    {
+      aStatus |= ShapeExtend::EncodeStatus(ShapeExtend_FAIL1);
+    }
+  }
+  if (!aNbItems)
+  {
+    aStatus |= ShapeExtend::EncodeStatus(ShapeExtend_FAIL1);
+  }
+  return aStatus;
+}
+
+//=================================================================================================
+
+TopoDS_Shape ShapeBuild_ReShape::applyImpl(const TopoDS_Shape&    theShape,
+                                           const TopAbs_ShapeEnum theUntil,
+                                           const InFlight*        theInFlight)
 {
   myStatus = ShapeExtend::EncodeStatus(ShapeExtend_OK);
   if (theShape.IsNull())
   {
+    return theShape;
+  }
+
+  if (hasNoRequests())
+  {
+    freezeSubShapes(theShape, theUntil);
     return theShape;
   }
 
@@ -220,18 +278,20 @@ TopoDS_Shape ShapeBuild_ReShape::applyImpl(const TopoDS_Shape&                  
   // DFS cycle guard: if theShape is already being processed further up the call
   // stack, its replacement must be a compound that transitively contains it.
   // Return the direct replacement without descending to break the cycle.
-  if (theInFlight.Contains(theShape.TShape()))
+  for (const InFlight* anUp = theInFlight; anUp != nullptr; anUp = anUp->Up)
   {
-    return aNewShape;
+    if (anUp->Shape == theShape.TShape().get())
+    {
+      return aNewShape;
+    }
   }
+  const InFlight anInFlight{theShape.TShape().get(), theInFlight};
 
   // If shape was replaced, apply modifications to the result recursively.
   bool aConsLoc = ModeConsiderLocation();
   if ((aConsLoc && !aNewShape.IsPartner(theShape)) || (!aConsLoc && !aNewShape.IsSame(theShape)))
   {
-    theInFlight.Add(theShape.TShape());
-    TopoDS_Shape aRes = applyImpl(aNewShape, theUntil, theInFlight);
-    theInFlight.Remove(theShape.TShape());
+    TopoDS_Shape aRes = applyImpl(aNewShape, theUntil, &anInFlight);
     myStatus |= ShapeExtend::EncodeStatus(ShapeExtend_DONE1);
     return aRes;
   }
@@ -246,27 +306,48 @@ TopoDS_Shape ShapeBuild_ReShape::applyImpl(const TopoDS_Shape&                  
     return theShape;
   }
 
-  BRep_Builder aBuilder;
-
-  TopoDS_Shape       aResult  = theShape.EmptyCopied();
-  TopAbs_Orientation anOrient = theShape.Orientation();
-  aResult.Orientation(TopAbs_FORWARD); // protect against INTERNAL or EXTERNAL shapes
-  bool aModif     = false;
-  int  aLocStatus = myStatus;
+  // The copy is made at the first changed sub-shape: most of the shapes passed here are not changed
+  // and are returned as they are.
+  TopoDS_Shape       aResult;
+  TopAbs_Orientation anOrient     = theShape.Orientation();
+  int                aLocStatus   = myStatus;
+  int                aNbUnchanged = 0;
 
   // Apply recorded modifications to subshapes
-  theInFlight.Add(theShape.TShape());
   for (TopoDS_Iterator anIt(theShape, false); anIt.More(); anIt.Next())
   {
     const TopoDS_Shape& aSh = anIt.Value();
-    aNewShape               = applyImpl(aSh, theUntil, theInFlight);
-    if (aNewShape != aSh)
+    aNewShape               = applyImpl(aSh, theUntil, &anInFlight);
+    if (aNewShape == aSh)
     {
+      if (aResult.IsNull())
+      {
+        ++aNbUnchanged;
+        aSh.TShape()->Free(false); // as the builder does
+        continue;
+      }
+    }
+    else
+    {
+      if (aResult.IsNull())
+      {
+        aResult = theShape.EmptyCopied();
+        aResult.Orientation(TopAbs_FORWARD); // protect against INTERNAL or EXTERNAL shapes
+        BRep_Builder    aBuilder;
+        TopoDS_Iterator aBefore(theShape, false);
+        for (int i = 0; i < aNbUnchanged; ++i, aBefore.Next())
+        {
+          aBuilder.Add(aResult, aBefore.Value());
+        }
+        if (aNbUnchanged > 0)
+        {
+          aLocStatus |= ShapeExtend::EncodeStatus(ShapeExtend_DONE3);
+        }
+      }
       if (ShapeExtend::DecodeStatus(myStatus, ShapeExtend_DONE4))
       {
         aLocStatus |= ShapeExtend::EncodeStatus(ShapeExtend_DONE4);
       }
-      aModif = true;
     }
     if (aNewShape.IsNull())
     {
@@ -274,32 +355,9 @@ TopoDS_Shape ShapeBuild_ReShape::applyImpl(const TopoDS_Shape&                  
       continue;
     }
     aLocStatus |= ShapeExtend::EncodeStatus(ShapeExtend_DONE3);
-    if (aST == TopAbs_COMPOUND || aNewShape.ShapeType() == aSh.ShapeType())
-    {
-      // Fix for SAMTECH bug OCC322 about absence internal vertices after sewing
-      aBuilder.Add(aResult, aNewShape);
-      continue;
-    }
-    int aNbItems = 0;
-    for (TopoDS_Iterator aSubIt(aNewShape); aSubIt.More(); aSubIt.Next(), aNbItems++)
-    {
-      const TopoDS_Shape& aSubSh = aSubIt.Value();
-      if (aSubSh.ShapeType() == aSh.ShapeType())
-      {
-        aBuilder.Add(aResult, aSubSh);
-      }
-      else
-      {
-        aLocStatus |= ShapeExtend::EncodeStatus(ShapeExtend_FAIL1);
-      }
-    }
-    if (!aNbItems)
-    {
-      aLocStatus |= ShapeExtend::EncodeStatus(ShapeExtend_FAIL1);
-    }
+    aLocStatus |= addReplacement(aResult, aNewShape, aSh.ShapeType());
   }
-  theInFlight.Remove(theShape.TShape());
-  if (!aModif)
+  if (aResult.IsNull())
   {
     return theShape;
   }

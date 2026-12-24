@@ -174,3 +174,96 @@ TEST(ShapeBuild_ReShapeTest, Apply_DiamondSharedVertexInTwoCompounds)
   EXPECT_EQ(aNbOriginals, 0) << "Original vertex must be substituted everywhere";
   EXPECT_EQ(aNbReplVerts, 2) << "Replacement must appear in both parentA and parentB";
 }
+
+// A shape of which nothing is replaced is returned as it is, with or without requests for others,
+// and its sub-shapes are frozen as they are in a copy of it.
+TEST(ShapeBuild_ReShapeTest, Apply_AnUnchangedShapeIsReturnedAndItsSubShapesAreFrozen)
+{
+  for (const bool isAsked : {false, true})
+  {
+    SCOPED_TRACE(isAsked);
+    const TopoDS_Shape              aBox     = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
+    occ::handle<ShapeBuild_ReShape> aReShape = new ShapeBuild_ReShape;
+    if (isAsked)
+    {
+      const TopoDS_Vertex aStranger = BRepBuilderAPI_MakeVertex(gp_Pnt(0, 0, 0));
+      aReShape->Replace(aStranger, BRepBuilderAPI_MakeVertex(gp_Pnt(1, 0, 0)).Vertex());
+    }
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aSubShapes;
+    TopExp::MapShapes(aBox, aSubShapes);
+    for (int i = 1; i <= aSubShapes.Extent(); ++i)
+    {
+      aSubShapes(i).TShape()->Free(true);
+    }
+    const TopoDS_Shape aResult = aReShape->Apply(aBox);
+    EXPECT_TRUE(aResult.IsEqual(aBox));
+    EXPECT_FALSE(aReShape->Status(ShapeExtend_DONE));
+    for (int i = 1; i <= aSubShapes.Extent(); ++i)
+    {
+      EXPECT_EQ(aSubShapes(i).Free(), aSubShapes(i).IsSame(aBox)) << "sub-shape " << i;
+    }
+  }
+}
+
+// Wherever the replaced sub-shape stands among its neighbours - first, last or between - the copy
+// holds all of them in their order, each with its orientation, and the unchanged are shared.
+TEST(ShapeBuild_ReShapeTest, Apply_NeighboursOfAReplacedSubShapeStayInTheirOrder)
+{
+  constexpr int THE_NB = 5;
+  for (int aReplaced = 0; aReplaced < THE_NB; ++aReplaced)
+  {
+    SCOPED_TRACE(aReplaced);
+    TopoDS_Compound aParent;
+    BRep_Builder    aBuilder;
+    aBuilder.MakeCompound(aParent);
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> aVertices;
+    for (int i = 0; i < THE_NB; ++i)
+    {
+      const TopoDS_Shape aVertex = BRepBuilderAPI_MakeVertex(gp_Pnt(i, 0, 0))
+                                     .Vertex()
+                                     .Oriented(i % 2 == 0 ? TopAbs_FORWARD : TopAbs_REVERSED);
+      aVertices.Add(aVertex);
+      aBuilder.Add(aParent, aVertex);
+    }
+    const TopoDS_Vertex             aNew     = BRepBuilderAPI_MakeVertex(gp_Pnt(9, 0, 0));
+    occ::handle<ShapeBuild_ReShape> aReShape = new ShapeBuild_ReShape;
+    aReShape->Replace(aVertices(aReplaced + 1).Oriented(TopAbs_FORWARD), aNew);
+    const TopoDS_Shape aResult = aReShape->Apply(aParent.Oriented(TopAbs_REVERSED));
+    EXPECT_EQ(aResult.Orientation(), TopAbs_REVERSED);
+    EXPECT_TRUE(aReShape->Status(ShapeExtend_DONE3));
+    int aPlace = 0;
+    for (TopoDS_Iterator anIt(aResult, false); anIt.More(); anIt.Next(), ++aPlace)
+    {
+      ASSERT_LT(aPlace, THE_NB);
+      const TopoDS_Shape& anExpected = aPlace == aReplaced ? aNew : aVertices(aPlace + 1);
+      EXPECT_TRUE(anIt.Value().IsPartner(anExpected)) << "place " << aPlace;
+      EXPECT_EQ(anIt.Value().Orientation(), aPlace % 2 == 0 ? TopAbs_FORWARD : TopAbs_REVERSED);
+    }
+    EXPECT_EQ(aPlace, THE_NB);
+  }
+}
+
+// A removed sub-shape leaves the rest, and removing all leaves an empty copy, not the original.
+TEST(ShapeBuild_ReShapeTest, Apply_RemovedSubShapesAreLeftOut)
+{
+  TopoDS_Compound aParent;
+  BRep_Builder    aBuilder;
+  aBuilder.MakeCompound(aParent);
+  occ::handle<ShapeBuild_ReShape> aReShape = new ShapeBuild_ReShape;
+  for (int i = 0; i < 3; ++i)
+  {
+    const TopoDS_Vertex aVertex = BRepBuilderAPI_MakeVertex(gp_Pnt(i, 0, 0));
+    aBuilder.Add(aParent, aVertex);
+  }
+  int aNbLeft = 3;
+  for (TopoDS_Iterator anIt(aParent); anIt.More(); anIt.Next())
+  {
+    aReShape->Remove(anIt.Value());
+    --aNbLeft;
+    const TopoDS_Shape aResult = aReShape->Apply(aParent);
+    ASSERT_FALSE(aResult.IsNull());
+    EXPECT_FALSE(aResult.IsPartner(aParent));
+    EXPECT_EQ(aResult.NbChildren(), aNbLeft);
+    EXPECT_TRUE(aReShape->Status(ShapeExtend_DONE4));
+  }
+}

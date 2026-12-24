@@ -160,6 +160,9 @@ public:
   DEFINE_STANDARD_RTTIEXT(BRepTools_ReShape, Standard_Transient)
 
 protected:
+  //! Returns true if no replacement and no removal is recorded.
+  bool hasNoRequests() const { return myShapeToReplacement.IsEmpty(); }
+
   //! The kinds of the replacements.
   enum TReplacementKind
   {
