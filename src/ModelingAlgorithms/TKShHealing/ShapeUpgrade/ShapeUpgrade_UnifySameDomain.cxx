@@ -51,6 +51,7 @@
 #include <ShapeAnalysis_Edge.hxx>
 #include <ShapeAnalysis_WireOrder.hxx>
 #include <ShapeAnalysis_Surface.hxx>
+#include <ShapeBuild_Edge.hxx>
 #include <ShapeBuild_ReShape.hxx>
 #include <ShapeConstruct_ProjectCurveOnSurface.hxx>
 #include <ShapeFix_Face.hxx>
@@ -84,6 +85,7 @@
 #include <BRepTools.hxx>
 #include <BRepTopAdaptor_FClass2d.hxx>
 #include <ElCLib.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <ElSLib.hxx>
 #include <GeomProjLib.hxx>
@@ -3261,6 +3263,60 @@ static void SetFixWireModes(ShapeFix_Face& theSff)
   aFixWire->FixSmallMode()                        = 0;
 }
 
+//! Sets the modes a face with merged edges is fixed in.
+static void SetFixFaceModes(ShapeFix_Face& theSff)
+{
+  constexpr double aPrec = Precision::Confusion();
+  theSff.SetPrecision(aPrec);
+  theSff.SetMinTolerance(aPrec);
+  theSff.SetMaxTolerance(std::max(1., aPrec * 1000.));
+  theSff.FixOrientationMode()         = 0;
+  theSff.FixAddNaturalBoundMode()     = 0;
+  theSff.FixIntersectingWiresMode()   = 0;
+  theSff.FixLoopWiresMode()           = 0;
+  theSff.FixSplitFaceMode()           = 0;
+  theSff.FixPeriodicDegeneratedMode() = 0;
+  SetFixWireModes(theSff);
+}
+
+//! Replaces in theContext the edges of theFace whose curves on it the fix of the face lays anew by
+//! copies. The fix brings the curves of a wire on a periodic surface into one period by writing
+//! them into the edges themselves, and an edge no merge touched is one with the edge of the input:
+//! the face of a cylinder an edge between two arcs was merged on moved the curve of its upright
+//! edge a turn, and the same edge on the face of the input ran 2 pi off its neighbours - the volume
+//! of the input 17152 grew to 23017. Which edges those are is found on a copy of the face.
+static void DetachEdgesTheFixMoves(const TopoDS_Face&                     theFace,
+                                   const occ::handle<ShapeBuild_ReShape>& theContext)
+{
+  // a closed surface of no period has its curves laid into one turn too
+  if (BRepAdaptor_Surface(theFace, false).GetType() == GeomAbs_Plane)
+  {
+    return;
+  }
+  BRepBuilderAPI_Copy aCopy(theFace, false);
+  const TopoDS_Face   aTrial = TopoDS::Face(aCopy.Shape());
+  ShapeFix_Face       aFix(aTrial);
+  SetFixFaceModes(aFix);
+  aFix.Perform();
+  NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> anEdges;
+  TopExp::MapShapes(theFace, TopAbs_EDGE, anEdges);
+  for (int i = 1; i <= anEdges.Extent(); ++i)
+  {
+    const TopoDS_Edge& anEdge = TopoDS::Edge(anEdges(i));
+    const TopoDS_Edge  aFixed = TopoDS::Edge(aCopy.ModifiedShape(anEdge));
+    // a seam has a curve for each of its ways along the face, and either may be laid anew
+    const auto isMoved = [&](const TopoDS_Shape& theWas, const TopoDS_Shape& theNow) {
+      double aFirst, aLast;
+      return BRep_Tool::CurveOnSurface(TopoDS::Edge(theWas), theFace, aFirst, aLast)
+             != BRep_Tool::CurveOnSurface(TopoDS::Edge(theNow), aTrial, aFirst, aLast);
+    };
+    if (isMoved(anEdge, aFixed) || isMoved(anEdge.Reversed(), aFixed.Reversed()))
+    {
+      theContext->Replace(anEdge, ShapeBuild_Edge().Copy(anEdge));
+    }
+  }
+}
+
 //=======================================================================
 // function : isSameSets
 // purpose  : Compares two sets of shapes. Returns true if they are the same,
@@ -4620,7 +4676,6 @@ void ShapeUpgrade_UnifySameDomain::UnifyEdges()
   }
 
   // fix changed faces and replace them in the local context
-  constexpr double aPrec = Precision::Confusion();
   for (int i = 1; i <= aChangedFaces.Extent(); i++)
   {
     TopoDS_Face aFace = TopoDS::Face(myContext->Apply(aChangedFaces.FindKey(i)));
@@ -4647,21 +4702,17 @@ void ShapeUpgrade_UnifySameDomain::UnifyEdges()
       }
     }
 
+    if (mySafeInputMode)
+    {
+      DetachEdgesTheFixMoves(aFace, myContext);
+      aFace = TopoDS::Face(myContext->Apply(aFace));
+    }
     ShapeFix_Face sff(aFace);
     if (mySafeInputMode)
     {
       sff.SetContext(myContext);
     }
-    sff.SetPrecision(aPrec);
-    sff.SetMinTolerance(aPrec);
-    sff.SetMaxTolerance(std::max(1., aPrec * 1000.));
-    sff.FixOrientationMode()         = 0;
-    sff.FixAddNaturalBoundMode()     = 0;
-    sff.FixIntersectingWiresMode()   = 0;
-    sff.FixLoopWiresMode()           = 0;
-    sff.FixSplitFaceMode()           = 0;
-    sff.FixPeriodicDegeneratedMode() = 0;
-    SetFixWireModes(sff);
+    SetFixFaceModes(sff);
     sff.Perform();
     TopoDS_Shape aNewFace = sff.Face();
     myContext->Replace(aFace, aNewFace);

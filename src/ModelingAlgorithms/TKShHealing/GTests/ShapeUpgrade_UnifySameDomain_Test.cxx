@@ -52,6 +52,7 @@
 #include <TopTools_ShapeMapHasher.hxx>
 
 #include <cmath>
+#include <string>
 
 //=================================================================================================
 // ShapeUpgrade_UnifySameDomain Tests
@@ -733,4 +734,58 @@ TEST(ShapeUpgrade_UnifySameDomainTest, TheSeamBetweenTwoFacesOfACylinderIsJoined
   GProp_GProps aProps;
   BRepGProp::VolumeProperties(aUnify.Shape(), aProps);
   EXPECT_NEAR(aProps.Mass(), 250.0 * M_PI, 1.e-6);
+}
+
+// The input stays as it was in the safe mode, the default: two sectors of a cylinder R10, 120 and
+// 60 deg, one standing on the other, fused and unified with or without their faces, the start of
+// the circle standing all round. The unified body and the input both keep the volume; where the
+// start stands inside the arc, the curves of the face of the cylinder are laid into one period, and
+// laid into edges of its own.
+TEST(ShapeUpgrade_UnifySameDomainTest, UnifyingAFaceOverItsSeamLeavesTheInputAsItWas)
+{
+  const auto aVolume = [](const TopoDS_Shape& theShape) {
+    GProp_GProps aProps;
+    BRepGProp::VolumeProperties(theShape, aProps);
+    return aProps.Mass();
+  };
+  const auto aSector = [](const double theSeam,
+                          const double theTo,
+                          const double theZ,
+                          const double theHeight) {
+    const auto anAt = [theZ](const double theDeg) {
+      const double aRad = theDeg * M_PI / 180.0;
+      return gp_Pnt(10.0 * std::cos(aRad), 10.0 * std::sin(aRad), theZ);
+    };
+    const gp_Pnt  aCentre(0, 0, theZ);
+    const gp_Circ aCircle(gp_Ax2(aCentre, gp_Dir(0, 0, 1), gp_Dir(gp_Vec(aCentre, anAt(theSeam)))),
+                          10.0);
+    BRepBuilderAPI_MakeWire aWire;
+    aWire.Add(BRepBuilderAPI_MakeEdge(aCentre, anAt(20.0)).Edge());
+    aWire.Add(BRepBuilderAPI_MakeEdge(aCircle, anAt(20.0), anAt(theTo)).Edge());
+    aWire.Add(BRepBuilderAPI_MakeEdge(anAt(theTo), aCentre).Edge());
+    return BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(aWire.Wire()).Face(),
+                                 gp_Vec(0, 0, theHeight))
+      .Shape();
+  };
+  const double aWant = 100.0 * M_PI / 3.0 * 30.0 + 100.0 * M_PI / 6.0 * 20.0;
+  for (double aSeam = 0.0; aSeam < 360.0; aSeam += 15.0)
+  {
+    for (const double aSeamOver : {aSeam, aSeam + 180.0})
+    {
+      for (const bool aFaces : {false, true})
+      {
+        const std::string  aCase = "start at " + std::to_string(aSeam) + " and "
+                                   + std::to_string(aSeamOver) + (aFaces ? ", faces" : "");
+        const TopoDS_Shape aBody =
+          BRepAlgoAPI_Fuse(aSector(aSeam, 140.0, 0.0, 30.0), aSector(aSeamOver, 80.0, 30.0, 20.0))
+            .Shape();
+        ASSERT_NEAR(aVolume(aBody), aWant, 1.e-6) << aCase;
+        ShapeUpgrade_UnifySameDomain aJoin(aBody, true, aFaces, false);
+        aJoin.Build();
+        EXPECT_TRUE(BRepCheck_Analyzer(aJoin.Shape()).IsValid()) << aCase;
+        EXPECT_NEAR(aVolume(aJoin.Shape()), aWant, 1.e-6) << aCase;
+        EXPECT_NEAR(aVolume(aBody), aWant, 1.e-6) << "the input, " << aCase;
+      }
+    }
+  }
 }
