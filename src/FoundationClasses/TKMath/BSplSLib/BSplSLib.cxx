@@ -3475,6 +3475,24 @@ void BSplSLib::MovePoint(const double                      U,
   }
 }
 
+//=================================================================================================
+
+namespace
+{
+//! Returns the sum of the absolute coordinates of (P - P1) * W1 - (P - P2) * W2: one member of the
+//! maximum taken by BSplSLib::Resolution() for a rational surface.
+inline double weightedStep(const gp_XYZ& theP,
+                           const gp_XYZ& theP1,
+                           const double  theW1,
+                           const gp_XYZ& theP2,
+                           const double  theW2)
+{
+  return std::abs((theP.X() - theP1.X()) * theW1 - (theP.X() - theP2.X()) * theW2)
+         + std::abs((theP.Y() - theP1.Y()) * theW1 - (theP.Y() - theP2.Y()) * theW2)
+         + std::abs((theP.Z() - theP1.Z()) * theW1 - (theP.Z() - theP2.Z()) * theW2);
+}
+} // namespace
+
 //=======================================================================
 // function : Resolution
 // purpose  : this computes an estimate for the maximum of the
@@ -3533,9 +3551,6 @@ void BSplSLib::Resolution(const NCollection_Array2<gp_Pnt>& Poles,
                           double&                           VTolerance)
 {
   double Wij, Wmj, Wji, Wjm;
-  double Xij, Xmj, Xji, Xjm, Xpq, Xqp;
-  double Yij, Ymj, Yji, Yjm, Ypq, Yqp;
-  double Zij, Zmj, Zji, Zjm, Zpq, Zqp;
   double factor, value, min, min_weights = 0, inverse, max_derivative[2];
 
   max_derivative[0] = max_derivative[1] = 0.0e0;
@@ -3614,47 +3629,21 @@ void BSplSLib::Resolution(const NCollection_Array2<gp_Pnt>& Poles,
         Wij               = Weights->Value(ii_index, jj_index);
         const gp_Pnt& Pmj = Poles.Value(ii_minus, jj_index);
         Wmj               = Weights->Value(ii_minus, jj_index);
-        Xij               = Pij.X();
-        Yij               = Pij.Y();
-        Zij               = Pij.Z();
-        Xmj               = Pmj.X();
-        Ymj               = Pmj.Y();
-        Zmj               = Pmj.Z();
 
+        // The index of the pole goes along the range together with the index of the knot, so it is
+        // wrapped by a comparison: this loop runs over all pairs of neighbour poles.
+        pp_index = (lower[0] - 1) % poles_length[0] + 1;
         for (pp = lower[0]; pp <= upper[0]; pp++)
         {
-          pp_index = (pp - 1) % poles_length[0] + 1;
+          const gp_Pnt* aRow = &Poles.Value(pp_index, 1);
+          pp_index           = pp_index == poles_length[0] ? 1 : pp_index + 1;
 
+          qq_index = (lower[1] - 1) % poles_length[1];
           for (qq = lower[1]; qq <= upper[1]; qq++)
           {
-            value             = 0.0e0;
-            qq_index          = (qq - 1) % poles_length[1] + 1;
-            const gp_Pnt& Ppq = Poles.Value(pp_index, qq_index);
-            Xpq               = Ppq.X();
-            Ypq               = Ppq.Y();
-            Zpq               = Ppq.Z();
-            factor            = (Xpq - Xij) * Wij;
-            factor -= (Xpq - Xmj) * Wmj;
-            if (factor < 0)
-            {
-              factor = -factor;
-            }
-            value += factor;
-            factor = (Ypq - Yij) * Wij;
-            factor -= (Ypq - Ymj) * Wmj;
-            if (factor < 0)
-            {
-              factor = -factor;
-            }
-            value += factor;
-            factor = (Zpq - Zij) * Wij;
-            factor -= (Zpq - Zmj) * Wmj;
-            if (factor < 0)
-            {
-              factor = -factor;
-            }
-            value += factor;
-            value *= inverse;
+            const gp_XYZ& aPole = aRow[qq_index].XYZ();
+            qq_index            = qq_index + 1 == poles_length[1] ? 0 : qq_index + 1;
+            value               = weightedStep(aPole, Pij.XYZ(), Wij, Pmj.XYZ(), Wmj) * inverse;
             if (max_derivative[0] < value)
             {
               max_derivative[0] = value;
@@ -3747,47 +3736,20 @@ void BSplSLib::Resolution(const NCollection_Array2<gp_Pnt>& Poles,
         Wji               = Weights->Value(jj_index, ii_index);
         const gp_Pnt& Pjm = Poles.Value(jj_index, ii_minus);
         Wjm               = Weights->Value(jj_index, ii_minus);
-        Xji               = Pji.X();
-        Yji               = Pji.Y();
-        Zji               = Pji.Z();
-        Xjm               = Pjm.X();
-        Yjm               = Pjm.Y();
-        Zjm               = Pjm.Z();
 
-        for (pp = lower[1]; pp <= upper[1]; pp++)
+        // The rows are taken in the outer loop: a row of the poles is contiguous in memory.
+        qq_index = (lower[0] - 1) % poles_length[0] + 1;
+        for (qq = lower[0]; qq <= upper[0]; qq++)
         {
-          pp_index = (pp - 1) % poles_length[1] + 1;
+          const gp_Pnt* aRow = &Poles.Value(qq_index, 1);
+          qq_index           = qq_index == poles_length[0] ? 1 : qq_index + 1;
 
-          for (qq = lower[0]; qq <= upper[0]; qq++)
+          pp_index = (lower[1] - 1) % poles_length[1];
+          for (pp = lower[1]; pp <= upper[1]; pp++)
           {
-            value             = 0.0e0;
-            qq_index          = (qq - 1) % poles_length[0] + 1;
-            const gp_Pnt& Pqp = Poles.Value(qq_index, pp_index);
-            Xqp               = Pqp.X();
-            Yqp               = Pqp.Y();
-            Zqp               = Pqp.Z();
-            factor            = (Xqp - Xji) * Wji;
-            factor -= (Xqp - Xjm) * Wjm;
-            if (factor < 0)
-            {
-              factor = -factor;
-            }
-            value += factor;
-            factor = (Yqp - Yji) * Wji;
-            factor -= (Yqp - Yjm) * Wjm;
-            if (factor < 0)
-            {
-              factor = -factor;
-            }
-            value += factor;
-            factor = (Zqp - Zji) * Wji;
-            factor -= (Zqp - Zjm) * Wjm;
-            if (factor < 0)
-            {
-              factor = -factor;
-            }
-            value += factor;
-            value *= inverse;
+            const gp_XYZ& aPole = aRow[pp_index].XYZ();
+            pp_index            = pp_index + 1 == poles_length[1] ? 0 : pp_index + 1;
+            value               = weightedStep(aPole, Pji.XYZ(), Wji, Pjm.XYZ(), Wjm) * inverse;
             if (max_derivative[1] < value)
             {
               max_derivative[1] = value;

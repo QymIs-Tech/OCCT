@@ -1051,3 +1051,71 @@ TEST_F(Geom_BSplineSurface_Test, OCC30990_CacheConsistencyAtKnots)
 
   EXPECT_EQ(0, aNbErr) << "BSpline surface cache is inconsistent at span knots";
 }
+
+// The resolution is told by the greatest step between the poles that act together, taken over every
+// pair of neighbours; a periodic surface wraps them round, a rational one weighs them.
+TEST(Geom_BSplineSurface_ResolutionTest, EveryKindOfSurfaceHasItsOwn)
+{
+  struct Expected
+  {
+    bool   IsRational;
+    bool   IsPeriodic;
+    double UTolerance;
+    double VTolerance;
+  };
+
+  for (const Expected& anExpected :
+       {Expected{false, false, 0.015713484026367724, 0.035355339059327376},
+        Expected{true, false, 0.00356899321734535, 0.0059420737914835922},
+        Expected{false, true, 0.0078567420131838584, 0.025253813613805267},
+        Expected{true, true, 0.0049884076274183224, 0.010475656017578482}})
+  {
+    constexpr int              THE_NB_U = 9, THE_NB_V = 7, THE_DEGREE_U = 3, THE_DEGREE_V = 2;
+    NCollection_Array2<gp_Pnt> aPoles(1, THE_NB_U, 1, THE_NB_V);
+    NCollection_Array2<double> aWeights(1, THE_NB_U, 1, THE_NB_V);
+    for (int i = 1; i <= THE_NB_U; ++i)
+    {
+      for (int j = 1; j <= THE_NB_V; ++j)
+      {
+        aPoles(i, j)   = gp_Pnt(10.0 * i + j % 3, 8.0 * j - i % 2, (i * 7 + j * 5) % 11);
+        aWeights(i, j) = anExpected.IsRational ? 1.0 + ((i * 3 + j) % 4) * 0.25 : 1.0;
+      }
+    }
+    const int aNbKnotsU = anExpected.IsPeriodic ? THE_NB_U + 1 : THE_NB_U - THE_DEGREE_U + 1;
+    const int aNbKnotsV = anExpected.IsPeriodic ? THE_NB_V + 1 : THE_NB_V - THE_DEGREE_V + 1;
+    NCollection_Array1<double> aKnotsU(1, aNbKnotsU), aKnotsV(1, aNbKnotsV);
+    NCollection_Array1<int>    aMultsU(1, aNbKnotsU), aMultsV(1, aNbKnotsV);
+    aMultsU.Init(1);
+    aMultsV.Init(1);
+    for (int i = 1; i <= aNbKnotsU; ++i)
+    {
+      aKnotsU(i) = i + (i % 3) * 0.2;
+    }
+    for (int j = 1; j <= aNbKnotsV; ++j)
+    {
+      aKnotsV(j) = 2.0 * j + (j % 2) * 0.5;
+    }
+    if (!anExpected.IsPeriodic)
+    {
+      aMultsU(1) = aMultsU(aNbKnotsU) = THE_DEGREE_U + 1;
+      aMultsV(1) = aMultsV(aNbKnotsV) = THE_DEGREE_V + 1;
+    }
+    const occ::handle<Geom_BSplineSurface> aSurface =
+      new Geom_BSplineSurface(aPoles,
+                              aWeights,
+                              aKnotsU,
+                              aKnotsV,
+                              aMultsU,
+                              aMultsV,
+                              THE_DEGREE_U,
+                              THE_DEGREE_V,
+                              anExpected.IsPeriodic,
+                              anExpected.IsPeriodic);
+    double aUTolerance = 0.0, aVTolerance = 0.0;
+    aSurface->Resolution(1.0, aUTolerance, aVTolerance);
+    EXPECT_NEAR(aUTolerance, anExpected.UTolerance, 1.e-15)
+      << "rational " << anExpected.IsRational << ", periodic " << anExpected.IsPeriodic;
+    EXPECT_NEAR(aVTolerance, anExpected.VTolerance, 1.e-15)
+      << "rational " << anExpected.IsRational << ", periodic " << anExpected.IsPeriodic;
+  }
+}
