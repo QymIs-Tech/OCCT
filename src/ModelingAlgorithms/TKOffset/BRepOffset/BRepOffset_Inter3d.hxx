@@ -99,6 +99,13 @@ public:
     BRepAlgo_Image&                                                      InitOffsetEdge,
     const Message_ProgressRange&                                         theRange);
 
+  //! Sets the share of the gap <theOffsetFace> leaves on a surface closed round that it is carried
+  //! on by at each side before it is intersected (BRepOffset_Tool::THE_SHARE_OF_GAP where not set).
+  void SetShareOfGap(const TopoDS_Face& theOffsetFace, const double theShare)
+  {
+    mySharesOfGap.Bind(theOffsetFace, theShare);
+  }
+
   //! Marks the pair of faces as already intersected
   Standard_EXPORT void SetDone(const TopoDS_Face& F1, const TopoDS_Face& F2);
 
@@ -124,6 +131,13 @@ private:
                              const NCollection_List<TopoDS_Shape>& LInt1,
                              const NCollection_List<TopoDS_Shape>& LInt2);
 
+  //! <theOffsetFace> on its surface carried on, to be intersected, by its share of the gap where
+  //! the surface is closed round; the switches as in BRepOffset_Tool::EnLargeFace.
+  TopoDS_Face enlarged(const TopoDS_Face& theOffsetFace,
+                       const bool         theEnlargeU,
+                       const bool         theEnlargeVfirst,
+                       const bool         theEnlargeVlast) const;
+
 private:
   occ::handle<BRepAlgo_AsDes>                                   myAsDes;
   NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> myTouched;
@@ -131,5 +145,7 @@ private:
   NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> myNewEdges;
   TopAbs_State                                                  mySide;
   double                                                        myTol;
+  //! The shares set by SetShareOfGap.
+  NCollection_DataMap<TopoDS_Shape, double, TopTools_ShapeMapHasher> mySharesOfGap;
 };
 #endif // _BRepOffset_Inter3d_HeaderFile

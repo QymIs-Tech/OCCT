@@ -3504,7 +3504,8 @@ bool BRepOffset_Tool::EnLargeFace(const TopoDS_Face& F,
                                   const double       theLenBeforeUfirst,
                                   const double       theLenAfterUlast,
                                   const double       theLenBeforeVfirst,
-                                  const double       theLenAfterVlast)
+                                  const double       theLenAfterVlast,
+                                  const double       theShareOfGap)
 {
   //---------------------------
   // extension de la geometrie.
@@ -3582,7 +3583,7 @@ bool BRepOffset_Tool::EnLargeFace(const TopoDS_Face& F,
     uperiodic     = true;
     double Period = S->UPeriod();
     double Delta  = Period - (UF2 - UF1);
-    double alpha  = 0.1;
+    double alpha  = theShareOfGap;
     UU1           = UF1 - alpha * Delta;
     UU2           = UF2 + alpha * Delta;
     if ((UU2 - UU1) > Period)
@@ -3595,7 +3596,7 @@ bool BRepOffset_Tool::EnLargeFace(const TopoDS_Face& F,
     vperiodic     = true;
     double Period = S->VPeriod();
     double Delta  = Period - (VF2 - VF1);
-    double alpha  = 0.1;
+    double alpha  = theShareOfGap;
     VV1           = VF1 - alpha * Delta;
     VV2           = VF2 + alpha * Delta;
     if ((VV2 - VV1) > Period)

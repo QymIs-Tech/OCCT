@@ -93,6 +93,8 @@ public:
   Standard_EXPORT void MakeOffsetShape(
     const Message_ProgressRange& theRange = Message_ProgressRange());
 
+  //! Builds the walls of the shape, open at its closing faces. A solid with none is hollowed: the
+  //! solid between it and its offset, closed all round.
   Standard_EXPORT void MakeThickSolid(
     const Message_ProgressRange& theRange = Message_ProgressRange());
 
@@ -154,6 +156,12 @@ protected:
 private:
   //! Builds the thick solid of the shape as one body, its caps trimming the walls from one side.
   Standard_EXPORT void makeThickSolidOfWhole(const Message_ProgressRange& theRange);
+
+  //! Hollows a body no face is opened of: between the body and the offset made of it, a cavity
+  //! closed all round. Returns false, with nothing changed, where the shape holds no solid or its
+  //! offset is empty, broken or not closed; and, with the error set, where the walls fill the body
+  //! or the offset came turned over.
+  Standard_EXPORT bool hollowClosed();
 
   //! Builds the thick solid of a body with caps of rising edges (BRepOffset_CapParts): of each part
   //! of it, the walls of the parts fused.
@@ -295,6 +303,7 @@ private:
   bool                 myIsPlanar;
   //! the full mode of intersection is run on curved faces too (SetCompleteOnCurved)
   bool                 myIsCompleteOnCurved;
+  bool myIsHollowed = false; //!< Whether the result is the shape hollowed, no face of it opened
   //! the caps the offset comes at from inside (CapsInside), read before the caps are taken out of
   //! the shape
   NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> myCapsInside;

@@ -47,10 +47,10 @@ public:
   {
     ShapeList Caps;
     ShapeList Rising;        //!< the concave edges, the body goes up from them
-    ShapeList Tangent;       //!< the edges a wall tangent to the cap curves up from
+    ShapeList Tangent;       //!< the edges a face tangent to the cap goes on from, not down
     int       NbConvex  = 0; //!< the convex edges with the rest of the body
     int       NbConcave = 0; //!< the concave ones
-    int       NbFalling = 0; //!< the edges the body goes down from, the tangent ones too
+    int       NbFalling = 0; //!< the edges the body goes down from, along a tangent face too
   };
 
   //! A part of the body and its caps: the pieces of the caps of the body and of the cuts.

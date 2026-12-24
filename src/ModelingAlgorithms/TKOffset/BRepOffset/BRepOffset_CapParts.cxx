@@ -40,6 +40,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <vector>
 
 using ShapeList     = BRepOffset_CapParts::ShapeList;
@@ -49,25 +50,25 @@ using ShapeToShapes = NCollection_IndexedDataMap<TopoDS_Shape, ShapeList, TopToo
 //=================================================================================================
 
 //! The curvature of <theFace> across <theEdge> at its middle, positive where the face curves
-//! toward <theUp>; 0 where the face has none.
-static double curvatureAcross(const TopoDS_Edge& theEdge,
-                              const TopoDS_Face& theFace,
-                              const gp_Dir&      theAcross,
-                              const gp_Dir&      theUp)
+//! toward <theUp>; nothing where it is not defined.
+static std::optional<double> curvatureAcross(const TopoDS_Edge& theEdge,
+                                             const TopoDS_Face& theFace,
+                                             const gp_Dir&      theAcross,
+                                             const gp_Dir&      theUp)
 {
   double                          aFirst = 0.0, aLast = 0.0;
   const occ::handle<Geom2d_Curve> aPCurve =
     BRep_Tool::CurveOnSurface(theEdge, theFace, aFirst, aLast);
   if (aPCurve.IsNull())
   {
-    return 0.0;
+    return std::nullopt;
   }
   const gp_Pnt2d            aUV = aPCurve->Value(0.5 * (aFirst + aLast));
   const BRepAdaptor_Surface aSurface(theFace, false);
   BRepLProp_SLProps         aProps(aSurface, aUV.X(), aUV.Y(), 2, Precision::Confusion());
   if (!aProps.IsNormalDefined() || !aProps.IsCurvatureDefined())
   {
-    return 0.0;
+    return std::nullopt;
   }
   double aCurvature = aProps.MeanCurvature();
   if (!aProps.IsUmbilic())
@@ -82,12 +83,13 @@ static double curvatureAcross(const TopoDS_Edge& theEdge,
 
 //=================================================================================================
 
-//! Whether the face <theBeyond>, tangent to the cap <theCap> along <theEdge>, curves up from it:
-//! the fillet at the foot of a boss does, the one along the outline of a plate does not. It does
-//! where, curved so all over its size, it stands off the cap.
-static bool curvesUp(const TopoDS_Edge& theEdge,
-                     const TopoDS_Face& theCap,
-                     const TopoDS_Face& theBeyond)
+//! Whether the face <theBeyond>, tangent to the cap <theCap> along <theEdge>, does not fall away
+//! from it: it curves up, as the fillet at the foot of a boss, or runs on along the surface of the
+//! cap, as the other half of a top drawn in two; the fillet along the outline of a plate falls
+//! away. Curved as at the edge all over its size, it stands off the cap or it does not.
+static bool staysUp(const TopoDS_Edge& theEdge,
+                    const TopoDS_Face& theCap,
+                    const TopoDS_Face& theBeyond)
 {
   double                          aFirst = 0.0, aLast = 0.0;
   const occ::handle<Geom2d_Curve> aPCurve =
@@ -112,11 +114,16 @@ static bool curvesUp(const TopoDS_Edge& theEdge,
   {
     return false;
   }
-  const double aRise = curvatureAcross(theEdge, theBeyond, anAcross, anUp)
-                       - curvatureAcross(theEdge, theCap, anAcross, anUp);
+  const std::optional<double> aBeyondBends = curvatureAcross(theEdge, theBeyond, anAcross, anUp);
+  const std::optional<double> aCapBends    = curvatureAcross(theEdge, theCap, anAcross, anUp);
+  if (!aBeyondBends || !aCapBends)
+  {
+    return false;
+  }
+  const double aRise = *aBeyondBends - *aCapBends;
   Bnd_Box      aBox;
   BRepBndLib::Add(theBeyond, aBox, false);
-  return !aBox.IsVoid() && 0.5 * aRise * aBox.SquareExtent() > Precision::Confusion();
+  return !aBox.IsVoid() && 0.5 * aRise * aBox.SquareExtent() > -Precision::Confusion();
 }
 
 //=================================================================================================
@@ -176,7 +183,7 @@ NCollection_DynamicArray<BRepOffset_CapParts::Group> BRepOffset_CapParts::Groups
             aGroup.Rising.Append(anEdge);
             break;
           case ChFiDS_Tangential:
-            if (curvesUp(anEdge, aCap, TopoDS::Face(aBeyond)))
+            if (staysUp(anEdge, aCap, TopoDS::Face(aBeyond)))
             {
               aGroup.Tangent.Append(anEdge);
             }

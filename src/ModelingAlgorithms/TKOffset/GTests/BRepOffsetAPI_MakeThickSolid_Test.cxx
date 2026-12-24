@@ -15,8 +15,14 @@
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <gp.hxx>
+#include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
+#include <gp_Circ.hxx>
+#include <gp_Dir.hxx>
+#include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
+#include <gp_Trsf.hxx>
+#include <gp_Vec.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
@@ -27,6 +33,7 @@
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepGProp.hxx>
@@ -38,7 +45,10 @@
 #include <GC_MakeArcOfCircle.hxx>
 #include <Message_ProgressIndicator.hxx>
 #include <Message_ProgressScope.hxx>
+#include <GeomAPI_Interpolate.hxx>
+#include <Geom_BSplineCurve.hxx>
 #include <GProp_GProps.hxx>
+#include <NCollection_HArray1.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <NCollection_List.hxx>
 #include <NCollection_Map.hxx>
@@ -906,46 +916,49 @@ TEST(BRepOffsetAPI_MakeThickSolidTest, AWallOfACapWithTheBodyOnBothSidesTellsWha
   EXPECT_EQ(aNbStanding, anEdges.Extent()) << "every edge of the body stands in its wall";
 }
 
-// Bosses on a corner of the plate and on its edge meet its sides along concave upright edges.
-// Joined by arcs the wall stands, its cavity rounded R2 about each of the two edges; met by
-// intersection the walls of the round face and of the plane are not found there, and the answer is
-// a refusal - not the body as it was, nor a wall with a face of it lost.
-TEST(BRepOffsetAPI_MakeThickSolidTest,
-     ABossOnTheSideOfThePlateIsWalledByArcsAndRefusedByIntersection)
+// Bosses on a corner of the plate and on its edge meet its sides along concave upright edges,
+// wherever the seam of the boss stands. Joined by arcs the cavity is rounded R2 about each of the
+// two edges; met by intersection the offset of the round face runs on past its edge to the offset
+// of the plane - 19.47 deg for the boss on the edge, 10.8 % of the gap of its half turn - and the
+// cavity is the body of the offsets.
+TEST(BRepOffsetAPI_MakeThickSolidTest, ABossOnTheSideOfThePlateIsWalledByArcsAndByIntersection)
 {
   for (const gp_Pnt& aFoot : {gp_Pnt(0.0, 0.0, 0.0), gp_Pnt(30.0, 40.0, 0.0)})
   {
-    const TopoDS_Shape aBody =
-      Fused(BoxOf(0, 0, 0, 60, 40, 10), PostOf(aFoot.X(), aFoot.Y(), 0, 8, 20));
     const TopoDS_Shape aCavity =
       Fused(BoxOf(2, 2, 2, 58, 38, 10), PostOf(aFoot.X(), aFoot.Y(), 2, 6, 16));
-    for (const GeomAbs_JoinType aJoin : {GeomAbs_Arc, GeomAbs_Intersection})
+    for (int aTurn = 0; aTurn < 360; aTurn += 45)
     {
-      for (const bool isFull : {false, true})
+      const double       anAngle = aTurn * M_PI / 180.0;
+      const gp_Ax2       anAxis(aFoot, gp::DZ(), gp_Dir(std::cos(anAngle), std::sin(anAngle), 0.0));
+      const TopoDS_Shape aBody =
+        Fused(BoxOf(0, 0, 0, 60, 40, 10), BRepPrimAPI_MakeCylinder(anAxis, 8.0, 20.0).Shape());
+      for (const GeomAbs_JoinType aJoin : {GeomAbs_Arc, GeomAbs_Intersection})
       {
-        SCOPED_TRACE(testing::Message()
-                     << "the boss at " << aFoot.X() << ", " << aFoot.Y() << ", join "
-                     << static_cast<int>(aJoin) << ", full " << isFull);
-        BRepOffsetAPI_MakeThickSolid aMaker;
-        aMaker.MakeThickSolidByJoin(aBody,
-                                    PlanesAt(aBody, {10.0}),
-                                    -2.0,
-                                    1.e-3,
-                                    BRepOffset_Skin,
-                                    isFull,
-                                    false,
-                                    aJoin);
-        if (aJoin == GeomAbs_Intersection)
+        for (const bool isFull : {false, true})
         {
-          EXPECT_FALSE(aMaker.IsDone());
-          EXPECT_EQ(aMaker.MakeOffset().Error(), BRepOffset_MixedConnectivity);
-          continue;
+          SCOPED_TRACE(testing::Message()
+                       << "the boss at " << aFoot.X() << ", " << aFoot.Y() << ", the seam at "
+                       << aTurn << ", join " << static_cast<int>(aJoin) << ", full " << isFull);
+          BRepOffsetAPI_MakeThickSolid aMaker;
+          aMaker.MakeThickSolidByJoin(aBody,
+                                      PlanesAt(aBody, {10.0}),
+                                      -2.0,
+                                      1.e-3,
+                                      BRepOffset_Skin,
+                                      isFull,
+                                      false,
+                                      aJoin);
+          ASSERT_TRUE(aMaker.IsDone()) << "error " << aMaker.MakeOffset().Error();
+          EXPECT_TRUE(BRepCheck_Analyzer(aMaker.Shape()).IsValid());
+          EXPECT_EQ(NbSolids(aMaker.Shape()), 1);
+          // by arcs the cavity grows by the two corners between y = 2, r = 6 and R2 about (8, 0), 8
+          // high
+          const double aCorners = aJoin == GeomAbs_Arc ? 17.3518 : 0.0;
+          EXPECT_NEAR(VolumeOf(aMaker.Shape()),
+                      VolumeOf(aBody) - VolumeOf(aCavity) - aCorners,
+                      1.e-3);
         }
-        ASSERT_TRUE(aMaker.IsDone()) << "error " << aMaker.MakeOffset().Error();
-        EXPECT_TRUE(BRepCheck_Analyzer(aMaker.Shape()).IsValid());
-        EXPECT_EQ(NbSolids(aMaker.Shape()), 1);
-        // the cavity grows by the two corners between y = 2, r = 6 and R2 about (8, 0), 8 high
-        EXPECT_NEAR(VolumeOf(aMaker.Shape()), VolumeOf(aBody) - VolumeOf(aCavity) - 17.3518, 1.e-3);
       }
     }
   }
@@ -1146,27 +1159,245 @@ TEST(BRepOffsetAPI_MakeThickSolidTest, AStopIsHeardWhileTheWallsAreMeasuredBesid
   EXPECT_LE(aStop->NbSteps(), 3) << "the measuring went on after the stop";
 }
 
-// A plate with a boss, its foot rounded, walled outward: the walls of the whole body come turned
-// inside out, sound to the check and of a volume below zero, and those of the parts do not close.
-// Whatever is answered holds a volume.
-TEST(BRepOffsetAPI_MakeThickSolidTest, AWallOutwardOfARoundedFootIsNeverTurnedInsideOut)
+// A plate with a boss, its foot rounded, walled outward from its top: the wall under the plate and
+// round it and the wall over the foot and the boss are two solids, none turned inside out. The
+// volumes are those of the walls of revolution over the foot and of the box less the plate, the
+// walls meeting sharp. A foot no wider than the wall has no offset face and is refused.
+TEST(BRepOffsetAPI_MakeThickSolidTest, AWallOutwardOfARoundedFootIsTwoWallsOfTheirVolume)
 {
-  const TopoDS_Shape aBody = PlateWithRoundedBoss(30.0);
-  for (const GeomAbs_JoinType aJoin : {GeomAbs_Arc, GeomAbs_Intersection})
+  struct Row
   {
-    SCOPED_TRACE(static_cast<int>(aJoin));
+    double Foot;
+    double Wall;
+    double Volume;
+  };
+
+  const TopoDS_Shape aSharp      = Fused(BoxOf(0, 0, 0, 60, 40, 10), PostOf(30, 20, 0, 8, 20));
+  constexpr double   THE_REFUSED = 0.0;
+  for (const Row& aRow : {Row{2.0, 1.0, 5459.1089},
+                          Row{3.0, 1.5, 8472.9897},
+                          Row{1.0, 1.0, THE_REFUSED},
+                          Row{1.0, 1.5, THE_REFUSED}})
+  {
+    SCOPED_TRACE(testing::Message() << "the foot R" << aRow.Foot << ", the wall " << aRow.Wall);
+    BRepFilletAPI_MakeFillet aFoot(aSharp);
+    for (TopExp_Explorer anExp(aSharp, TopAbs_EDGE); anExp.More(); anExp.Next())
+    {
+      const BRepAdaptor_Curve aCurve(TopoDS::Edge(anExp.Current()));
+      if (aCurve.GetType() == GeomAbs_Circle
+          && std::abs(aCurve.Circle().Location().Z() - 10.0) < 1.e-7)
+      {
+        aFoot.Add(aRow.Foot, TopoDS::Edge(anExp.Current()));
+        break;
+      }
+    }
+    aFoot.Build();
+    ASSERT_TRUE(aFoot.IsDone());
+    const TopoDS_Shape           aBody = aFoot.Shape();
     BRepOffsetAPI_MakeThickSolid aMaker;
     aMaker.MakeThickSolidByJoin(aBody,
                                 PlanesAt(aBody, {10.0}),
-                                1.0,
+                                aRow.Wall,
                                 1.e-3,
                                 BRepOffset_Skin,
                                 false,
                                 false,
-                                aJoin);
-    EXPECT_FALSE(aMaker.IsDone() && VolumeOf(aMaker.Shape()) <= 0.0)
-      << "a wall of " << VolumeOf(aMaker.Shape()) << " mm^3";
-    EXPECT_EQ(aMaker.MakeOffset().Error(), BRepOffset_MixedConnectivity);
+                                GeomAbs_Intersection);
+    if (aRow.Volume == THE_REFUSED)
+    {
+      EXPECT_FALSE(aMaker.IsDone());
+      EXPECT_NE(aMaker.MakeOffset().Error(), BRepOffset_NoError);
+      continue;
+    }
+    ASSERT_TRUE(aMaker.IsDone()) << "error " << aMaker.MakeOffset().Error();
+    EXPECT_TRUE(BRepCheck_Analyzer(aMaker.Shape()).IsValid());
+    EXPECT_EQ(NbSolids(aMaker.Shape()), 2);
+    for (TopExp_Explorer anExp(aMaker.Shape(), TopAbs_SOLID); anExp.More(); anExp.Next())
+    {
+      EXPECT_GT(VolumeOf(anExp.Current()), 0.0);
+    }
+    EXPECT_NEAR(VolumeOf(aMaker.Shape()), aRow.Volume, 0.01);
+  }
+}
+
+// The top of a plate 60 x 40 x 10 left in two faces, one of them opened: the other runs on flat
+// from the cap, and the wall over it ends upright at the line they share.
+TEST(BRepOffsetAPI_MakeThickSolidTest, ATopOfTwoFacesWithOneOpenedIsWalledUnderTheOther)
+{
+  BRepAlgoAPI_Fuse aFuse(BoxOf(0, 0, 0, 30, 40, 10), BoxOf(30, 0, 0, 60, 40, 10));
+  ASSERT_TRUE(aFuse.IsDone());
+  const TopoDS_Shape                   aBody = aFuse.Shape();
+  const NCollection_List<TopoDS_Shape> aTops = PlanesAt(aBody, {10.0});
+  ASSERT_EQ(aTops.Extent(), 2);
+  NCollection_List<TopoDS_Shape> anOpen;
+  anOpen.Append(aTops.First());
+  // outward: the box grown by 1 less the plate less the 1 over the opened half (31 x 42); inward:
+  // the plate less the cavity 58 x 38 x 8 less the 1 over it under the opened half (29 x 38)
+  for (const double aWall : {1.0, -1.0})
+  {
+    SCOPED_TRACE(aWall);
+    const double                 aWanted = aWall > 0.0 ? 62.0 * 42.0 * 12.0 - 24000.0 - 31.0 * 42.0
+                                                       : 24000.0 - 58.0 * 38.0 * 8.0 - 29.0 * 38.0;
+    BRepOffsetAPI_MakeThickSolid aMaker;
+    aMaker.MakeThickSolidByJoin(aBody,
+                                anOpen,
+                                aWall,
+                                1.e-3,
+                                BRepOffset_Skin,
+                                false,
+                                false,
+                                GeomAbs_Intersection);
+    ASSERT_TRUE(aMaker.IsDone()) << "error " << aMaker.MakeOffset().Error();
+    EXPECT_TRUE(BRepCheck_Analyzer(aMaker.Shape()).IsValid());
+    EXPECT_NEAR(VolumeOf(aMaker.Shape()), aWanted, 1.e-3);
+  }
+}
+
+// A block with no face opened, walled past its middle: the offset planes have passed one another
+// and leave no cavity. Laid as a cavity the shell turned over came as a wall of 4, sound and of 992
+// mm^3, where 6 was asked; a block turned off the axes came as done with no shape at all.
+TEST(BRepOffsetAPI_MakeThickSolidTest, AClosedBlockWalledPastItsMiddleIsRefused)
+{
+  struct Row
+  {
+    gp_Pnt size;
+    double turn;
+  };
+
+  const Row THE_ROWS[] = {{gp_Pnt(10, 10, 10), 0.0},
+                          {gp_Pnt(10, 10, 10), 0.7},
+                          {gp_Pnt(30, 20, 10), 0.0},
+                          {gp_Pnt(30, 20, 10), 0.7}};
+  for (const Row& aRow : THE_ROWS)
+  {
+    gp_Trsf aTurn;
+    aTurn.SetRotation(gp_Ax1(gp::Origin(), gp_Dir(1, 2, 3)), aRow.turn);
+    const TopoDS_Shape aBlock =
+      BRepBuilderAPI_Transform(BoxOf(0, 0, 0, aRow.size.X(), aRow.size.Y(), aRow.size.Z()),
+                               aTurn,
+                               true)
+        .Shape();
+    for (const GeomAbs_JoinType aJoin : {GeomAbs_Arc, GeomAbs_Intersection})
+    {
+      for (const double aWall : {-4.0, -4.9, -5.0, -5.1, -6.0, -9.0, -12.0})
+      {
+        SCOPED_TRACE(testing::Message()
+                     << "the block of " << aRow.size.X() << " turned " << aRow.turn << ", the wall "
+                     << aWall << ", join " << static_cast<int>(aJoin));
+        BRepOffsetAPI_MakeThickSolid aMaker;
+        aMaker.MakeThickSolidByJoin(aBlock,
+                                    NCollection_List<TopoDS_Shape>(),
+                                    aWall,
+                                    1.e-3,
+                                    BRepOffset_Skin,
+                                    false,
+                                    false,
+                                    aJoin);
+        if (aWall <= -5.0)
+        {
+          EXPECT_FALSE(aMaker.IsDone());
+          EXPECT_NE(aMaker.MakeOffset().Error(), BRepOffset_NoError);
+          continue;
+        }
+        ASSERT_TRUE(aMaker.IsDone()) << "error " << aMaker.MakeOffset().Error();
+        const double aCavity = (aRow.size.X() + 2.0 * aWall) * (aRow.size.Y() + 2.0 * aWall)
+                               * (aRow.size.Z() + 2.0 * aWall);
+        EXPECT_NEAR(VolumeOf(aMaker.Shape()),
+                    aRow.size.X() * aRow.size.Y() * aRow.size.Z() - aCavity,
+                    1.e-6);
+      }
+    }
+  }
+}
+
+// A sheet thickened to either side is a sound solid the right side out.
+TEST(BRepOffsetAPI_MakeThickSolidTest, ASheetThickenedToEitherSideIsASolid)
+{
+  const TopoDS_Shape aSheet = BRepBuilderAPI_MakeFace(gp_Pln(), 0.0, 20.0, 0.0, 10.0).Shape();
+  for (const double aThickness : {1.0, -1.0})
+  {
+    SCOPED_TRACE(testing::Message() << "the thickness " << aThickness);
+    BRepOffset_MakeOffset
+      aMaker(aSheet, aThickness, 1.e-3, BRepOffset_Skin, false, false, GeomAbs_Intersection, true);
+    ASSERT_TRUE(aMaker.IsDone()) << "error " << aMaker.Error();
+    EXPECT_TRUE(BRepCheck_Analyzer(aMaker.Shape()).IsValid());
+    EXPECT_NEAR(VolumeOf(aMaker.Shape()), 200.0, 1.e-6);
+  }
+}
+
+// A sound wall is told by the side its material lies on, not by the sign of its volume: the fixed
+// rule of the volume errs on a wall of a long spline. A ring drawn by 690 poles of a wavy outline,
+// opened at its top and walled 0.2 inward and outward, is built.
+TEST(BRepOffsetAPI_MakeThickSolidTest, AWallOfALongSplineIsBuilt)
+{
+  constexpr int                            THE_POINTS = 690;
+  occ::handle<NCollection_HArray1<gp_Pnt>> aPoints = new NCollection_HArray1<gp_Pnt>(1, THE_POINTS);
+  for (int i = 1; i <= THE_POINTS; ++i)
+  {
+    const double anAngle = 2.0 * M_PI * (i - 1) / THE_POINTS;
+    const double aRadius = 60.0 + std::sin(12.0 * anAngle);
+    aPoints->SetValue(i, gp_Pnt(aRadius * std::cos(anAngle), aRadius * std::sin(anAngle), 0.0));
+  }
+  GeomAPI_Interpolate anOutline(aPoints, true, 1.e-7);
+  anOutline.Perform();
+  ASSERT_TRUE(anOutline.IsDone());
+  const TopoDS_Shape aDisc =
+    BRepPrimAPI_MakePrism(
+      BRepBuilderAPI_MakeFace(gp_Pln(gp::XOY()),
+                              BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(anOutline.Curve()))),
+      gp_Vec(0.0, 0.0, 10.0))
+      .Shape();
+  for (const double aWall : {-0.2, 0.2})
+  {
+    SCOPED_TRACE(aWall);
+    BRepOffsetAPI_MakeThickSolid aMaker;
+    aMaker.MakeThickSolidByJoin(aDisc, PlanesAt(aDisc, {10.0}), aWall, 1.e-3);
+    ASSERT_TRUE(aMaker.IsDone()) << "error " << aMaker.MakeOffset().Error();
+    EXPECT_TRUE(BRepCheck_Analyzer(aMaker.Shape()).IsValid());
+  }
+}
+
+// No wall comes turned inside out: a plate with no face opened is hollow, its skin round it or
+// inside it, and a block opened at five faces is a wall on the sixth.
+TEST(BRepOffsetAPI_MakeThickSolidTest, AWallHoldsAVolumeWhateverIsOpened)
+{
+  const TopoDS_Shape             aPlate = BoxOf(0, 0, 0, 60, 40, 10);
+  const TopoDS_Shape             aBlock = BoxOf(0, 0, 0, 10, 10, 10);
+  NCollection_List<TopoDS_Shape> aFive;
+  for (TopExp_Explorer anExp(aBlock, TopAbs_FACE); anExp.More(); anExp.Next())
+  {
+    if (aFive.Extent() < 5)
+    {
+      aFive.Append(anExp.Current());
+    }
+  }
+  for (const double aWall : {1.0, -1.0})
+  {
+    SCOPED_TRACE(aWall);
+    BRepOffsetAPI_MakeThickSolid aHollow;
+    aHollow.MakeThickSolidByJoin(aPlate,
+                                 NCollection_List<TopoDS_Shape>(),
+                                 aWall,
+                                 1.e-3,
+                                 BRepOffset_Skin,
+                                 false,
+                                 false,
+                                 GeomAbs_Intersection);
+    ASSERT_TRUE(aHollow.IsDone()) << "error " << aHollow.MakeOffset().Error();
+    EXPECT_TRUE(BRepCheck_Analyzer(aHollow.Shape()).IsValid());
+    EXPECT_NEAR(VolumeOf(aHollow.Shape()), aWall > 0.0 ? 7248.0 : 6368.0, 1.e-3);
+
+    BRepOffsetAPI_MakeThickSolid aSlab;
+    aSlab.MakeThickSolidByJoin(aBlock,
+                               aFive,
+                               aWall,
+                               1.e-3,
+                               BRepOffset_Skin,
+                               false,
+                               false,
+                               GeomAbs_Intersection);
+    ASSERT_TRUE(aSlab.IsDone()) << "error " << aSlab.MakeOffset().Error();
+    EXPECT_NEAR(VolumeOf(aSlab.Shape()), 100.0, 1.e-6);
   }
 }
 

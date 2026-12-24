@@ -43,6 +43,10 @@ class Geom_Curve;
 class BRepOffset_Tool
 {
 public:
+  //! The share of the gap a face leaves on a surface closed round that the face is carried on by at
+  //! each side where nothing else is asked (EnLargeFace).
+  static constexpr double THE_SHARE_OF_GAP = 0.1;
+
   DEFINE_STANDARD_ALLOC
 
   //! <V1> is the FirstVertex ,<V2> is the Last Vertex of <Edge>
@@ -142,6 +146,8 @@ public:
   //! <theLenBeforeUfirst>, <theLenAfterUlast>, <theLenBeforeVfirst>, <theLenAfterVlast>
   //! set the values of enlargement on correspondent directions.
   //! If some of them equals -1, the default value of enlargement is used.
+  //! <theShareOfGap> is the share of the gap a face leaves on a surface closed round that the face
+  //! is carried on by at each of its two sides; under 0.5 the face does not meet itself.
   Standard_EXPORT static bool EnLargeFace(const TopoDS_Face& F,
                                           TopoDS_Face&       NF,
                                           const bool         ChangeGeom,
@@ -153,7 +159,8 @@ public:
                                           const double       theLenBeforeUfirst = -1.,
                                           const double       theLenAfterUlast   = -1.,
                                           const double       theLenBeforeVfirst = -1.,
-                                          const double       theLenAfterVlast   = -1.);
+                                          const double       theLenAfterVlast   = -1.,
+                                          const double       theShareOfGap      = THE_SHARE_OF_GAP);
 
   Standard_EXPORT static void ExtentFace(
     const TopoDS_Face&                                                        F,

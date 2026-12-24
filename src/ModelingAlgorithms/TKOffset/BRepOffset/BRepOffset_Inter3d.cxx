@@ -610,6 +610,33 @@ static void OrientByPieces(const TopoDS_Edge&                           E,
 
 //=================================================================================================
 
+TopoDS_Face BRepOffset_Inter3d::enlarged(const TopoDS_Face& theOffsetFace,
+                                         const bool         theEnlargeU,
+                                         const bool         theEnlargeVfirst,
+                                         const bool         theEnlargeVlast) const
+{
+  constexpr int    THE_FAR_MODE     = 1;
+  constexpr double THE_LENGTH_UNSET = -1.0;
+  const double*    aShare           = mySharesOfGap.Seek(theOffsetFace);
+  TopoDS_Face      aLarge;
+  BRepOffset_Tool::EnLargeFace(theOffsetFace,
+                               aLarge,
+                               true,
+                               true,
+                               theEnlargeU,
+                               theEnlargeVfirst,
+                               theEnlargeVlast,
+                               THE_FAR_MODE,
+                               THE_LENGTH_UNSET,
+                               THE_LENGTH_UNSET,
+                               THE_LENGTH_UNSET,
+                               THE_LENGTH_UNSET,
+                               aShare != nullptr ? *aShare : BRepOffset_Tool::THE_SHARE_OF_GAP);
+  return aLarge;
+}
+
+//=================================================================================================
+
 void BRepOffset_Inter3d::ConnexIntByInt(
   const TopoDS_Shape&                                                                  SI,
   const NCollection_DataMap<TopoDS_Shape, BRepOffset_Offset, TopTools_ShapeMapHasher>& MapSF,
@@ -897,7 +924,7 @@ void BRepOffset_Inter3d::ConnexIntByInt(
         bool enlargeU      = true;
         bool enlargeVfirst = true, enlargeVlast = true;
         BRepOffset_Tool::CheckBounds(F1, Analyse, enlargeU, enlargeVfirst, enlargeVlast);
-        BRepOffset_Tool::EnLargeFace(OF1, NF1, true, true, enlargeU, enlargeVfirst, enlargeVlast);
+        NF1 = enlarged(OF1, enlargeU, enlargeVfirst, enlargeVlast);
         MES.Bind(OF1, NF1);
       }
       else
@@ -910,7 +937,7 @@ void BRepOffset_Inter3d::ConnexIntByInt(
         bool enlargeU      = true;
         bool enlargeVfirst = true, enlargeVlast = true;
         BRepOffset_Tool::CheckBounds(F2, Analyse, enlargeU, enlargeVfirst, enlargeVlast);
-        BRepOffset_Tool::EnLargeFace(OF2, NF2, true, true, enlargeU, enlargeVfirst, enlargeVlast);
+        NF2 = enlarged(OF2, enlargeU, enlargeVfirst, enlargeVlast);
         MES.Bind(OF2, NF2);
       }
       else
@@ -1390,7 +1417,7 @@ void BRepOffset_Inter3d::ContextIntByInt(
         //      OE = TopoDS::Edge(MapSF(F).Generated(E));
         if (!MES.IsBound(OF))
         {
-          BRepOffset_Tool::EnLargeFace(OF, NF, true, true);
+          NF = enlarged(OF, true, true, true);
           MES.Bind(OF, NF);
         }
         else

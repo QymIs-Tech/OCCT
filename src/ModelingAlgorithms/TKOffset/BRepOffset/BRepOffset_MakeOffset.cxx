@@ -34,6 +34,7 @@
 #include <gp_Lin.hxx>
 #include <gp_Pln.hxx>
 #include <Bnd_Box.hxx>
+#include <Bnd_OBB.hxx>
 #include <NCollection_UBTree.hxx>
 #include <NCollection_UBTreeFiller.hxx>
 #include <BRepBndLib.hxx>
@@ -700,6 +701,7 @@ void BRepOffset_MakeOffset::Initialize(const TopoDS_Shape&    S,
 
 void BRepOffset_MakeOffset::Clear()
 {
+  myIsHollowed = false;
   myOffsetShape.Nullify();
   myInitOffsetFace.Clear();
   myInitOffsetEdge.Clear();
@@ -1603,17 +1605,80 @@ static bool isThinBesideTangentEdges(
 
 //=================================================================================================
 
-//! Whether the solid <theShape> is built and holds a volume. The shells of an offset past the
-//! curvature of the walls come turned inside out, and the check of the shape finds no fault there.
-static bool isSolidMade(const TopoDS_Shape& theShape)
+//! Whether <theSolid> is turned inside out: the place far off it lies in its material. Asked of a
+//! place and not of the volume, as the fixed rule of the volume turns its sign on a sound solid
+//! with a wall of a long spline (a ring with a wall of 690 poles weighs -4 016 683). A place that
+//! cannot be told is no fault.
+static bool isTurnedOut(const TopoDS_Shape& theSolid)
 {
-  if (!BRepCheck_Analyzer(theShape).IsValid())
+  BRepClass3d_SolidClassifier aPlace(theSolid);
+  aPlace.PerformInfinitePoint(Precision::Confusion());
+  return aPlace.State() == TopAbs_IN;
+}
+
+//! Whether a solid of <theShape> is turned inside out: the check of the shape finds no fault there.
+static bool hasSolidTurnedOut(const TopoDS_Shape& theShape)
+{
+  for (TopExp_Explorer aSolid(theShape, TopAbs_SOLID); aSolid.More(); aSolid.Next())
+  {
+    if (isTurnedOut(aSolid.Current()))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+//! Whether walls of <theOffset> inward leave no cavity in <theBody>: a body lies between two planes
+//! as far apart as the least side of a box round it, and no place of it is deeper than half of
+//! that. The box turned with the body is asked too: a cube turned off the axes has a box along them
+//! wider than itself.
+static bool isFilledByWalls(const TopoDS_Shape& theBody,
+                            const double        theOffset,
+                            const double        theTolerance)
+{
+  if (theOffset >= 0.0)
   {
     return false;
   }
-  GProp_GProps aProps;
-  BRepGProp::VolumeProperties(theShape, aProps);
-  return aProps.Mass() > 0.0;
+  Bnd_Box aBox;
+  BRepBndLib::AddOptimal(theBody, aBox, false, false);
+  double aXMin = 0.0, aYMin = 0.0, aZMin = 0.0, aXMax = 0.0, aYMax = 0.0, aZMax = 0.0;
+  aBox.Get(aXMin, aYMin, aZMin, aXMax, aYMax, aZMax);
+  double  aLeast = std::min({aXMax - aXMin, aYMax - aYMin, aZMax - aZMin});
+  Bnd_OBB aTurnedBox;
+  BRepBndLib::AddOBB(theBody, aTurnedBox, false, true, false);
+  if (!aTurnedBox.IsVoid())
+  {
+    aLeast = std::min(
+      {aLeast, 2.0 * aTurnedBox.XHSize(), 2.0 * aTurnedBox.YHSize(), 2.0 * aTurnedBox.ZHSize()});
+  }
+  return -2.0 * theOffset >= aLeast - theTolerance;
+}
+
+//! How many of the shells of <theShape> are turned inside out, each taken as a solid of its own: a
+//! void of a solid is, and so is a shell offset past the middle of the body.
+static int nbShellsTurnedOut(const TopoDS_Shape& theShape)
+{
+  int aNb = 0;
+  for (TopExp_Explorer aShell(theShape, TopAbs_SHELL); aShell.More(); aShell.Next())
+  {
+    TopoDS_Solid aSolid;
+    BRep_Builder aBuilder;
+    aBuilder.MakeSolid(aSolid);
+    aBuilder.Add(aSolid, aShell.Current());
+    aNb += isTurnedOut(aSolid) ? 1 : 0;
+  }
+  return aNb;
+}
+
+//=================================================================================================
+
+//! Whether the solid <theShape> is built and none of its solids is turned inside out: the shells of
+//! an offset past the curvature of the walls come so.
+static bool isSolidMade(const TopoDS_Shape& theShape)
+{
+  return BRepCheck_Analyzer(theShape).IsValid() && !hasSolidTurnedOut(theShape);
 }
 
 //=================================================================================================
@@ -2093,11 +2158,96 @@ void BRepOffset_MakeOffset::MakeThickSolid(const Message_ProgressRange& theRange
 
 //=================================================================================================
 
+//! The solid <theSolid> of the shells of a wall. The shells of parts apart are no cavities of one
+//! another: a solid of several shells the check refuses is laid as a compound of its solids
+//! (CorrectSolid: the largest shell outer, every shell outside it a solid of its own - parts with
+//! no cavities).
+static TopoDS_Shape laidApart(TopoDS_Solid theSolid)
+{
+  if (theSolid.NbChildren() < 2 || BRepCheck_Analyzer(theSolid, false).IsValid())
+  {
+    return theSolid;
+  }
+  NCollection_List<TopoDS_Shape> aRest;
+  CorrectSolid(theSolid, aRest);
+  if (aRest.IsEmpty())
+  {
+    return theSolid;
+  }
+  TopoDS_Compound aParts;
+  BRep_Builder    aBuilder;
+  aBuilder.MakeCompound(aParts);
+  aBuilder.Add(aParts, theSolid);
+  for (NCollection_List<TopoDS_Shape>::Iterator aPart(aRest); aPart.More(); aPart.Next())
+  {
+    aBuilder.Add(aParts, aPart.Value());
+  }
+  return aParts;
+}
+
+//=================================================================================================
+
+bool BRepOffset_MakeOffset::hollowClosed()
+{
+  // a sheet holds no volume to hollow, and its box may have no thickness
+  if (!TopExp_Explorer(myInitialShape, TopAbs_SOLID).More())
+  {
+    return false;
+  }
+  // walls that fill the body leave no cavity, whatever the offset came as: a block of 10 walled 6
+  // inward comes with the wires of its faces turned round, and laid as a cavity makes a wall of 4
+  if (isFilledByWalls(myInitialShape, myOffset, myTol))
+  {
+    myError = BRepOffset_NoOffsetFaces;
+    return false;
+  }
+  // an offset that is empty or broken makes no cavity: it is left to the caller as it came, as the
+  // lofts of a circle to a polygon walled 2, held so by their tests
+  if (myOffsetShape.IsNull() || !BRepCheck_Analyzer(myOffsetShape).IsValid())
+  {
+    return false;
+  }
+  for (TopExp_Explorer aShell(myOffsetShape, TopAbs_SHELL); aShell.More(); aShell.Next())
+  {
+    if (!BRep_Tool::IsClosed(aShell.Current()))
+    {
+      return false;
+    }
+  }
+  // the shell of a part past its middle comes turned over: laid as a cavity it is no fault to the
+  // check, and its wall is thinner than asked
+  if (nbShellsTurnedOut(myOffsetShape) != nbShellsTurnedOut(myInitialShape))
+  {
+    myError = BRepOffset_UnknownError;
+    return false;
+  }
+  const TopoDS_Shape& anOuter = myOffset > 0. ? myOffsetShape : myInitialShape;
+  const TopoDS_Shape& aCavity = myOffset > 0. ? myInitialShape : myOffsetShape;
+  BRep_Builder        aBuilder;
+  TopoDS_Solid        aHollow;
+  aBuilder.MakeSolid(aHollow);
+  for (TopExp_Explorer aShell(anOuter, TopAbs_SHELL); aShell.More(); aShell.Next())
+  {
+    aBuilder.Add(aHollow, aShell.Current());
+  }
+  for (TopExp_Explorer aShell(aCavity, TopAbs_SHELL); aShell.More(); aShell.Next())
+  {
+    aBuilder.Add(aHollow, aShell.Current().Reversed());
+  }
+  aHollow.Closed(true);
+  myOffsetShape = laidApart(aHollow);
+  myIsHollowed  = true;
+  return true;
+}
+
+//=================================================================================================
+
 void BRepOffset_MakeOffset::makeThickSolidOfWhole(const Message_ProgressRange& theRange)
 {
   //--------------------------------------------------------------
   // Construction of shell parallel to shell (initial without cap).
   //--------------------------------------------------------------
+  myIsHollowed = false;
   MakeOffsetShape(theRange);
 
   if (!myDone)
@@ -2169,32 +2319,37 @@ void BRepOffset_MakeOffset::makeThickSolidOfWhole(const Message_ProgressRange& t
       return;
     }
 
+    // a wall outward stands on every face left closed, so a shell of the body and of its caps alone
+    // is a part of the body with its wall lost, where inward a part thinner than two walls is whole
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> ofBody;
+    TopExp::MapShapes(myShape, TopAbs_FACE, ofBody);
     myOffsetShape = Glue.Shells();
     for (exp.Init(myOffsetShape, TopAbs_SHELL); exp.More(); exp.Next())
     {
+      hasWall = myOffset < 0.;
+      for (TopExp_Explorer aFace(exp.Current(), TopAbs_FACE); aFace.More() && !hasWall;
+           aFace.Next())
+      {
+        hasWall = !ofCaps.Contains(aFace.Current()) && !ofBody.Contains(aFace.Current());
+      }
+      if (!hasWall)
+      {
+        myDone  = false;
+        myError = BRepOffset_NoOffsetFaces;
+        return;
+      }
       B.Add(Res, exp.Current());
     }
     Res.Closed(true);
-    myOffsetShape = Res;
-    // the shells of parts apart are no cavities of one another: a solid of several shells the check
-    // refuses is laid as a compound of its solids (CorrectSolid: the largest shell outer, every shell
-    // outside it a solid of its own - parts with no cavities)
-    if (Res.NbChildren() > 1 && !BRepCheck_Analyzer(Res, false).IsValid())
+    // the walls outward were glued turned into the body: turned out before they are judged, as
+    // walls apart from one another are sound turned in - one region with a cavity each - and are
+    // not turned out, which left the walls over and under a plate cut along the foot of its boss in
+    // one broken solid
+    if (myOffset > 0)
     {
-      NCollection_List<TopoDS_Shape> aRest;
-      CorrectSolid(Res, aRest);
-      if (!aRest.IsEmpty())
-      {
-        TopoDS_Compound aParts;
-        B.MakeCompound(aParts);
-        B.Add(aParts, Res);
-        for (NCollection_List<TopoDS_Shape>::Iterator aPart(aRest); aPart.More(); aPart.Next())
-        {
-          B.Add(aParts, aPart.Value());
-        }
-        myOffsetShape = aParts;
-      }
+      Res.Reverse();
     }
+    myOffsetShape = laidApart(Res);
 
     // Test of Validity of the result of thick Solid
     // more face than the initial solid.
@@ -2209,15 +2364,26 @@ void BRepOffset_MakeOffset::makeThickSolidOfWhole(const Message_ProgressRange& t
       myError = BRepOffset_UnknownError;
       return;
     }
-    if (NbOF == NbF)
+  }
+  else if (!hollowClosed())
+  {
+    if (myError != BRepOffset_NoError)
     {
-      myOffset = 0;
+      myDone = false;
+      return;
+    }
+    // a sheet thickened is turned out by MakeSolid already
+    if (myOffset > 0 && !myThickening)
+    {
+      myOffsetShape.Reverse();
     }
   }
 
-  if (myOffset > 0)
+  if (hasSolidTurnedOut(myOffsetShape))
   {
-    myOffsetShape.Reverse();
+    myDone  = false;
+    myError = BRepOffset_UnknownError;
+    return;
   }
 
   myDone = true;
@@ -2317,6 +2483,108 @@ void BRepOffset_MakeOffset::MakeOffsetFaces(
     BRepOffset_Offset  OF(aF, 0.0, ShapeTgt, OffsetOutside, myJoin);
     theMapSF.Bind(aF, OF);
   }
+}
+
+//=================================================================================================
+
+//! The share of the gap the offset face <theOffsetFace> of <theFace> leaves on its surface closed
+//! round that the face is to be carried on by to meet the offsets of its neighbours. Along an edge
+//! where two faces meet at an angle the offset planes tangent to them there cross beside the end of
+//! the offset face: past it at a concave edge offset inward. A half cylinder R8 with a plane square
+//! to it at each end, offset by -2, meets the planes 19.5 deg past its ends, where a tenth of its
+//! gap is 18 deg. The step is measured on the tangent planes, short of the crossing where the
+//! surface curves away - 19.1 deg there - so twice of it is taken.
+//! @param theFacesOf the faces beside the edges, the caps among them
+//! @param theOffsets the offsets of the faces, 0 of the caps
+static double shareOfGapToMeet(
+  const TopoDS_Face&                                                        theFace,
+  const TopoDS_Face&                                                        theOffsetFace,
+  const NCollection_IndexedDataMap<TopoDS_Shape,
+                                   NCollection_List<TopoDS_Shape>,
+                                   TopTools_ShapeMapHasher>&                theFacesOf,
+  const NCollection_DataMap<TopoDS_Shape, double, TopTools_ShapeMapHasher>& theOffsets)
+{
+  constexpr double THE_LEAST = BRepOffset_Tool::THE_SHARE_OF_GAP;
+  // under a half, so that the two ends of a face carried on round its surface do not overlap
+  constexpr double THE_MOST   = 0.45;
+  constexpr double THE_MARGIN = 2.0;
+  // faces closer to tangent than 0.06 deg have their offsets cross nowhere near, or all along
+  constexpr double          THE_LEAST_SINE = 1.e-3;
+  const BRepAdaptor_Surface aSurface(theFace, false), anOffset(theOffsetFace, false);
+  if (!anOffset.IsUPeriodic() && !anOffset.IsVPeriodic())
+  {
+    return THE_LEAST;
+  }
+  double aUMin = 0.0, aUMax = 0.0, aVMin = 0.0, aVMax = 0.0;
+  BRepTools::UVBounds(theFace, aUMin, aUMax, aVMin, aVMax);
+  const double aGapU    = anOffset.IsUPeriodic() ? anOffset.UPeriod() - (aUMax - aUMin) : 0.0;
+  const double aGapV    = anOffset.IsVPeriodic() ? anOffset.VPeriod() - (aVMax - aVMin) : 0.0;
+  const double anOwn    = theOffsets(theFace);
+  double       aShare   = THE_LEAST;
+  const auto   carryFor = [&](const gp_Vec& theStep, const gp_Vec& theDir, const double theGap) {
+    const double aSpeed = theDir.Magnitude();
+    if (theGap > Precision::PConfusion() && aSpeed > gp::Resolution())
+    {
+      const double aNeed = std::abs(theStep.Dot(theDir)) / (aSpeed * aSpeed);
+      aShare             = std::max(aShare, std::min(THE_MOST, THE_MARGIN * aNeed / theGap));
+    }
+  };
+  for (TopExp_Explorer anExp(theFace, TopAbs_EDGE); anExp.More(); anExp.Next())
+  {
+    const TopoDS_Edge&                    anEdge = TopoDS::Edge(anExp.Current());
+    const NCollection_List<TopoDS_Shape>* aFaces = theFacesOf.Seek(anEdge);
+    if (aFaces == nullptr || aFaces->Extent() != 2 || BRep_Tool::Degenerated(anEdge)
+        || aFaces->First().IsSame(aFaces->Last()))
+    {
+      continue;
+    }
+    const TopoDS_Face& aBeyond =
+      TopoDS::Face(aFaces->First().IsSame(theFace) ? aFaces->Last() : aFaces->First());
+    double                          aFirst = 0.0, aLast = 0.0, aFirst2 = 0.0, aLast2 = 0.0;
+    const occ::handle<Geom2d_Curve> aPCurve =
+      BRep_Tool::CurveOnSurface(anEdge, theFace, aFirst, aLast);
+    const occ::handle<Geom2d_Curve> aPCurveBeyond =
+      BRep_Tool::CurveOnSurface(anEdge, aBeyond, aFirst2, aLast2);
+    if (aPCurve.IsNull() || aPCurveBeyond.IsNull())
+    {
+      continue;
+    }
+    const BRepAdaptor_Surface aSurfaceBeyond(aBeyond, false);
+    const BRepAdaptor_Curve   aCurve(anEdge);
+    for (const double aPart : {0.1, 0.5, 0.9})
+    {
+      const double aParameter = aFirst + aPart * (aLast - aFirst);
+      gp_Dir       aNormal, aNormalBeyond;
+      gp_Pnt       aPoint;
+      gp_Vec       anAlong;
+      aCurve.D1(aParameter, aPoint, anAlong);
+      if (!normalAtEdge(aSurface, *aPCurve, aParameter, aNormal)
+          || !normalAtEdge(aSurfaceBeyond, *aPCurveBeyond, aParameter, aNormalBeyond)
+          || anAlong.Magnitude() <= gp::Resolution())
+      {
+        continue;
+      }
+      // out of the face across the edge: the face lies on the left of its edges
+      if (anEdge.Orientation() == TopAbs_REVERSED)
+      {
+        anAlong.Reverse();
+      }
+      const gp_Dir anOut  = anAlong.Crossed(aNormal);
+      const double aSine  = anOut.Dot(aNormalBeyond);
+      const double aCross = theOffsets(aBeyond) - anOwn * aNormal.Dot(aNormalBeyond);
+      if (std::abs(aSine) < THE_LEAST_SINE || aCross / aSine <= 0.0)
+      {
+        continue;
+      }
+      const gp_Vec   aStep = gp_Vec(anOut) * (aCross / aSine);
+      const gp_Pnt2d aUV   = aPCurve->Value(aParameter);
+      gp_Vec         aDU, aDV;
+      anOffset.D1(aUV.X(), aUV.Y(), aPoint, aDU, aDV);
+      carryFor(aStep, aDU, aGapU);
+      carryFor(aStep, aDV, aGapV);
+    }
+  }
+  return aShare;
 }
 
 //=================================================================================================
@@ -2433,6 +2701,30 @@ void BRepOffset_MakeOffset::BuildOffsetByInter(const Message_ProgressRange& theR
   }
 
   BRepOffset_Inter3d Inter3(AsDes, Side, myTol);
+  {
+    NCollection_IndexedDataMap<TopoDS_Shape,
+                               NCollection_List<TopoDS_Shape>,
+                               TopTools_ShapeMapHasher>
+                                                                       aFacesOf;
+    NCollection_DataMap<TopoDS_Shape, double, TopTools_ShapeMapHasher> anOffsets;
+    TopExp::MapShapesAndAncestors(myFaceComp, TopAbs_EDGE, TopAbs_FACE, aFacesOf);
+    for (Exp.Init(myFaceComp, TopAbs_FACE); Exp.More(); Exp.Next())
+    {
+      const double* anOwn = myFaceOffset.Seek(Exp.Current());
+      anOffsets.Bind(Exp.Current(), anOwn != nullptr ? *anOwn : myOffset);
+    }
+    for (int i = 1; i <= myFaces.Extent(); ++i)
+    {
+      TopExp::MapShapesAndAncestors(myFaces(i), TopAbs_EDGE, TopAbs_FACE, aFacesOf);
+      anOffsets.Bind(myFaces(i), 0.0);
+    }
+    for (Exp.Init(myFaceComp, TopAbs_FACE); Exp.More(); Exp.Next())
+    {
+      const TopoDS_Face& aFace       = TopoDS::Face(Exp.Current());
+      const TopoDS_Face& anOffsetOne = MapSF(aFace).Face();
+      Inter3.SetShareOfGap(anOffsetOne, shareOfGapToMeet(aFace, anOffsetOne, aFacesOf, anOffsets));
+    }
+  }
   // Intersection between parallel faces
   Inter3.ConnexIntByInt(myFaceComp,
                         MapSF,
@@ -6398,7 +6690,7 @@ const NCollection_List<TopoDS_Shape>& BRepOffset_MakeOffset::Generated(const Top
       {
         myInitOffsetFace.LastImage(aS, myGenerated);
 
-        if (!myFaces.IsEmpty())
+        if (!myFaces.IsEmpty() || (myIsHollowed && myOffset < 0.0))
         {
           // Reverse generated shapes in case of small solids.
           // Useful only for faces without influence on others.
