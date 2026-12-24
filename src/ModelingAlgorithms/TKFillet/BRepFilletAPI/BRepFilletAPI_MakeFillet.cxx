@@ -1612,7 +1612,10 @@ bool BRepFilletAPI_MakeFillet::ComposeAcrossTheRidges(const Message_ProgressRang
     TightenTheNew(aPart.Shape(), myBody);
     aBuilt.push_back(&aPart);
   }
-  // a join that lost a rounding whole is no fillet of them all
+  // a join that lost a rounding whole, or both the faces a rounding is tangent to, is no fillet of
+  // them all: the four upright edges of a cube of 4 rounded R2.5 leave nothing of its four sides,
+  // and the common of the four, 42.81 of 64 mm^3, is four roundings meeting in ridges, each tangent
+  // to nothing
   bool isLaid = LayJoined(aBuilt, aConcave > 0 ? BOPAlgo_FUSE : BOPAlgo_COMMON, aWork.Next());
   for (int IC = 1; IC <= aNb && isLaid; ++IC)
   {
@@ -1621,7 +1624,15 @@ bool BRepFilletAPI_MakeFillet::ComposeAcrossTheRidges(const Message_ProgressRang
     {
       isKept = myLaid.IsBound(Edge(IC, J)) && !myLaid.Images(Edge(IC, J)).IsEmpty();
     }
-    isLaid = isKept;
+    bool isBorne = false;
+    for (int J = 1; J <= NbEdges(IC) && !isBorne; ++J)
+    {
+      for (const TopoDS_Shape& aSide : anE2F.FindFromKey(Edge(IC, J)))
+      {
+        isBorne = isBorne || !myLaid.Images(aSide).IsEmpty();
+      }
+    }
+    isLaid = isKept && isBorne;
   }
   if (!isLaid)
   {
@@ -1712,8 +1723,10 @@ void BRepFilletAPI_MakeFillet::BuildLaid(const Message_ProgressRange& theRange)
   // the walk, and the build kept on the surface where it is refused rolled on the edge
   Message_ProgressScope aWork(theRange, "Fillet", 4);
   myBuilder.Compute(aWork.Next());
-  // done with no face made is not done (BRepFilletAPI_MadeAFace)
-  const bool isDone = myBuilder.IsDone() && BRepFilletAPI_MadeAFace(myBuilder, myBody);
+  // done with no face made, or with a contour left standing, is not done (BRepFilletAPI_MadeAFace,
+  // BRepFilletAPI_TookEveryContour)
+  const bool isDone = myBuilder.IsDone() && BRepFilletAPI_MadeAFace(myBuilder, myBody)
+                      && BRepFilletAPI_TookEveryContour(myBuilder);
   // A CONTOUR REFUSED WHERE A SIDE WALKED ON ITS FACE EXTENDED PAST A WALL IT RAN OFF ONTO: built
   // again ended as the walk ends it. The 22 edges of the blades of a fan into its hub, rounded R1,
   // the side on a blade running off it onto the blade's top while the side on the hub goes on over

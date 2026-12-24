@@ -4094,6 +4094,134 @@ TEST(BRepFilletAPI_MakeFilletTest, RoundingsMeetingInARidgeOverAFaceThatRunsOnAr
   }
 }
 
+// The upright edges of a prism of 3, 4, 5 and 6 sides, 2.5 from its axis to each side, all rounded
+// in one fillet: up to R2.5 the corners go exactly, at R2.5 the prism is the cylinder in it, and
+// past it no side is left to round against and the fillet is refused, never a body of other
+// surfaces. A plate 5 wide keeps its long sides past R2.5, and what goes at each end is the section
+// under the ridge of two roundings.
+TEST(BRepFilletAPI_MakeFilletTest, UprightEdgesOfAPrismPastHalfItsWidthAreRefusedWhereNoSideIsLeft)
+{
+  const double aHeight = 5.0, anInner = 2.5;
+  const auto   aRound = [](const TopoDS_Shape& theBody, const double theR) {
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> anEdges;
+    TopExp::MapShapes(theBody, TopAbs_EDGE, anEdges);
+    BRepFilletAPI_MakeFillet aFillet(theBody);
+    for (int i = 1; i <= anEdges.Extent(); ++i)
+    {
+      const TopoDS_Edge& anEdge = TopoDS::Edge(anEdges(i));
+      if (std::abs(BRepAdaptor_Curve(anEdge).Line().Direction().Z()) > 0.9)
+      {
+        aFillet.Add(theR, anEdge);
+      }
+    }
+    aFillet.Build();
+    return aFillet.IsDone() ? aFillet.Shape() : TopoDS_Shape();
+  };
+  const double aRadii[] = {2.0, 2.3, 2.4, 2.45, 2.49, 2.4999, 2.5, 2.5001, 2.51, 2.55, 2.6, 3.0};
+  for (const int aNbSides : {3, 4, 5, 6})
+  {
+    const double               aHalf = M_PI / aNbSides;
+    BRepBuilderAPI_MakePolygon aWire;
+    for (int i = 0; i < aNbSides; ++i)
+    {
+      const double anAt = 2.0 * aHalf * i, aFar = anInner / std::cos(aHalf);
+      aWire.Add(gp_Pnt(aFar * std::cos(anAt), aFar * std::sin(anAt), 0.0));
+    }
+    aWire.Close();
+    const TopoDS_Shape aPrism =
+      BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(aWire.Wire()).Face(), gp_Vec(0, 0, aHeight))
+        .Shape();
+    for (const double aR : aRadii)
+    {
+      const std::string  aCase  = std::to_string(aNbSides) + " sides, R" + std::to_string(aR);
+      const TopoDS_Shape aShape = aRound(aPrism, aR);
+      if (aR > anInner)
+      {
+        EXPECT_TRUE(aShape.IsNull()) << aCase << ", volume " << VolumeKept(aShape);
+        continue;
+      }
+      ASSERT_FALSE(aShape.IsNull()) << aCase;
+      EXPECT_TRUE(BRepCheck_Analyzer(aShape).IsValid()) << aCase;
+      EXPECT_NEAR(VolumeKept(aPrism) - VolumeKept(aShape),
+                  aNbSides * aR * aR * (std::tan(aHalf) - aHalf) * aHeight,
+                  1.e-4)
+        << aCase;
+    }
+  }
+  for (const double aLength : {9.0, 30.0})
+  {
+    const TopoDS_Shape aPlate = BRepPrimAPI_MakeBox(aLength, 2.0 * anInner, aHeight).Shape();
+    for (const double aR : aRadii)
+    {
+      const std::string  aCase  = "plate " + std::to_string(aLength) + ", R" + std::to_string(aR);
+      const TopoDS_Shape aShape = aRound(aPlate, aR);
+      ASSERT_FALSE(aShape.IsNull()) << aCase;
+      EXPECT_TRUE(BRepCheck_Analyzer(aShape).IsValid()) << aCase;
+      EXPECT_NEAR(VolumeKept(aPlate) - VolumeKept(aShape),
+                  2.0 * AreaUnderTheRidge(aR, 2.0 * anInner) * aHeight,
+                  1.e-4)
+        << aCase;
+    }
+  }
+}
+
+// The edge of a wall 4 wide and 4 high let into the side of a column of R5 that stands on past the
+// wall at both ends, rounded: the seam of the column stands where the surface starts, all round the
+// column in turn, inside the contact of the rounding included, and changes nothing. What is added
+// is the area between the wall, the column and the circle tangent to both times the height, and the
+// face on top of the column is left as it was.
+TEST(BRepFilletAPI_MakeFilletTest, SeamOfAColumnInsideTheContactOfARoundingChangesNothing)
+{
+  // the contact of R1 ends at 30 deg: the seams stand off it and off the edge at 23.6 deg
+  const double aColumn = 5.0, aHalf = 2.0, aHeight = 4.0;
+  for (const double aR : {1.0, 3.0, 6.0, 8.6, 15.0})
+  {
+    // the corner, the centre of the rounding, its touches on the wall and on the column
+    const gp_XY aCorner(std::sqrt(aColumn * aColumn - aHalf * aHalf), aHalf);
+    const gp_XY aCentre(std::sqrt(std::pow(aColumn + aR, 2) - std::pow(aHalf + aR, 2)), aHalf + aR);
+    const gp_XY aOnWall(aCentre.X(), aHalf);
+    const gp_XY aOnColumn = aCentre * (aColumn / (aColumn + aR));
+    const auto  aSegment  = [](const double theR, const gp_XY& theFrom, const gp_XY& theTo) {
+      return theR * theR * std::asin((theTo - theFrom).Modulus() / (2.0 * theR));
+    };
+    const double aTriangles = 0.5
+                              * (std::abs((aOnWall - aCorner) ^ (aCentre - aCorner))
+                                 + std::abs((aOnColumn - aCorner) ^ (aCentre - aCorner)));
+    const double aChord     = (aOnColumn - aCorner).Modulus();
+    const double anArea =
+      aTriangles - aSegment(aR, aOnWall, aOnColumn)
+      - (aSegment(aColumn, aCorner, aOnColumn)
+         - 0.5 * aChord * std::sqrt(aColumn * aColumn - 0.25 * aChord * aChord));
+    for (int aSeam = 8; aSeam < 360; aSeam += 9)
+    {
+      const std::string  aCase = "R" + std::to_string(aR) + ", seam at " + std::to_string(aSeam);
+      const double       anAt  = aSeam * M_PI / 180.0;
+      const gp_Ax2       anAxes(gp_Pnt(0, 0, -1),
+                                gp_Dir(0, 0, 1),
+                                gp_Dir(std::cos(anAt), std::sin(anAt), 0.0));
+      const TopoDS_Shape aBody =
+        BRepAlgoAPI_Fuse(
+          BRepPrimAPI_MakeCylinder(anAxes, aColumn, aHeight + 3.0).Shape(),
+          BRepPrimAPI_MakeBox(gp_Pnt(3, -aHalf, 0), gp_Pnt(40, aHalf, aHeight)).Shape())
+          .Shape();
+      const std::vector<TopoDS_Edge> anEdges =
+        EdgesAt(aBody, {gp_Pnt(aCorner.X(), aCorner.Y(), 0.5 * aHeight)});
+      ASSERT_EQ(anEdges.size(), 1u) << aCase;
+      BRepFilletAPI_MakeFillet aFillet(aBody);
+      aFillet.Add(aR, anEdges.front());
+      aFillet.Build();
+      ASSERT_TRUE(aFillet.IsDone()) << aCase;
+      EXPECT_TRUE(BRepCheck_Analyzer(aFillet.Shape()).IsValid()) << aCase;
+      EXPECT_NEAR(VolumeKept(aFillet.Shape()) - VolumeKept(aBody), anArea * aHeight, 1.e-4)
+        << aCase;
+      for (TopExp_Explorer aFace(aBody, TopAbs_FACE); aFace.More(); aFace.Next())
+      {
+        EXPECT_FALSE(aFillet.IsDeleted(aFace.Current())) << aCase;
+      }
+    }
+  }
+}
+
 namespace
 {
 //! Two ribs 3 apart on a plate, the ribs shorter than it at both ends, the plate and the ribs of

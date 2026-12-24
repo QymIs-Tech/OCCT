@@ -475,7 +475,7 @@ private:
   //! is convex (each only takes it away). Contours meeting at a vertex stay in one part, the corner
   //! being of them all. False, nothing laid, where edges of both kinds are asked or one is of both,
   //! a contour is of a radius that varies, two contours of one ridge meet at a vertex, a part is
-  //! refused, or the result is not sound.
+  //! refused, the result is not sound, or a rounding is left with none of the faces of its edges.
   bool ComposeAcrossTheRidges(const Message_ProgressRange& theRange);
 
   //! The fillets theParts of this body joined by theHow, laid as the result (myLaid) with the

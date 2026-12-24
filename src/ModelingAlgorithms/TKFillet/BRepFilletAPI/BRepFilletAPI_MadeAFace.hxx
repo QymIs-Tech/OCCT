@@ -12,9 +12,11 @@
 #define _BRepFilletAPI_MadeAFace_HeaderFile
 
 #include <BRep_Tool.hxx>
+#include <ChFiDS_Spine.hxx>
 #include <NCollection_Map.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Shape.hxx>
@@ -46,6 +48,34 @@ bool BRepFilletAPI_MadeAFace(Builder& theBuilder, const TopoDS_Shape& theBody)
     }
   }
   return false;
+}
+
+//! WHETHER A BLEND BUILT TOOK EVERY CONTOUR IT WAS ASKED: a contour every edge of which still
+//! stands in the result was not blended. The upright edges of a prism of six sides, 2.5 from its
+//! axis to each, rounded R2.5001 are called done by the walk with the prism as it was, 108.25 mm^3,
+//! and the cylinder in it, 98.17 mm^3, beside it in one shape.
+template <class Builder>
+bool BRepFilletAPI_TookEveryContour(Builder& theBuilder)
+{
+  NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher> aStanding;
+  for (TopExp_Explorer anEdge(theBuilder.Shape(), TopAbs_EDGE); anEdge.More(); anEdge.Next())
+  {
+    aStanding.Add(anEdge.Current());
+  }
+  for (int anIC = 1; anIC <= theBuilder.NbElements(); ++anIC)
+  {
+    const occ::handle<ChFiDS_Spine> aSpine  = theBuilder.Value(anIC);
+    bool                            isTaken = false;
+    for (int anEdge = 1; anEdge <= aSpine->NbEdges() && !isTaken; ++anEdge)
+    {
+      isTaken = !aStanding.Contains(aSpine->Edges(anEdge));
+    }
+    if (!isTaken)
+    {
+      return false;
+    }
+  }
+  return true;
 }
 
 #endif

@@ -356,8 +356,10 @@ occ::handle<TopOpeBRepBuild_HBuilder> BRepFilletAPI_MakeChamfer::Builder() const
 void BRepFilletAPI_MakeChamfer::Build(const Message_ProgressRange& theRange)
 {
   myBuilder.Compute(theRange);
-  // done with no face made is not done (BRepFilletAPI_MadeAFace)
-  if (myBuilder.IsDone() && BRepFilletAPI_MadeAFace(myBuilder, myBody))
+  // done with no face made, or with a contour left standing, is not done (BRepFilletAPI_MadeAFace,
+  // BRepFilletAPI_TookEveryContour)
+  if (myBuilder.IsDone() && BRepFilletAPI_MadeAFace(myBuilder, myBody)
+      && BRepFilletAPI_TookEveryContour(myBuilder))
   {
     Done();
     myShape = myBuilder.Shape();

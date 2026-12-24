@@ -1872,12 +1872,11 @@ void ChFi3d_Builder::PerformOneCorner(const int Index, const bool thePrepareOnSa
 
       // interference of curv1 and curv2 on Ishape
       Et = TopAbs::Reverse(TopAbs::Compose(OVtx, OArcprolv));
-      ComputeCurve2d(curv1, Fop, c2d1);
+      // both pieces are the curve over their own range, and so are their traces on Fv
       occ::handle<TopOpeBRepDS_SurfaceCurveInterference> InterFv =
-        ChFi3d_FilCurveInDS(Icurv1, IShape, /*zob2dv*/ c2d1, Et);
+        ChFi3d_FilCurveInDS(Icurv1, IShape, zob2dv, Et);
       DStr.ChangeShapeInterferences(IShape).Append(InterFv);
-      ComputeCurve2d(curv2, Fop, c2d2);
-      InterFv = ChFi3d_FilCurveInDS(Icurv2, IShape, /*zob2dv*/ c2d2, Et);
+      InterFv = ChFi3d_FilCurveInDS(Icurv2, IShape, zob2dv, Et);
       DStr.ChangeShapeInterferences(IShape).Append(InterFv);
 
       // limitation of the sewing edge
