@@ -117,6 +117,7 @@ extern void   ChFi3d_ResultChron(OSD_Chronometer& ch, double& time);
 #include <IntRes2d_IntersectionSegment.hxx>
 #include <Geom_BezierCurve.hxx>
 #include <Geom_BoundedSurface.hxx>
+#include <Geom_SurfaceOfLinearExtrusion.hxx>
 
 static double recadre(const double p,
                       const double ref,
@@ -372,6 +373,18 @@ static bool Update(const occ::handle<Adaptor3d_Surface>& fb,
   return false;
 }
 
+//=================================================================================================
+
+//! The part of the line of contact <theLine> of <theFi> an end of its stripe is looked for on: the
+//! whole of a closed line, the piece of an open one.
+static occ::handle<GeomAdaptor_Curve> ChFi3d_ContactToMeet(const occ::handle<Geom_Curve>& theLine,
+                                                           const ChFiDS_FaceInterference& theFi)
+{
+  return theLine->IsPeriodic()
+           ? new GeomAdaptor_Curve(theLine)
+           : new GeomAdaptor_Curve(theLine, theFi.FirstParameter(), theFi.LastParameter());
+}
+
 //=======================================================================
 // function : IntersUpdateOnSame
 // purpose  : Intersect  curve <c3dFI> of ChFi-<Fop> interference with extended
@@ -400,17 +413,9 @@ static bool IntersUpdateOnSame(occ::handle<GeomAdaptor_Surface>& HGs,
   // add more or less restrictive criterions to
   // decide if the intersection is done with the face at
   // extended end or if the end is sharp.
-  double                         uf = FIop.FirstParameter();
-  double                         ul = FIop.LastParameter();
-  occ::handle<GeomAdaptor_Curve> Hc3df;
-  if (c3dFI->IsPeriodic())
-  {
-    Hc3df = new GeomAdaptor_Curve(c3dFI);
-  }
-  else
-  {
-    Hc3df = new GeomAdaptor_Curve(c3dFI, uf, ul);
-  }
+  double                               uf    = FIop.FirstParameter();
+  double                               ul    = FIop.LastParameter();
+  const occ::handle<GeomAdaptor_Curve> Hc3df = ChFi3d_ContactToMeet(c3dFI, FIop);
 
   const bool   isTangent = ChFi3d::IsTangentFaces(Eprol, Fprol, Fop);
   const double anEnd     = c3dU;
@@ -772,6 +777,196 @@ static bool ChFi3d_LiesOnEdgeFrom(const occ::handle<Geom_Curve>& theCurve,
          && anEdgeCurve->Value(theEnd).Distance(BRep_Tool::Pnt(aLastV)) > aTol;
 }
 
+//! How far round the circle of its curvature a wall is carried on past its end: a third of a half
+//! turn. Carried on straight, a wall leaving the edge at 10 deg along an arc R10 meets a rounding
+//! R1 5.7 back, before the edge starts; carried on round it meets it as the arc does.
+constexpr double CARRIED_ROUND = M_PI / 3.0;
+
+//! <theCurve> without the trims it is cut out by.
+static occ::handle<Geom_Curve> ChFi3d_Untrimmed(const occ::handle<Geom_Curve>& theCurve)
+{
+  occ::handle<Geom_Curve> aCurve = theCurve;
+  for (occ::handle<Geom_TrimmedCurve> aCut = occ::down_cast<Geom_TrimmedCurve>(aCurve);
+       !aCut.IsNull();
+       aCut = occ::down_cast<Geom_TrimmedCurve>(aCurve))
+  {
+    aCurve = aCut->BasisCurve();
+  }
+  return aCurve;
+}
+
+//! The surface of <theFace>, a wall extruded from a curve that ends, carried on past the end of
+//! that curve by <theVertex> as far as <theReach>: along the circle of its curvature there, or
+//! straight where it has none; a curve cut out of a longer one is that one first. A wall another
+//! corner has carried on already (<theDStr>) is carried on from there, or left where it reaches as
+//! far: the face keeps one surface, and the ends cut before stand on it. The parameters of the wall
+//! stay as they were, the traces of its edges stand by them. Null for any other surface.
+static occ::handle<Geom_Surface> ChFi3d_WallCarriedOn(const TopOpeBRepDS_DataStructure& theDStr,
+                                                      const TopoDS_Face&                theFace,
+                                                      const TopoDS_Vertex&              theVertex,
+                                                      const double                      theReach)
+{
+  const occ::handle<Geom_SurfaceOfLinearExtrusion> aPlain =
+    occ::down_cast<Geom_SurfaceOfLinearExtrusion>(BRep_Tool::Surface(theFace));
+  if (aPlain.IsNull())
+  {
+    return occ::handle<Geom_Surface>();
+  }
+  const occ::handle<Geom_SurfaceOfLinearExtrusion> aWall =
+    occ::down_cast<Geom_SurfaceOfLinearExtrusion>(aPlain->Copy());
+  const occ::handle<Geom_Curve> anOwn = ChFi3d_Untrimmed(aPlain->BasisCurve());
+  // a line and a circle have no end to be carried past
+  if (occ::down_cast<Geom_BoundedCurve>(anOwn).IsNull() || anOwn->IsPeriodic())
+  {
+    aWall->SetBasisCurve(anOwn);
+    return aWall;
+  }
+  const GeomAPI_ProjectPointOnSurf anOnWall(BRep_Tool::Pnt(theVertex), aPlain);
+  if (anOnWall.NbPoints() == 0)
+  {
+    return occ::handle<Geom_Surface>();
+  }
+  double aU = 0.0, aV = 0.0;
+  anOnWall.LowerDistanceParameters(aU, aV);
+  const bool isLast = anOwn->LastParameter() - aU < aU - anOwn->FirstParameter();
+  gp_Pnt     anEnd;
+  gp_Vec     aTangent, aSecond;
+  anOwn->D2(isLast ? anOwn->LastParameter() : anOwn->FirstParameter(), anEnd, aTangent, aSecond);
+  if (theReach <= Precision::Confusion() || aTangent.Magnitude() <= gp::Resolution())
+  {
+    return occ::handle<Geom_Surface>();
+  }
+  const double aSpeed  = aTangent.Magnitude();
+  const gp_Vec anAlong = aTangent / (isLast ? aSpeed : -aSpeed);
+  const gp_Vec aBend   = (aSecond - anAlong * aSecond.Dot(anAlong)) / (aSpeed * aSpeed);
+  // an arc of CARRIED_ROUND is as many times longer than its chord
+  const double aRound  = std::min(CARRIED_ROUND * theReach * aBend.Magnitude(), CARRIED_ROUND);
+  const bool   isRound = aRound > Precision::Angular();
+  gp_Pnt       aPast   = anEnd.Translated(anAlong * theReach);
+  if (isRound)
+  {
+    const double aR = 1.0 / aBend.Magnitude();
+    aPast           = anEnd.Translated(anAlong * (aR * std::sin(aRound))
+                                       + aBend * (aR * aR * (1.0 - std::cos(aRound))));
+  }
+
+  const occ::handle<Geom_SurfaceOfLinearExtrusion> aCarried =
+    theDStr.HasNewSurface(theFace)
+      ? occ::down_cast<Geom_SurfaceOfLinearExtrusion>(theDStr.NewSurface(theFace))
+      : occ::handle<Geom_SurfaceOfLinearExtrusion>();
+  occ::handle<Geom_BoundedCurve> aCurve =
+    occ::down_cast<Geom_BoundedCurve>((aCarried.IsNull() ? anOwn : aCarried->BasisCurve())->Copy());
+  const auto anEndOf = [&aCurve, isLast]() {
+    return isLast ? aCurve->EndPoint() : aCurve->StartPoint();
+  };
+  const double aFirst = aCurve->FirstParameter(), aLast = aCurve->LastParameter();
+  const gp_Pnt aStart = aCurve->StartPoint(), aStop = aCurve->EndPoint();
+  if (anEndOf().Distance(anEnd) < aPast.Distance(anEnd) - Precision::Confusion())
+  {
+    GeomLib::ExtendCurveToPoint(aCurve, aPast, isRound ? 2 : 1, isLast);
+  }
+  // turned that far it may still not reach: straight on
+  if (isRound && anEndOf().Distance(anEnd) < theReach - Precision::Confusion())
+  {
+    gp_Pnt aTip;
+    gp_Vec aWay;
+    aCurve->D1(isLast ? aCurve->LastParameter() : aCurve->FirstParameter(), aTip, aWay);
+    aWay.Normalize();
+    GeomLib::ExtendCurveToPoint(aCurve,
+                                aTip.Translated(aWay * (isLast ? theReach : -theReach)),
+                                1,
+                                isLast);
+  }
+  if (aCurve->Value(aFirst).Distance(aStart) > Precision::Confusion()
+      || aCurve->Value(aLast).Distance(aStop) > Precision::Confusion())
+  {
+    return occ::handle<Geom_Surface>();
+  }
+  aWall->SetBasisCurve(aCurve);
+  return aWall;
+}
+
+//! How far from <theVertex>, the corner at the end <theIsFirst> of <theFd>, a wall may be met by
+//! the line of contact of side <theS>: as far as that line starts at the other end.
+static double ChFi3d_ReachOf(const occ::handle<ChFiDS_SurfData>& theFd,
+                             const int                           theS,
+                             const bool                          theIsFirst,
+                             const TopoDS_Vertex&                theVertex)
+{
+  return theFd->Vertex(!theIsFirst, theS).Point().Distance(BRep_Tool::Pnt(theVertex));
+}
+
+//! Where a line of contact first meets the face at the end of its stripe.
+enum class FirstMeeting
+{
+  AtItsEnd,      //!< at the end the stripe has, or nowhere
+  BeforeItsEnd,  //!< the end the stripe has is a second meeting past it
+  BeforeItsStart //!< behind the start the corner at the other end has cut the piece to
+};
+
+//! Where the line of contact of side <theS> of <theFd> first meets the surface of <theFace>, a wall
+//! carried on past <theVertex> (ChFi3d_WallCarriedOn), on its way to the end <theIsFirst>. The
+//! whole piece is looked over: where a straight edge 5 long is met by an arc R10 at 10 deg, the
+//! first meeting of a rounding R2 stands 0.4 past its start. Where nothing is met on it and the
+//! corner at the other end has cut the piece already - this side starts later than the other, off
+//! every arc - it is looked over as far again behind its start: the line runs through the wall
+//! along a chord and the corner stands on the first half of it, so the meeting is no farther back.
+//! An edge 8 long met by arcs R13 at 12 and 23 deg, R2.26: cut to start at 5.02, met at 4.46.
+//! Behind the start comes second: round 270 deg of a disc it is the end itself, a turn back.
+static FirstMeeting ChFi3d_MeetsFirst(const TopOpeBRepDS_DataStructure&   theDStr,
+                                      const occ::handle<ChFiDS_SurfData>& theFd,
+                                      const int                           theS,
+                                      const bool                          theIsFirst,
+                                      const TopoDS_Face&                  theFace,
+                                      const TopoDS_Vertex&                theVertex,
+                                      const double                        theTol)
+{
+  const ChFiDS_FaceInterference& aFi = theFd->Interference(theS);
+  if (aFi.LineIndex() == 0)
+  {
+    return FirstMeeting::AtItsEnd;
+  }
+  const occ::handle<Geom_Curve> aLine = theDStr.Curve(aFi.LineIndex()).Curve();
+  if (aLine.IsNull())
+  {
+    return FirstMeeting::AtItsEnd;
+  }
+  occ::handle<Geom_Surface> aSurface =
+    ChFi3d_WallCarriedOn(theDStr,
+                         theFace,
+                         theVertex,
+                         ChFi3d_ReachOf(theFd, theS, theIsFirst, theVertex));
+  if (aSurface.IsNull())
+  {
+    int isExtended = 0;
+    aSurface       = BRep_Tool::Surface(theFace);
+    ChFi3d_ExtendSurface(aSurface, isExtended);
+  }
+  const double anOwn = aFi.Parameter(!theIsFirst), anEnd = aFi.Parameter(theIsFirst);
+  const double anOther   = theFd->Interference(3 - theS).Parameter(!theIsFirst);
+  const bool   isCut     = !theFd->Vertex(!theIsFirst, theS).IsOnArc()
+                           && (theIsFirst ? anOwn < anOther - Precision::PConfusion()
+                                          : anOwn > anOther + Precision::PConfusion());
+  const auto   isMetFrom = [&](const double theStart, const double theStop) {
+    double aMet = 0.0;
+    return (theIsFirst ? theStop < theStart : theStop > theStart)
+           && ChFi3d_InterPlaneEdge(
+             new GeomAdaptor_Surface(aSurface),
+             new GeomAdaptor_Curve(aLine, std::min(theStart, theStop), std::max(theStart, theStop)),
+             aMet,
+             !theIsFirst,
+             Precision::PConfusion())
+           && aLine->Value(aMet).Distance(theFd->Vertex(theIsFirst, theS).Point()) > theTol
+           && aLine->Value(aMet).Distance(aLine->Value(theStop)) > theTol;
+  };
+  if (isMetFrom(anOwn, anEnd))
+  {
+    return FirstMeeting::BeforeItsEnd;
+  }
+  return isCut && isMetFrom(2.0 * anOwn - anEnd, anOwn) ? FirstMeeting::BeforeItsStart
+                                                        : FirstMeeting::AtItsEnd;
+}
+
 //=======================================================================
 // function : PerformOneCorner
 // purpose  : Calculate a corner with three edges and a fillet.
@@ -865,6 +1060,10 @@ void ChFi3d_Builder::PerformOneCorner(const int Index, const bool thePrepareOnSa
   // bosses whose feet are rounded R1 before: the plate's side and the boss walls self-intersecting
   // at 11545.319 mm^3). Ended on the face, the edge is cut at the point and the body is sound at
   // the same volume.
+  // An end past an earlier meeting with that face is none: the straight edge of a wall met by one
+  // arc of 120 deg at a reentrant corner, the line of contact runs inside the wall past the corner
+  // and out through the far end of the arc. Ended there, a rounding R2 at 80 deg took 1019 mm^3 off
+  // in place of 3.88; ended OnSame it is cut by the wall of the arc carried on past the corner
   if (onsame && CV1.IsOnArc() && CV2.IsOnArc())
   {
     const auto atVertex = [&Vtx](const TopoDS_Edge& theArc) {
@@ -876,6 +1075,16 @@ void ChFi3d_Builder::PerformOneCorner(const int Index, const bool thePrepareOnSa
         && !anEndFace.IsSame(DStr.Shape(Fd->IndexOfS2())))
     {
       onsame = false;
+      for (const int aSide : {1, 2})
+      {
+        const FirstMeeting aFirst =
+          ChFi3d_MeetsFirst(DStr, Fd, aSide, isfirst, anEndFace, Vtx, 10 * tolapp3d);
+        if (aFirst == FirstMeeting::BeforeItsStart)
+        {
+          throw StdFail_NotDone("OneCorner : the ends of the rounding pass each other");
+        }
+        onsame = onsame || aFirst == FirstMeeting::BeforeItsEnd;
+      }
     }
   }
   TopoDS_Face Fv, Fad, Fop;
@@ -1064,6 +1273,32 @@ void ChFi3d_Builder::PerformOneCorner(const int Index, const bool thePrepareOnSa
     occ::handle<Geom_Surface> Sface;
     Sface = BRep_Tool::Surface(Fv);
     ChFi3d_ExtendSurface(Sface, prol);
+    // a wall that ends at the corner is carried on past it where the line of contact meets it
+    // there, and stays as it is where the line meets the wall itself
+    const occ::handle<Geom_Surface> aCarried =
+      ChFi3d_WallCarriedOn(DStr, Fv, Vtx, ChFi3d_ReachOf(Fd, IFopArc, isfirst, Vtx));
+    const int aLineOp = Fd->Interference(IFopArc).LineIndex();
+    if (!aCarried.IsNull() && aLineOp != 0)
+    {
+      ChFiDS_FaceInterference aFi = Fd->Interference(IFopArc);
+      ChFiDS_CommonPoint      aPoint;
+      gp_Pnt2d                anUV;
+      double                  aMet = Fd->Interference(IFadArc).Parameter(isfirst);
+      double                  aU1 = 0.0, aU2 = 0.0, aV1 = 0.0, aV2 = 0.0;
+      Sface->Bounds(aU1, aU2, aV1, aV2);
+      if (Update(new GeomAdaptor_Surface(aCarried),
+                 ChFi3d_ContactToMeet(DStr.Curve(aLineOp).Curve(), aFi),
+                 aFi,
+                 aPoint,
+                 anUV,
+                 isfirst,
+                 aMet)
+          && (anUV.X() < aU1 - Precision::PConfusion() || anUV.X() > aU2 + Precision::PConfusion()))
+      {
+        Sface = aCarried;
+        prol  = 3;
+      }
+    }
     tol = BRep_Tool::Tolerance(Fv);
     BRE.MakeFace(FFv, Sface, tol);
     if (prol)
@@ -5363,7 +5598,7 @@ void ChFi3d_Builder::IntersectMoreCorner(const int Index)
     }
     TopoDS_Face               FFv;
     double                    tol;
-    int                       prol;
+    int                       prol = 0;
     BRep_Builder              BRE;
     occ::handle<Geom_Surface> Sface;
     Sface = BRep_Tool::Surface(Fv);

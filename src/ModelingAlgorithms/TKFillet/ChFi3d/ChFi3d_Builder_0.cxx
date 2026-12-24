@@ -55,6 +55,7 @@
 #include <GeomInt_WLApprox.hxx>
 #include <GeomLib.hxx>
 #include <GeomLProp_CLProps.hxx>
+#include <Geom_ElementarySurface.hxx>
 #include <Geom_Ellipse.hxx>
 #include <Geom_Line.hxx>
 #include <Geom_RectangularTrimmedSurface.hxx>
@@ -4319,6 +4320,38 @@ double ChFi3d_EvalTolReached(const occ::handle<Adaptor3d_Surface>& S1,
 
 //=================================================================================================
 
+//! Turns a surface round its axis so that its seam stands across from the range <theU1>, <theU2>
+//! where the range holds it, the range going with the seam: an intersection running over the seam
+//! or ending on it comes with points a turn apart, and the approximation of the curve and of its
+//! traces bends through the tear. An end of a rounding R1.53 on the wall of an arc, starting on
+//! the seam: the curve stood 5 mm off the wall, the body 59 mm^3 lighter in place of 6. The traces
+//! are carried to the ends asked by the caller (ChFi3d_ComputeCurves), so the turn does not show.
+static void ChFi3d_TurnSeamAway(occ::handle<Geom_Surface>& theS, double& theU1, double& theU2)
+{
+  const occ::handle<Geom_ElementarySurface> aRound = occ::down_cast<Geom_ElementarySurface>(theS);
+  if (aRound.IsNull() || !aRound->IsUPeriodic() || theU2 - theU1 >= aRound->UPeriod()
+      || std::ceil(theU1 / aRound->UPeriod()) * aRound->UPeriod() > theU2)
+  {
+    return;
+  }
+  const double aTurn = 0.5 * (theU1 + theU2 - aRound->UPeriod());
+  const gp_Ax3 aPos  = aRound->Position();
+  gp_Ax3       aTurned(
+    aPos.Location(),
+    aPos.Direction(),
+    gp_Dir(std::cos(aTurn) * aPos.XDirection().XYZ() + std::sin(aTurn) * aPos.YDirection().XYZ()));
+  if (!aPos.Direct())
+  {
+    aTurned.YReverse();
+  }
+  const occ::handle<Geom_ElementarySurface> aCopy =
+    occ::down_cast<Geom_ElementarySurface>(aRound->Copy());
+  aCopy->SetPosition(aTurned);
+  theS = aCopy;
+  theU1 -= aTurn;
+  theU2 -= aTurn;
+}
+
 occ::handle<Geom_Surface> trsfsurf(const occ::handle<Adaptor3d_Surface>& HS,
                                    occ::handle<Adaptor3d_TopolTool>& /*dom*/)
 {
@@ -4370,6 +4403,7 @@ occ::handle<Geom_Surface> trsfsurf(const occ::handle<Adaptor3d_Surface>& HS,
         V2 = v2;
       }
     }
+    ChFi3d_TurnSeamAway(res, U1, U2);
     res = new Geom_RectangularTrimmedSurface(res, U1, U2, V1, V2);
   }
   //  occ::handle<GeomAdaptor_Surface> temp = new GeomAdaptor_Surface(res,U1,U2,V1,V2);
