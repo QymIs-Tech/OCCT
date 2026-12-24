@@ -29,7 +29,6 @@
 #include <NCollection_UBTreeFiller.hxx>
 #include <NCollection_Handle.hxx>
 #include <Extrema_POnSurf.hxx>
-#include <Extrema_POnSurfParams.hxx>
 #include <Geom_BezierCurve.hxx>
 #include <Geom_BezierSurface.hxx>
 #include <Geom_BSplineCurve.hxx>
@@ -453,304 +452,289 @@ void Extrema_GenExtPS::GetGridPoints(const Adaptor3d_Surface& theSurf)
   }
 }
 
-/*
- * This function computes the point on surface parameters on edge.
- * if it coincides with theParam0 or theParam1, it is returned.
- */
-const Extrema_POnSurfParams& Extrema_GenExtPS::ComputeEdgeParameters(
-  const bool                   IsUEdge,
-  const Extrema_POnSurfParams& theParam0,
-  const Extrema_POnSurfParams& theParam1,
-  const gp_Pnt&                thePoint,
-  const double                 theDiffTol)
-{
-  const double aSqrDist01 = theParam0.Value().SquareDistance(theParam1.Value());
+//=================================================================================================
 
-  if (aSqrDist01 <= theDiffTol)
+int Extrema_GenExtPS::nearestOfEdge(const int     theNode0,
+                                    const int     theNode1,
+                                    const double  theSqrLength,
+                                    const double  theDiffTol,
+                                    const gp_Pnt& thePoint)
+{
+  if (theSqrLength <= theDiffTol)
   {
-    // The points are confused. Get the first point and change its type.
-    return theParam0;
+    // The nodes are confused.
+    return theNode0;
+  }
+
+  const double aSqrDist0 = mySqrDistances[theNode0];
+  const double aSqrDist1 = mySqrDistances[theNode1];
+  if (std::abs(aSqrDist0 - aSqrDist1) >= theSqrLength - theDiffTol)
+  {
+    // The shortest distance is one of the nodes.
+    return aSqrDist0 > aSqrDist1 ? theNode1 : theNode0;
+  }
+
+  // The shortest distance is inside the edge.
+  const bool    isUEdge = theNode1 != theNode0 + 1;
+  const int     anEdge  = theNode0 + (isUEdge ? myNbSlots : 2 * myNbSlots);
+  const gp_XYZ& aPnt0   = myElementPoints[theNode0].XYZ();
+  const gp_XYZ  aPoP(thePoint.XYZ().Subtracted(aPnt0));
+  const gp_XYZ  aPoP1(myElementPoints[theNode1].XYZ().Subtracted(aPnt0));
+  const double  aRatio = aPoP.Dot(aPoP1) / theSqrLength;
+  gp_XY         aParams(myElementParams[theNode0]);
+  const gp_XY&  aParams1 = myElementParams[theNode1];
+  if (isUEdge)
+  {
+    aParams.SetX(aParams.X() + aRatio * (aParams1.X() - aParams.X()));
   }
   else
   {
-    const double aDiffDist = std::abs(theParam0.GetSqrDistance() - theParam1.GetSqrDistance());
+    aParams.SetY(aParams.Y() + aRatio * (aParams1.Y() - aParams.Y()));
+  }
+  setInnerPoint(anEdge, aParams, thePoint);
+  return anEdge;
+}
 
-    if (aDiffDist >= aSqrDist01 - theDiffTol)
+//=================================================================================================
+
+void Extrema_GenExtPS::setInnerPoint(const int     theElement,
+                                     const gp_XY&  theParams,
+                                     const gp_Pnt& thePoint)
+{
+  myElementParams[theElement] = theParams;
+  myElementPoints[theElement] = myS->Value(theParams.X(), theParams.Y());
+  mySqrDistances[theElement]  = thePoint.SquareDistance(myElementPoints[theElement]);
+}
+
+//=================================================================================================
+
+void Extrema_GenExtPS::buildNodes()
+{
+  // build parametric grid in case of a complex surface geometry (BSpline and Bezier surfaces)
+  GetGridPoints(*myS);
+
+  // build grid in other cases
+  if (myUParams.IsNull())
+  {
+    double PasU = myusup - myumin;
+    double U0   = PasU / myusample / 100.;
+    PasU        = (PasU - U0) / (myusample - 1);
+    U0          = U0 / 2. + myumin;
+    myUParams   = new NCollection_HArray1<double>(1, myusample);
+    double U    = U0;
+    for (int NoU = 1; NoU <= myusample; NoU++, U += PasU)
     {
-      // The shortest distance is one of the nodes.
-      if (theParam0.GetSqrDistance() > theParam1.GetSqrDistance())
-      {
-        // The shortest distance is the point 1.
-        return theParam1;
-      }
-      else
-      {
-        // The shortest distance is the point 0.
-        return theParam0;
-      }
-    }
-    else
-    {
-      // The shortest distance is inside the edge.
-      gp_XYZ aPoP(thePoint.XYZ().Subtracted(theParam0.Value().XYZ()));
-      gp_XYZ aPoP1(theParam1.Value().XYZ().Subtracted(theParam0.Value().XYZ()));
-      double aRatio = aPoP.Dot(aPoP1) / aSqrDist01;
-      double aU[2];
-      double aV[2];
-
-      theParam0.Parameter(aU[0], aV[0]);
-      theParam1.Parameter(aU[1], aV[1]);
-
-      double aUPar = aU[0];
-      double aVPar = aV[0];
-
-      if (IsUEdge)
-      {
-        aUPar += aRatio * (aU[1] - aU[0]);
-      }
-      else
-      {
-        aVPar += aRatio * (aV[1] - aV[0]);
-      }
-
-      myGridParam.SetParameters(aUPar, aVPar, myS->Value(aUPar, aVPar));
-      int anIndices[2];
-
-      theParam0.GetIndices(anIndices[0], anIndices[1]);
-      myGridParam.SetElementType(IsUEdge ? Extrema_UIsoEdge : Extrema_VIsoEdge);
-      myGridParam.SetSqrDistance(thePoint.SquareDistance(myGridParam.Value()));
-      myGridParam.SetIndices(anIndices[0], anIndices[1]);
-      return myGridParam;
+      myUParams->SetValue(NoU, U);
     }
   }
+
+  if (myVParams.IsNull())
+  {
+    double PasV = myvsup - myvmin;
+    double V0   = PasV / myvsample / 100.;
+    PasV        = (PasV - V0) / (myvsample - 1);
+    V0          = V0 / 2. + myvmin;
+
+    myVParams = new NCollection_HArray1<double>(1, myvsample);
+    double V  = V0;
+    for (int NoV = 1; NoV <= myvsample; NoV++, V += PasV)
+    {
+      myVParams->SetValue(NoV, V);
+    }
+  }
+
+  myStride  = myvsample + 2;
+  myNbSlots = (myusample + 2) * myStride;
+
+  // The slots around the nodes hold a negative square distance: a node of the border is compared
+  // with them in the search of maximums.
+  mySqrDistances.assign(static_cast<size_t>(myNbSlots) * 4, -1.);
+  myElementPoints.assign(static_cast<size_t>(myNbSlots) * 4, gp_Pnt());
+  myElementParams.assign(static_cast<size_t>(myNbSlots) * 4, gp_XY());
+  myUEdgeSqrLengths.assign(myNbSlots, 0.);
+  myVEdgeSqrLengths.assign(myNbSlots, 0.);
+  myUEdgeNearest.assign(myNbSlots, THE_NO_ELEMENT);
+  myVEdgeNearest.assign(myNbSlots, THE_NO_ELEMENT);
+  myFaceNearest.assign(myNbSlots, THE_NO_ELEMENT);
+
+  GeomGridEval_Surface             aGridEval(*myS);
+  const NCollection_Array2<gp_Pnt> aGridPoints =
+    aGridEval.EvaluateGrid(myUParams->Array1(), myVParams->Array1());
+  if (aGridPoints.IsEmpty())
+  {
+    return;
+  }
+
+  for (int NoU = 1; NoU <= myusample; NoU++)
+  {
+    for (int NoV = 1; NoV <= myvsample; NoV++)
+    {
+      const int aNode        = NoU * myStride + NoV;
+      myElementPoints[aNode] = aGridPoints.Value(NoU, NoV);
+      myElementParams[aNode].SetCoord(myUParams->Value(NoU), myVParams->Value(NoV));
+    }
+  }
+
+  // The lengths between the nodes do not depend on the projected point.
+  for (int NoU = 1; NoU <= myusample; NoU++)
+  {
+    for (int NoV = 1; NoV <= myvsample; NoV++)
+    {
+      const int     aNode  = NoU * myStride + NoV;
+      const gp_Pnt& aPoint = myElementPoints[aNode];
+      if (NoU < myusample)
+      {
+        myUEdgeSqrLengths[aNode] = aPoint.SquareDistance(myElementPoints[aNode + myStride]);
+      }
+      if (NoV < myvsample)
+      {
+        myVEdgeSqrLengths[aNode] = aPoint.SquareDistance(myElementPoints[aNode + 1]);
+      }
+    }
+  }
+
+  myInit = true;
 }
+
+//=================================================================================================
 
 void Extrema_GenExtPS::BuildGrid(const gp_Pnt& thePoint)
 {
   // if grid was already built skip its creation
   if (!myInit)
   {
-    // build parametric grid in case of a complex surface geometry (BSpline and Bezier surfaces)
-    GetGridPoints(*myS);
-
-    // build grid in other cases
-    if (myUParams.IsNull())
-    {
-      double PasU = myusup - myumin;
-      double U0   = PasU / myusample / 100.;
-      PasU        = (PasU - U0) / (myusample - 1);
-      U0          = U0 / 2. + myumin;
-      myUParams   = new NCollection_HArray1<double>(1, myusample);
-      double U    = U0;
-      for (int NoU = 1; NoU <= myusample; NoU++, U += PasU)
-      {
-        myUParams->SetValue(NoU, U);
-      }
-    }
-
-    if (myVParams.IsNull())
-    {
-      double PasV = myvsup - myvmin;
-      double V0   = PasV / myvsample / 100.;
-      PasV        = (PasV - V0) / (myvsample - 1);
-      V0          = V0 / 2. + myvmin;
-
-      myVParams = new NCollection_HArray1<double>(1, myvsample);
-      double V  = V0;
-      for (int NoV = 1; NoV <= myvsample; NoV++, V += PasV)
-      {
-        myVParams->SetValue(NoV, V);
-      }
-    }
-
-    // If flag was changed and extrema not reinitialized Extrema would fail
-    myPoints.Resize(0, myusample + 1, 0, myvsample + 1, false);
-
-    GeomGridEval_Surface aGridEval(*myS);
-
-    NCollection_Array2<gp_Pnt> aGridPoints =
-      aGridEval.EvaluateGrid(myUParams->Array1(), myVParams->Array1());
-
-    if (aGridPoints.IsEmpty())
+    buildNodes();
+    if (!myInit)
     {
       return;
     }
-
-    for (int NoU = 1; NoU <= myusample; NoU++)
-    {
-      for (int NoV = 1; NoV <= myvsample; NoV++)
-      {
-        const gp_Pnt&         aP1 = aGridPoints.Value(NoU, NoV);
-        Extrema_POnSurfParams aParam(myUParams->Value(NoU), myVParams->Value(NoV), aP1);
-        aParam.SetElementType(Extrema_Node);
-        aParam.SetIndices(NoU, NoV);
-        myPoints.SetValue(NoU, NoV, aParam);
-      }
-    }
-
-    myFacePntParams.Resize(0, myusample, 0, myvsample, false);
-    myUEdgePntParams.Resize(1, myusample - 1, 1, myvsample, false);
-    myVEdgePntParams.Resize(1, myusample, 1, myvsample - 1, false);
-
-    // Fill boundary with negative square distance.
-    // It is used for computation of Maximum.
-    for (int NoV = 0; NoV <= myvsample + 1; NoV++)
-    {
-      myPoints.ChangeValue(0, NoV).SetSqrDistance(-1.);
-      myPoints.ChangeValue(myusample + 1, NoV).SetSqrDistance(-1.);
-    }
-
-    for (int NoU = 1; NoU <= myusample; NoU++)
-    {
-      myPoints.ChangeValue(NoU, 0).SetSqrDistance(-1.);
-      myPoints.ChangeValue(NoU, myvsample + 1).SetSqrDistance(-1.);
-    }
-
-    myInit = true;
   }
 
   // Compute distances to mesh.
   // Step 1. Compute distances to nodes.
   for (int NoU = 1; NoU <= myusample; NoU++)
   {
+    const int     aRow      = NoU * myStride;
+    const gp_Pnt* aPoints   = &myElementPoints[aRow];
+    double*       aSqrDists = &mySqrDistances[aRow];
     for (int NoV = 1; NoV <= myvsample; NoV++)
     {
-      Extrema_POnSurfParams& aParam = myPoints.ChangeValue(NoU, NoV);
-
-      aParam.SetSqrDistance(thePoint.SquareDistance(aParam.Value()));
+      aSqrDists[NoV] = thePoint.SquareDistance(aPoints[NoV]);
     }
   }
 
   // For search of minimum compute distances to mesh.
-  if (myFlag == Extrema_ExtFlag_MIN || myFlag == Extrema_ExtFlag_MINMAX)
+  if (myFlag != Extrema_ExtFlag_MIN && myFlag != Extrema_ExtFlag_MINMAX)
   {
-    // This is the tolerance of difference of squared values.
-    // No need to set it too small.
-    const double aDiffTol = mytolu + mytolv;
+    return;
+  }
 
-    // Step 2. Compute distances to edges.
-    // Assume UEdge(i, j) = { Point(i, j); Point(i + 1, j    ) }
-    // Assume VEdge(i, j) = { Point(i, j); Point(i,     j + 1) }
-    for (int NoU = 1; NoU <= myusample; NoU++)
+  // This is the tolerance of difference of squared values.
+  // No need to set it too small.
+  const double aDiffTol = mytolu + mytolv;
+
+  // Step 2. Compute distances to edges.
+  // Assume UEdge(i, j) = { Point(i, j); Point(i + 1, j    ) }
+  // Assume VEdge(i, j) = { Point(i, j); Point(i,     j + 1) }
+  for (int NoU = 1; NoU <= myusample; NoU++)
+  {
+    for (int NoV = 1; NoV <= myvsample; NoV++)
     {
-      for (int NoV = 1; NoV <= myvsample; NoV++)
+      const int aNode = NoU * myStride + NoV;
+      if (NoU < myusample)
       {
-        const Extrema_POnSurfParams& aParam0 = myPoints.Value(NoU, NoV);
-
-        if (NoU < myusample)
-        {
-          // Compute parameters to UEdge.
-          const Extrema_POnSurfParams& aParam1 = myPoints.Value(NoU + 1, NoV);
-          const Extrema_POnSurfParams& anEdgeParam =
-            ComputeEdgeParameters(true, aParam0, aParam1, thePoint, aDiffTol);
-
-          myUEdgePntParams.SetValue(NoU, NoV, anEdgeParam);
-        }
-
-        if (NoV < myvsample)
-        {
-          // Compute parameters to VEdge.
-          const Extrema_POnSurfParams& aParam1 = myPoints.Value(NoU, NoV + 1);
-          const Extrema_POnSurfParams& anEdgeParam =
-            ComputeEdgeParameters(false, aParam0, aParam1, thePoint, aDiffTol);
-
-          myVEdgePntParams.SetValue(NoU, NoV, anEdgeParam);
-        }
+        myUEdgeNearest[aNode] =
+          nearestOfEdge(aNode, aNode + myStride, myUEdgeSqrLengths[aNode], aDiffTol, thePoint);
+      }
+      if (NoV < myvsample)
+      {
+        myVEdgeNearest[aNode] =
+          nearestOfEdge(aNode, aNode + 1, myVEdgeSqrLengths[aNode], aDiffTol, thePoint);
       }
     }
+  }
 
-    // Step 3. Compute distances to faces.
-    // Assume myFacePntParams(i, j) =
-    // { Point(i, j); Point(i + 1, j); Point(i + 1, j + 1); Point(i, j + 1) }
-    //   Or
-    // { UEdge(i, j); VEdge(i + 1, j); UEdge(i, j + 1); VEdge(i, j) }
-    double aSqrDist01;
-    double aDiffDist;
-    bool   isOut;
-
-    for (int NoU = 1; NoU < myusample; NoU++)
+  // Step 3. Compute distances to faces.
+  // Assume Face(i, j) =
+  // { Point(i, j); Point(i + 1, j); Point(i + 1, j + 1); Point(i, j + 1) }
+  //   Or
+  // { UEdge(i, j); VEdge(i + 1, j); UEdge(i, j + 1); VEdge(i, j) }
+  // The projection is outside the face if it is not between two opposite edges.
+  const auto isOutside = [&](const int theEdge0, const int theEdge1) {
+    const double aSqrDist01 = myElementPoints[theEdge0].SquareDistance(myElementPoints[theEdge1]);
+    const double aDiffDist  = std::abs(mySqrDistances[theEdge0] - mySqrDistances[theEdge1]);
+    return aDiffDist >= aSqrDist01 - aDiffTol;
+  };
+  const auto aNearest = [&](const int theElement0, const int theElement1) {
+    return mySqrDistances[theElement0] < mySqrDistances[theElement1] ? theElement0 : theElement1;
+  };
+  for (int NoU = 1; NoU < myusample; NoU++)
+  {
+    for (int NoV = 1; NoV < myvsample; NoV++)
     {
-      for (int NoV = 1; NoV < myvsample; NoV++)
+      const int aNode = NoU * myStride + NoV;
+      const int aUE0  = myUEdgeNearest[aNode];
+      const int aUE1  = myUEdgeNearest[aNode + 1];
+      const int aVE0  = myVEdgeNearest[aNode];
+      const int aVE1  = myVEdgeNearest[aNode + myStride];
+      if (isOutside(aUE0, aUE1) || isOutside(aVE0, aVE1))
       {
-        const Extrema_POnSurfParams& aUE0 = myUEdgePntParams.Value(NoU, NoV);
-        const Extrema_POnSurfParams& aUE1 = myUEdgePntParams.Value(NoU, NoV + 1);
-        const Extrema_POnSurfParams& aVE0 = myVEdgePntParams.Value(NoU, NoV);
-        const Extrema_POnSurfParams& aVE1 = myVEdgePntParams.Value(NoU + 1, NoV);
-
-        aSqrDist01 = aUE0.Value().SquareDistance(aUE1.Value());
-        aDiffDist  = std::abs(aUE0.GetSqrDistance() - aUE1.GetSqrDistance());
-        isOut      = false;
-
-        if (aDiffDist >= aSqrDist01 - aDiffTol)
-        {
-          // The projection is outside the face.
-          isOut = true;
-        }
-        else
-        {
-          aSqrDist01 = aVE0.Value().SquareDistance(aVE1.Value());
-          aDiffDist  = std::abs(aVE0.GetSqrDistance() - aVE1.GetSqrDistance());
-
-          if (aDiffDist >= aSqrDist01 - aDiffTol)
-          {
-            // The projection is outside the face.
-            isOut = true;
-          }
-        }
-
-        if (isOut)
-        {
-          // Get the closest point on an edge.
-          const Extrema_POnSurfParams& aUEMin =
-            aUE0.GetSqrDistance() < aUE1.GetSqrDistance() ? aUE0 : aUE1;
-          const Extrema_POnSurfParams& aVEMin =
-            aVE0.GetSqrDistance() < aVE1.GetSqrDistance() ? aVE0 : aVE1;
-          const Extrema_POnSurfParams& aEMin =
-            aUEMin.GetSqrDistance() < aVEMin.GetSqrDistance() ? aUEMin : aVEMin;
-
-          myFacePntParams.SetValue(NoU, NoV, aEMin);
-        }
-        else
-        {
-          // Find closest point inside the face.
-          double aU[2];
-          double aV[2];
-          double aUPar;
-          double aVPar;
-
-          // Compute U parameter.
-          aUE0.Parameter(aU[0], aV[0]);
-          aUE1.Parameter(aU[1], aV[1]);
-          aUPar = 0.5 * (aU[0] + aU[1]);
-          // Compute V parameter.
-          aVE0.Parameter(aU[0], aV[0]);
-          aVE1.Parameter(aU[1], aV[1]);
-          aVPar = 0.5 * (aV[0] + aV[1]);
-
-          Extrema_POnSurfParams aParam(aUPar, aVPar, myS->Value(aUPar, aVPar));
-
-          aParam.SetElementType(Extrema_Face);
-          aParam.SetSqrDistance(thePoint.SquareDistance(aParam.Value()));
-          aParam.SetIndices(NoU, NoV);
-          myFacePntParams.SetValue(NoU, NoV, aParam);
-        }
+        // Get the closest point on an edge.
+        myFaceNearest[aNode] = aNearest(aNearest(aUE0, aUE1), aNearest(aVE0, aVE1));
+        continue;
       }
-    }
 
-    // Fill boundary with RealLast square distance.
-    for (int NoV = 0; NoV <= myvsample; NoV++)
-    {
-      myFacePntParams.ChangeValue(0, NoV).SetSqrDistance(RealLast());
-      myFacePntParams.ChangeValue(myusample, NoV).SetSqrDistance(RealLast());
-    }
-
-    for (int NoU = 1; NoU < myusample; NoU++)
-    {
-      myFacePntParams.ChangeValue(NoU, 0).SetSqrDistance(RealLast());
-      myFacePntParams.ChangeValue(NoU, myvsample).SetSqrDistance(RealLast());
+      // Find closest point inside the face.
+      const gp_XY aParams(0.5 * (myElementParams[aUE0].X() + myElementParams[aUE1].X()),
+                          0.5 * (myElementParams[aVE0].Y() + myElementParams[aVE1].Y()));
+      const int   aFace = aNode + 3 * myNbSlots;
+      setInnerPoint(aFace, aParams, thePoint);
+      myFaceNearest[aNode] = aFace;
     }
   }
 }
+
+//=================================================================================================
+
+bool Extrema_GenExtPS::isMinimumOfFace(const int theU, const int theV) const
+{
+  const int aFace    = theU * myStride + theV;
+  const int aNearest = myFaceNearest[aFace];
+  const int aKind    = aNearest / myNbSlots;
+  if (aKind == 3)
+  {
+    // The point is inside the face.
+    return true;
+  }
+
+  const int  aSlot       = aNearest % myNbSlots;
+  const int  aU          = aSlot / myStride;
+  const int  aV          = aSlot % myStride;
+  const bool isUBoundary = aU == 1 || aU == myusample;
+  const bool isVBoundary = aV == 1 || aV == myvsample;
+  const bool isNode      = aKind == 0;
+  if (isNode ? (isUBoundary && isVBoundary) : (aKind == 1 ? isVBoundary : isUBoundary))
+  {
+    // A boundary edge or a corner node.
+    return true;
+  }
+
+  // An element shared by several faces is a minimum if it is the nearest one for each of them;
+  // it is told once, by the last of these faces.
+  if (aKind == 1 || (isNode && isUBoundary))
+  {
+    return myFaceNearest[aFace - 1] == aNearest;
+  }
+  if (aKind == 2 || (isNode && isVBoundary))
+  {
+    return myFaceNearest[aFace - myStride] == aNearest;
+  }
+  return aSlot == aFace && myFaceNearest[aFace - 1] == aNearest
+         && myFaceNearest[aFace - myStride - 1] == aNearest
+         && myFaceNearest[aFace - myStride] == aNearest;
+}
+
+//=================================================================================================
 
 static double LengthOfIso(const Adaptor3d_Surface& theS,
                           const GeomAbs_IsoType    theIso,
@@ -930,14 +914,15 @@ void Extrema_GenExtPS::BuildTree()
   aFiller.Fill();
 }
 
-void Extrema_GenExtPS::FindSolution(const gp_Pnt& /*P*/, const Extrema_POnSurfParams& theParams)
+void Extrema_GenExtPS::FindSolution(const gp_XY& theParams)
 {
   math_Vector Tol(1, 2);
   Tol(1) = mytolu;
   Tol(2) = mytolv;
 
   math_Vector UV(1, 2);
-  theParams.Parameter(UV(1), UV(2));
+  UV(1) = theParams.X();
+  UV(2) = theParams.Y();
 
   math_Vector UVinf(1, 2), UVsup(1, 2);
   UVinf(1) = myumin;
@@ -977,102 +962,13 @@ void Extrema_GenExtPS::Perform(const gp_Pnt& P)
 
     if (myFlag == Extrema_ExtFlag_MIN || myFlag == Extrema_ExtFlag_MINMAX)
     {
-      Extrema_ElementType anElemType;
-      int                 iU;
-      int                 iV;
-      int                 iU2;
-      int                 iV2;
-      bool                isMin;
-      int                 i;
-
       for (NoU = 1; NoU < myusample; NoU++)
       {
         for (NoV = 1; NoV < myvsample; NoV++)
         {
-          const Extrema_POnSurfParams& aParam = myFacePntParams.Value(NoU, NoV);
-
-          isMin      = false;
-          anElemType = aParam.GetElementType();
-
-          if (anElemType == Extrema_Face)
+          if (isMinimumOfFace(NoU, NoV))
           {
-            isMin = true;
-          }
-          else
-          {
-            // Check if it is a boundary edge or corner vertex.
-            aParam.GetIndices(iU, iV);
-
-            if (anElemType == Extrema_UIsoEdge)
-            {
-              isMin = (iV == 1 || iV == myvsample);
-            }
-            else if (anElemType == Extrema_VIsoEdge)
-            {
-              isMin = (iU == 1 || iU == myusample);
-            }
-            else if (anElemType == Extrema_Node)
-            {
-              isMin = (iU == 1 || iU == myusample) && (iV == 1 || iV == myvsample);
-            }
-
-            if (!isMin)
-            {
-              // This is a middle element.
-              if (anElemType == Extrema_UIsoEdge
-                  || (anElemType == Extrema_Node && (iU == 1 || iU == myusample)))
-              {
-                // Check the down face.
-                const Extrema_POnSurfParams& aDownParam = myFacePntParams.Value(NoU, NoV - 1);
-
-                if (aDownParam.GetElementType() == anElemType)
-                {
-                  aDownParam.GetIndices(iU2, iV2);
-                  isMin = (iU == iU2 && iV == iV2);
-                }
-              }
-              else if (anElemType == Extrema_VIsoEdge
-                       || (anElemType == Extrema_Node && (iV == 1 || iV == myvsample)))
-              {
-                // Check the right face.
-                const Extrema_POnSurfParams& aRightParam = myFacePntParams.Value(NoU - 1, NoV);
-
-                if (aRightParam.GetElementType() == anElemType)
-                {
-                  aRightParam.GetIndices(iU2, iV2);
-                  isMin = (iU == iU2 && iV == iV2);
-                }
-              }
-              else if (iU == NoU && iV == NoV)
-              {
-                // Check the lower-left node. For this purpose it is necessary
-                // to check lower-left, lower and left faces.
-                isMin = true;
-
-                const Extrema_POnSurfParams* anOtherParam[3] = {
-                  &myFacePntParams.Value(NoU, NoV - 1),     // Down
-                  &myFacePntParams.Value(NoU - 1, NoV - 1), // Lower-left
-                  &myFacePntParams.Value(NoU - 1, NoV)};    // Left
-
-                for (i = 0; i < 3 && isMin; i++)
-                {
-                  if (anOtherParam[i]->GetElementType() == Extrema_Node)
-                  {
-                    anOtherParam[i]->GetIndices(iU2, iV2);
-                    isMin = (iU == iU2 && iV == iV2);
-                  }
-                  else
-                  {
-                    isMin = false;
-                  }
-                }
-              }
-            }
-          }
-
-          if (isMin)
-          {
-            FindSolution(P, aParam);
+            FindSolution(myElementParams[myFaceNearest[NoU * myStride + NoV]]);
           }
         }
       }
@@ -1080,31 +976,20 @@ void Extrema_GenExtPS::Perform(const gp_Pnt& P)
 
     if (myFlag == Extrema_ExtFlag_MAX || myFlag == Extrema_ExtFlag_MINMAX)
     {
-      double Dist;
-
       for (NoU = 1; NoU <= myusample; NoU++)
       {
         for (NoV = 1; NoV <= myvsample; NoV++)
         {
-          const Extrema_POnSurfParams& aParamMain = myPoints.Value(NoU, NoV);
-          const Extrema_POnSurfParams& aParam1    = myPoints.Value(NoU - 1, NoV - 1);
-          const Extrema_POnSurfParams& aParam2    = myPoints.Value(NoU - 1, NoV);
-          const Extrema_POnSurfParams& aParam3    = myPoints.Value(NoU - 1, NoV + 1);
-          const Extrema_POnSurfParams& aParam4    = myPoints.Value(NoU, NoV - 1);
-          const Extrema_POnSurfParams& aParam5    = myPoints.Value(NoU, NoV + 1);
-          const Extrema_POnSurfParams& aParam6    = myPoints.Value(NoU + 1, NoV - 1);
-          const Extrema_POnSurfParams& aParam7    = myPoints.Value(NoU + 1, NoV);
-          const Extrema_POnSurfParams& aParam8    = myPoints.Value(NoU + 1, NoV + 1);
-
-          Dist = aParamMain.GetSqrDistance();
-
-          if ((aParam1.GetSqrDistance() <= Dist) && (aParam2.GetSqrDistance() <= Dist)
-              && (aParam3.GetSqrDistance() <= Dist) && (aParam4.GetSqrDistance() <= Dist)
-              && (aParam5.GetSqrDistance() <= Dist) && (aParam6.GetSqrDistance() <= Dist)
-              && (aParam7.GetSqrDistance() <= Dist) && (aParam8.GetSqrDistance() <= Dist))
+          const int     aNode     = NoU * myStride + NoV;
+          const double* aSqrDists = &mySqrDistances[aNode];
+          const double  Dist      = aSqrDists[0];
+          if (aSqrDists[-myStride - 1] <= Dist && aSqrDists[-myStride] <= Dist
+              && aSqrDists[-myStride + 1] <= Dist && aSqrDists[-1] <= Dist && aSqrDists[1] <= Dist
+              && aSqrDists[myStride - 1] <= Dist && aSqrDists[myStride] <= Dist
+              && aSqrDists[myStride + 1] <= Dist)
           {
             // Find maximum.
-            FindSolution(P, myPoints.Value(NoU, NoV));
+            FindSolution(myElementParams[aNode]);
           }
         }
       }
@@ -1121,14 +1006,8 @@ void Extrema_GenExtPS::Perform(const gp_Pnt& P)
       aSelector.DefineCheckPoint(P);
       mySphereUBTree->Select(aSelector);
       // TODO: check if no solution in binary tree
-      Bnd_Sphere&           aSph = aSelector.Sphere();
-      double                aU   = myUParams->Value(aSph.U());
-      double                aV   = myVParams->Value(aSph.V());
-      Extrema_POnSurfParams aParams(aU, aV, myS->Value(aU, aV));
-
-      aParams.SetSqrDistance(P.SquareDistance(aParams.Value()));
-      aParams.SetIndices(aSph.U(), aSph.V());
-      FindSolution(P, aParams);
+      Bnd_Sphere& aSph = aSelector.Sphere();
+      FindSolution(gp_XY(myUParams->Value(aSph.U()), myVParams->Value(aSph.V())));
     }
     if (myFlag == Extrema_ExtFlag_MAX || myFlag == Extrema_ExtFlag_MINMAX)
     {
@@ -1138,14 +1017,8 @@ void Extrema_GenExtPS::Perform(const gp_Pnt& P)
       aSelector.DefineCheckPoint(P);
       mySphereUBTree->Select(aSelector);
       // TODO: check if no solution in binary tree
-      Bnd_Sphere&           aSph = aSelector.Sphere();
-      double                aU   = myUParams->Value(aSph.U());
-      double                aV   = myVParams->Value(aSph.V());
-      Extrema_POnSurfParams aParams(aU, aV, myS->Value(aU, aV));
-      aParams.SetSqrDistance(P.SquareDistance(aParams.Value()));
-      aParams.SetIndices(aSph.U(), aSph.V());
-
-      FindSolution(P, aParams);
+      Bnd_Sphere& aSph = aSelector.Sphere();
+      FindSolution(gp_XY(myUParams->Value(aSph.U()), myVParams->Value(aSph.V())));
     }
   }
 }

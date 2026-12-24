@@ -20,13 +20,15 @@
 #include <Bnd_Sphere.hxx>
 #include <NCollection_Array1.hxx>
 #include <NCollection_HArray1.hxx>
-#include <Extrema_POnSurfParams.hxx>
-#include <NCollection_Array2.hxx>
 #include <NCollection_UBTreeFiller.hxx>
 #include <NCollection_Handle.hxx>
 #include <Extrema_FuncPSNorm.hxx>
 #include <Extrema_ExtFlag.hxx>
 #include <Extrema_ExtAlgo.hxx>
+#include <gp_Pnt.hxx>
+#include <gp_XY.hxx>
+
+#include <vector>
 
 class Adaptor3d_Surface;
 
@@ -130,7 +132,8 @@ public:
 private:
   Standard_EXPORT void BuildTree();
 
-  Standard_EXPORT void FindSolution(const gp_Pnt& P, const Extrema_POnSurfParams& theParams);
+  //! Solves for an extremum from the parameters of a point of the grid.
+  Standard_EXPORT void FindSolution(const gp_XY& theParams);
 
   //! Selection of points to build grid, depending on the type of surface
   Standard_EXPORT void GetGridPoints(const Adaptor3d_Surface& theSurf);
@@ -138,13 +141,23 @@ private:
   //! Creation of grid of parametric points
   Standard_EXPORT void BuildGrid(const gp_Pnt& thePoint);
 
-  //! Compute new edge parameters.
-  Standard_EXPORT const Extrema_POnSurfParams& ComputeEdgeParameters(
-    const bool                   IsUEdge,
-    const Extrema_POnSurfParams& theParam0,
-    const Extrema_POnSurfParams& theParam1,
-    const gp_Pnt&                thePoints,
-    const double                 theDiffTol);
+  //! Computes the nodes of the grid and all that does not depend on the projected point.
+  void buildNodes();
+
+  //! Returns the element nearest to the point of an edge between two neighbour nodes: a node, or
+  //! the edge itself, whose inner point is then computed.
+  int nearestOfEdge(const int     theNode0,
+                    const int     theNode1,
+                    const double  theSqrLength,
+                    const double  theDiffTol,
+                    const gp_Pnt& thePoint);
+
+  //! Stores the inner point of an edge or of a face.
+  void setInnerPoint(const int theElement, const gp_XY& theParams, const gp_Pnt& thePoint);
+
+  //! Returns true if the element nearest to the point on the face of the grid is a minimum to be
+  //! solved from this face.
+  bool isMinimumOfFace(const int theU, const int theV) const;
 
 private:
   // disallow copies
@@ -163,7 +176,6 @@ private:
   double mytolu;
   double mytolv;
 
-  NCollection_Array2<Extrema_POnSurfParams>               myPoints;
   NCollection_Handle<NCollection_UBTree<int, Bnd_Sphere>> mySphereUBTree;
   occ::handle<NCollection_HArray1<Bnd_Sphere>>            mySphereArray;
   Extrema_FuncPSNorm                                      myF;
@@ -172,10 +184,24 @@ private:
   Extrema_ExtAlgo                                         myAlgo;
   occ::handle<NCollection_HArray1<double>>                myUParams;
   occ::handle<NCollection_HArray1<double>>                myVParams;
-  NCollection_Array2<Extrema_POnSurfParams>               myFacePntParams;
-  NCollection_Array2<Extrema_POnSurfParams>               myUEdgePntParams;
-  NCollection_Array2<Extrema_POnSurfParams>               myVEdgePntParams;
-  Extrema_POnSurfParams                                   myGridParam;
+
+  // The grid is recounted for every projected point, so what is read for each cell is kept apart
+  // and small. An element of the grid is told by one number: the slot of the node (i, j), that is
+  // i * myStride + j, for a node; plus myNbSlots for the edge from (i, j) to (i + 1, j); plus
+  // 2 * myNbSlots for the edge from (i, j) to (i, j + 1); plus 3 * myNbSlots for the face from
+  // (i, j) to (i + 1, j + 1). The inner points of edges and faces are written only where the
+  // nearest point is not a node.
+  static constexpr int THE_NO_ELEMENT = -1;
+  int                  myStride       = 0;
+  int                  myNbSlots      = 0;
+  std::vector<double>  mySqrDistances;    //!< from the projected point, by element
+  std::vector<gp_Pnt>  myElementPoints;   //!< by element
+  std::vector<gp_XY>   myElementParams;   //!< by element
+  std::vector<double>  myUEdgeSqrLengths; //!< by slot
+  std::vector<double>  myVEdgeSqrLengths; //!< by slot
+  std::vector<int>     myUEdgeNearest;    //!< element nearest to the point, by slot
+  std::vector<int>     myVEdgeNearest;    //!< element nearest to the point, by slot
+  std::vector<int>     myFaceNearest;     //!< element nearest to the point, by slot
 };
 
 #endif // _Extrema_GenExtPS_HeaderFile

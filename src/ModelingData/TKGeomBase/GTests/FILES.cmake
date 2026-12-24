@@ -55,4 +55,5 @@ set(OCCT_TKGeomBase_GTests_FILES
   GeomLProp_CLProps2d_Test.cxx
   GeomLProp_CurAndInf2d_Test.cxx
   LProp_CurAndInf_Test.cxx
+  Extrema_GenExtPS_Test.cxx
 )
