@@ -28,6 +28,7 @@
 #include <Interface_FileReaderData.hxx>
 #include <Standard_CString.hxx>
 #include <Interface_ParamType.hxx>
+#include <Message_ProgressRange.hxx>
 #include <NCollection_Sequence.hxx>
 #include <StepData_Logical.hxx>
 class Interface_Check;
@@ -431,7 +432,11 @@ public:
   //! If <withmap> is given False, the basic exploration algorithm
   //! is activated, otherwise a map is used as far as it is possible
   //! this option can be used only to test this algorithm
-  Standard_EXPORT void SetEntityNumbers(const bool withmap = true);
+  //! Returns False when a break of theProgress stopped it: the
+  //! references are then resolved in part
+  Standard_EXPORT bool SetEntityNumbers(
+    const bool                   withmap     = true,
+    const Message_ProgressRange& theProgress = Message_ProgressRange());
 
   //! determine first suitable record of Header
   //! works as FindNextRecord, but treats only Header records

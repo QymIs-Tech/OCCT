@@ -46,8 +46,9 @@ Interface_HGraph::Interface_HGraph(const occ::handle<Interface_InterfaceModel>& 
 }
 
 Interface_HGraph::Interface_HGraph(const occ::handle<Interface_InterfaceModel>& amodel,
-                                   const bool                                   theModeStat)
-    : thegraph(amodel, theModeStat)
+                                   const bool                                   theModeStat,
+                                   const Message_ProgressRange&                 theProgress)
+    : thegraph(amodel, theModeStat, theProgress)
 {
 }
 

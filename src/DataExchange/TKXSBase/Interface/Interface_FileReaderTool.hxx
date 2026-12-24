@@ -26,6 +26,7 @@
 #include <NCollection_Array1.hxx>
 #include <NCollection_DataMap.hxx>
 #include <NCollection_HArray1.hxx>
+#include <Message_ProgressRange.hxx>
 
 #include <vector>
 class Interface_Protocol;
@@ -103,8 +104,10 @@ public:
   //! Fills records with empty entities; once done, each entity can
   //! ask the FileReaderTool for any entity referenced through an
   //! identifier. Calls Recognize which is specific to each specific
-  //! type of FileReaderTool
-  Standard_EXPORT void SetEntities();
+  //! type of FileReaderTool.
+  //! Returns False when a break of theProgress stopped it
+  Standard_EXPORT bool SetEntities(
+    const Message_ProgressRange& theProgress = Message_ProgressRange());
 
   //! Recognizes a record, given its number. Specific to each
   //! Interface; called by SetEntities. It can call the basic method
@@ -154,7 +157,11 @@ public:
   //! It Can raise any error which can occur during a load
   //! operation, unless Error Handling is set.
   //! This method can also be redefined if judged necessary.
-  Standard_EXPORT void LoadModel(const occ::handle<Interface_InterfaceModel>& amodel);
+  //! Returns False when a break of theProgress stopped it: the
+  //! model then holds a part of the entities
+  Standard_EXPORT bool LoadModel(
+    const occ::handle<Interface_InterfaceModel>& amodel,
+    const Message_ProgressRange&                 theProgress = Message_ProgressRange());
 
   //! Reads, Fills and Returns one Entity read from a Record of the
   //! FileReaderData. This Method manages also case of Fail or
@@ -210,8 +217,8 @@ protected:
 private:
   //! Analyses the records in parallel before they are loaded in their order. A record whose
   //! analysis raised an exception is left to be analysed again by LoadedEntity, under its own
-  //! recovery.
-  void analyseRecords();
+  //! recovery. False when a break of theProgress stopped it.
+  bool analyseRecords(const Message_ProgressRange& theProgress);
 
 private:
   //! What the parallel analysis left of one record.

@@ -107,9 +107,13 @@ public:
   //! Zero for a Model which complies with the Controller
   Standard_EXPORT virtual IFSelect_ReturnStatus ReadFile(const char* const filename);
 
-  //! Loads a file from stream and returns the read status
-  Standard_EXPORT virtual IFSelect_ReturnStatus ReadStream(const char* const theName,
-                                                           std::istream&     theIStream);
+  //! Loads a file from stream and returns the read status.
+  //! A break of theProgress gives IFSelect_RetStop, and nothing of this stream is kept: the model
+  //! read before it stays when its text was being read, and there is no model when its graph was.
+  Standard_EXPORT virtual IFSelect_ReturnStatus ReadStream(
+    const char* const            theName,
+    std::istream&                theIStream,
+    const Message_ProgressRange& theProgress = Message_ProgressRange());
 
   //! Returns the model. It can then be consulted (header, product)
   Standard_EXPORT occ::handle<Interface_InterfaceModel> Model() const;

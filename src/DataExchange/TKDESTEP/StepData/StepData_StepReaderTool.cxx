@@ -70,16 +70,17 @@ bool StepData_StepReaderTool::Recognize(const int                        num,
 //=================================================================================================
 
 // Prepare the reader tool with a file recognizer and optimization flag
-void StepData_StepReaderTool::Prepare(const occ::handle<StepData_FileRecognizer>& reco,
-                                      const bool                                  optim)
+bool StepData_StepReaderTool::Prepare(const occ::handle<StepData_FileRecognizer>& reco,
+                                      const bool                                  optim,
+                                      const Message_ProgressRange&                theProgress)
 {
-  thereco = reco; // Store the recognizer for later use
-  Prepare(optim); // Continue with standard preparation
+  thereco = reco;                     // Store the recognizer for later use
+  return Prepare(optim, theProgress); // Continue with standard preparation
 }
 
 //=================================================================================================
 
-void StepData_StepReaderTool::Prepare(const bool optim)
+bool StepData_StepReaderTool::Prepare(const bool optim, const Message_ProgressRange& theProgress)
 {
   // SetEntityNumbers has been moved to ReaderData side, because of many accesses
   // Check if error handling is enabled to decide on exception handling strategy
@@ -90,8 +91,7 @@ void StepData_StepReaderTool::Prepare(const bool optim)
     try
     {
       OCC_CATCH_SIGNALS
-      stepdat->SetEntityNumbers(optim);
-      SetEntities();
+      return stepdat->SetEntityNumbers(optim, theProgress) && SetEntities(theProgress);
     }
     catch (Standard_Failure const& anException)
     {
@@ -100,12 +100,9 @@ void StepData_StepReaderTool::Prepare(const bool optim)
       sout << anException.what();
       sout << "\n Now, trying to continue, but with presomption of failure\n";
     }
+    return true;
   }
-  else
-  {
-    stepdat->SetEntityNumbers(optim);
-    SetEntities();
-  }
+  return stepdat->SetEntityNumbers(optim, theProgress) && SetEntities(theProgress);
 }
 
 // ....            Header Management: Preparation, reading            .... //

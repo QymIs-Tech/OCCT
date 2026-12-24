@@ -22,6 +22,7 @@
 #include <Interface_Graph.hxx>
 #include <Interface_HGraph.hxx>
 #include <Message_ProgressIndicator.hxx>
+#include <STEPCAFControl_Reader.hxx>
 #include <STEPControl_Reader.hxx>
 #include <STEPControl_Writer.hxx>
 #include <StepBasic_ProductDefinition.hxx>
@@ -29,9 +30,12 @@
 #include <StepGeom_CartesianPoint.hxx>
 #include <StepRepr_NextAssemblyUsageOccurrence.hxx>
 #include <TCollection_HAsciiString.hxx>
+#include <TDocStd_Document.hxx>
 #include <TopExp.hxx>
 #include <TopoDS.hxx>
 #include <Transfer_TransientProcess.hxx>
+#include <XCAFDoc_DocumentTool.hxx>
+#include <XCAFDoc_ShapeTool.hxx>
 #include <XSControl_TransferReader.hxx>
 #include <XSControl_WorkSession.hxx>
 #include <gp_Ax2.hxx>
@@ -104,11 +108,51 @@ public:
 
   bool UserBreak() override { return myLeft.fetch_sub(1) <= 0; }
 
+  //! Whether it said to stop.
+  bool HasStopped() const { return myLeft < 0; }
+
   void Show(const Message_ProgressScope&, const bool) override {}
 
 private:
   std::atomic<int> myLeft;
 };
+
+//! Counts how many times it was asked and never stops.
+class CountAsks : public Message_ProgressIndicator
+{
+public:
+  bool UserBreak() override
+  {
+    ++myCount;
+    return false;
+  }
+
+  void Show(const Message_ProgressScope&, const bool) override {}
+
+  int Count() const { return myCount; }
+
+private:
+  std::atomic<int> myCount{0};
+};
+
+//! A file of theNb points, their names long enough for 160000 of them to be read by parts.
+std::string pointsFile(const int theNb)
+{
+  std::string aText = THE_HEAD;
+  for (int anIndex = 1; anIndex <= theNb; ++anIndex)
+  {
+    aText += pointRecord(anIndex, "a name to make the text a long one");
+  }
+  return aText + THE_TAIL;
+}
+
+//! A document for the parts of a file.
+occ::handle<TDocStd_Document> partsDocument()
+{
+  const occ::handle<TDocStd_Document> aDocument = new TDocStd_Document("BinXCAF");
+  XCAFDoc_DocumentTool::Set(aDocument->Main());
+  return aDocument;
+}
 } // namespace
 
 TEST(STEPControl_ParallelReadTest, ManySolidsComeInTheirOrderEachItself)
@@ -288,5 +332,94 @@ TEST(STEPControl_ParallelReadTest, EveryFailedCheckKeepsItsWords)
       ++aNbTold;
     }
     EXPECT_EQ(aNbTold, aNb / 5);
+  }
+}
+
+// Every stage of a long reading asks whether to stop at least once for its portion: the text by the
+// megabyte, the records, their references and entities, the graph and the checks by 4096.
+TEST(STEPControl_ParallelReadTest, ALongReadingAsksWhetherToStopInEveryStage)
+{
+  constexpr int     THE_NB = 160000;
+  const std::string aText  = pointsFile(THE_NB);
+  ASSERT_GT(aText.size(), size_t(8) << 20);
+
+  STEPControl_Reader           aReader;
+  std::istringstream           aStream(aText);
+  const occ::handle<CountAsks> aCount = new CountAsks;
+  ASSERT_EQ(aReader.ReadStream("points", aStream, aCount->Start()), IFSelect_RetDone);
+  EXPECT_EQ(aReader.Model()->NbEntities(), THE_NB);
+
+  // the records set, numbered, referred, recognised, analysed, loaded; the graph; the checks: each
+  // asks for its 40 portions, the rest are of the text and the marks of progress.
+  // Half the asks of one stage below the whole count, so a stage that asks nothing is seen.
+  constexpr int THE_NB_ASKS       = 514;
+  constexpr int THE_NB_OF_A_STAGE = THE_NB / 4096 + 1;
+  EXPECT_GE(aCount->Count(), THE_NB_ASKS - THE_NB_OF_A_STAGE / 2);
+}
+
+// A reading stopped at any moment says so and keeps nothing, and the next one of the same reader
+// gives the whole file.
+TEST(STEPControl_ParallelReadTest, AReadingStoppedAnywhereKeepsNothingAndTheNextIsWhole)
+{
+  for (const int aNb : {5000, 160000})
+  {
+    const std::string            aText  = pointsFile(aNb);
+    const occ::handle<CountAsks> aCount = new CountAsks;
+    {
+      STEPControl_Reader aReader;
+      std::istringstream aStream(aText);
+      ASSERT_EQ(aReader.ReadStream("points", aStream, aCount->Start()), IFSelect_RetDone);
+    }
+    const int aNbAsks = aCount->Count();
+    ASSERT_GT(aNbAsks, 5);
+    for (int aStep = 0; aStep <= 20; ++aStep)
+    {
+      const int anAfter = (aNbAsks - 1) * aStep / 20;
+      SCOPED_TRACE(std::to_string(aNb) + " points, stopped after " + std::to_string(anAfter));
+      STEPControl_Reader           aReader;
+      std::istringstream           aStream(aText);
+      const occ::handle<StopAfter> aStop   = new StopAfter(anAfter);
+      const IFSelect_ReturnStatus  aStatus = aReader.ReadStream("points", aStream, aStop->Start());
+      ASSERT_TRUE(aStop->HasStopped());
+      EXPECT_EQ(aStatus, IFSelect_RetStop);
+      EXPECT_TRUE(aReader.Model().IsNull() || aReader.Model()->NbEntities() == 0);
+
+      const occ::handle<StepData_StepModel> aModel = readText(aReader, aText);
+      ASSERT_FALSE(aModel.IsNull());
+      EXPECT_EQ(aModel->NbEntities(), aNb);
+      EXPECT_EQ(aModel->GlobalCheck()->NbFails(), 0);
+    }
+  }
+}
+
+// A file brought into a document and stopped at any moment, the names and the colours included, is
+// not said to have come.
+TEST(STEPControl_ParallelReadTest, ADocumentStoppedAnywhereIsNotSaidToHaveCome)
+{
+  constexpr int                THE_NB = 12;
+  const std::string            aText  = boxesFile(THE_NB);
+  const occ::handle<CountAsks> aCount = new CountAsks;
+  {
+    STEPCAFControl_Reader aReader;
+    std::istringstream    aStream(aText);
+    ASSERT_EQ(aReader.ReadStream("boxes", aStream), IFSelect_RetDone);
+    const occ::handle<TDocStd_Document> aDocument = partsDocument();
+    ASSERT_TRUE(aReader.Transfer(aDocument, aCount->Start()));
+    NCollection_Sequence<TDF_Label> aParts;
+    XCAFDoc_DocumentTool::ShapeTool(aDocument->Main())->GetFreeShapes(aParts);
+    EXPECT_EQ(aParts.Length(), THE_NB);
+  }
+  const int aNbAsks = aCount->Count();
+  ASSERT_GT(aNbAsks, THE_NB);
+  for (int aStep = 0; aStep <= 40; ++aStep)
+  {
+    const int             anAfter = (aNbAsks - 1) * aStep / 40;
+    STEPCAFControl_Reader aReader;
+    std::istringstream    aStream(aText);
+    ASSERT_EQ(aReader.ReadStream("boxes", aStream), IFSelect_RetDone);
+    const occ::handle<StopAfter> aStop = new StopAfter(anAfter);
+    // the solids are made side by side: the last of the asks may not come
+    const bool hasCome = aReader.Transfer(partsDocument(), aStop->Start());
+    EXPECT_EQ(hasCome, !aStop->HasStopped()) << "after " << anAfter;
   }
 }

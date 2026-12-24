@@ -55,9 +55,12 @@ public:
                                    const occ::handle<Interface_GTool>&          gtool,
                                    const bool theModeStats = true);
 
-  //! Same a above, but works with the GTool in the model
-  Standard_EXPORT Interface_HGraph(const occ::handle<Interface_InterfaceModel>& amodel,
-                                   const bool theModeStats = true);
+  //! Same a above, but works with the GTool in the model.
+  //! A break of theProgress leaves the graph unfinished: it is then only to be let go of
+  Standard_EXPORT Interface_HGraph(
+    const occ::handle<Interface_InterfaceModel>& amodel,
+    const bool                                   theModeStats = true,
+    const Message_ProgressRange&                 theProgress  = Message_ProgressRange());
 
   //! Returns the Graph contained in <me>, for Read Only Operations
   //! Remark that it is returns as "const &"

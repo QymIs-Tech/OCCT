@@ -99,6 +99,8 @@ public:
 
   //! Clears the entities; uses the general service WhenDelete, in
   //! addition to the standard Memory Manager; can be redefined
+  //! The entities are let go of side by side: millions of them by one
+  //! thread hold a stopped reading up
   Standard_EXPORT virtual void ClearEntities();
 
   //! Erases information about labels, if any : specific to each

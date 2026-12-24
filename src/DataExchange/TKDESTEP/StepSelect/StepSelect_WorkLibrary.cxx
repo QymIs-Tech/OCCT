@@ -67,15 +67,19 @@ int StepSelect_WorkLibrary::ReadFile(const char* const                      name
 int StepSelect_WorkLibrary::ReadStream(const char* const                      theName,
                                        std::istream&                          theIStream,
                                        occ::handle<Interface_InterfaceModel>& model,
-                                       const occ::handle<Interface_Protocol>& protocol) const
+                                       const occ::handle<Interface_Protocol>& protocol,
+                                       const Message_ProgressRange&           theProgress) const
 {
   DeclareAndCast(StepData_Protocol, stepro, protocol);
   if (stepro.IsNull())
   {
     return 1;
   }
-  int aStatus =
-    StepFile_Read(theName, &theIStream, occ::down_cast<StepData_StepModel>(model), stepro);
+  int aStatus = StepFile_Read(theName,
+                              &theIStream,
+                              occ::down_cast<StepData_StepModel>(model),
+                              stepro,
+                              theProgress);
   return aStatus;
 }
 

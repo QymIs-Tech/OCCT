@@ -103,9 +103,13 @@ public:
   //! Loads a file from stream and returns the read status.
   //! @param[in] theName  auxiliary stream name
   //! @param[in] theIStream  stream to read from
-  //! @return read status
-  Standard_EXPORT IFSelect_ReturnStatus ReadStream(const char* const theName,
-                                                   std::istream&     theIStream);
+  //! @param[in] theProgress  asked while the file is read
+  //! @return read status, IFSelect_RetStop on a break of theProgress: nothing of this
+  //!         stream is then kept
+  Standard_EXPORT IFSelect_ReturnStatus
+    ReadStream(const char* const            theName,
+               std::istream&                theIStream,
+               const Message_ProgressRange& theProgress = Message_ProgressRange());
 
   //! Returns number of roots recognized for transfer
   //! Shortcut for Reader().NbRootsForTransfer()
@@ -299,19 +303,23 @@ protected:
     const Message_ProgressRange&         theProgress = Message_ProgressRange());
 
   //! Reads style assignments from STEP model and sets
-  //! corresponding color assignments in the DECAF document
+  //! corresponding color assignments in the DECAF document.
+  //! Returns false when a break of theProgress stopped it
   Standard_EXPORT bool ReadColors(
     const occ::handle<XSControl_WorkSession>& WS,
     const occ::handle<TDocStd_Document>&      doc,
-    const StepData_Factors&                   theLocalFactors = StepData_Factors()) const;
+    const StepData_Factors&                   theLocalFactors = StepData_Factors(),
+    const Message_ProgressRange&              theProgress     = Message_ProgressRange()) const;
 
   //! Reads names of parts defined in the STEP model and
-  //! assigns them to corresponding labels in the DECAF document
+  //! assigns them to corresponding labels in the DECAF document.
+  //! Returns false when a break of theProgress stopped it
   Standard_EXPORT bool ReadNames(
     const occ::handle<XSControl_WorkSession>&                          WS,
     const occ::handle<TDocStd_Document>&                               doc,
     const NCollection_DataMap<occ::handle<StepBasic_ProductDefinition>,
-                              occ::handle<STEPCAFControl_ExternFile>>& PDFileMap) const;
+                              occ::handle<STEPCAFControl_ExternFile>>& PDFileMap,
+    const Message_ProgressRange& theProgress = Message_ProgressRange()) const;
 
   //! Reads validation properties assigned to shapes in the STEP
   //! model and assigns them to corresponding labels in the DECAF

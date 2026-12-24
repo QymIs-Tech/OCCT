@@ -22,6 +22,7 @@
 #include <Standard_Handle.hxx>
 
 #include <Interface_ShareTool.hxx>
+#include <Message_ProgressRange.hxx>
 #include <Standard_Integer.hxx>
 class Interface_GTool;
 class Interface_InterfaceModel;
@@ -105,7 +106,9 @@ public:
 
   //! Returns list of integrity constraints errors (semantic)
   //! (note that GlobalCheck is not in this list)
-  Standard_EXPORT Interface_CheckIterator VerifyCheckList();
+  //! A break of theProgress leaves the list unfinished
+  Standard_EXPORT Interface_CheckIterator
+    VerifyCheckList(const Message_ProgressRange& theProgress = Message_ProgressRange());
 
   //! Returns list of Corrections (includes GlobalCheck if corrected)
   Standard_EXPORT Interface_CheckIterator WarningCheckList();
@@ -118,8 +121,10 @@ public:
 private:
   //! Checks the entities of the model in parallel and adds the checks that speak to theChecks.
   //! Answers False, with nothing added, when a check raised an exception: the model is then to be
-  //! checked in its order, under the recovery of every entity.
-  bool verifyInParallel(Interface_CheckIterator& theChecks) const;
+  //! checked in its order, under the recovery of every entity. A break of theProgress adds nothing
+  //! and answers True: there is nothing more to check.
+  bool verifyInParallel(Interface_CheckIterator&     theChecks,
+                        const Message_ProgressRange& theProgress) const;
 
 private:
   occ::handle<Interface_GTool> thegtool;

@@ -17,6 +17,7 @@
 #ifndef StepFile_Read_HeaderFile
 #define StepFile_Read_HeaderFile
 
+#include <Message_ProgressRange.hxx>
 #include <Standard_CString.hxx>
 #include <Standard_Type.hxx>
 
@@ -35,10 +36,14 @@ void StepFile_Interrupt(const char* theErrorMessage, const bool theIsFail = true
 //! @param theIStream - pointer to stream to read; if null, file theName will be opened
 //! @param theModel - STEP model
 //! @param theProtocol - STEP protocol object
-//! @return 0 on success, -1 if stream fails, 1 in case of parsing error
-Standard_EXPORT int StepFile_Read(const char*                            theName,
-                                  std::istream*                          theIStream,
-                                  const occ::handle<StepData_StepModel>& theModel,
-                                  const occ::handle<StepData_Protocol>&  theProtocol);
+//! @param theProgress - asked while the text, its records and entities are read; its break stops
+//! the reading, and the model is left empty
+//! @return 0 on success, -1 if stream fails, 1 in case of parsing error, 2 when stopped
+Standard_EXPORT int StepFile_Read(
+  const char*                            theName,
+  std::istream*                          theIStream,
+  const occ::handle<StepData_StepModel>& theModel,
+  const occ::handle<StepData_Protocol>&  theProtocol,
+  const Message_ProgressRange&           theProgress = Message_ProgressRange());
 
 #endif

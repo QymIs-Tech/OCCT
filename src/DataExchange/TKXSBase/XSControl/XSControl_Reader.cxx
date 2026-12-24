@@ -112,10 +112,11 @@ IFSelect_ReturnStatus XSControl_Reader::ReadFile(const char* const filename)
 
 //=================================================================================================
 
-IFSelect_ReturnStatus XSControl_Reader::ReadStream(const char* const theName,
-                                                   std::istream&     theIStream)
+IFSelect_ReturnStatus XSControl_Reader::ReadStream(const char* const            theName,
+                                                   std::istream&                theIStream,
+                                                   const Message_ProgressRange& theProgress)
 {
-  IFSelect_ReturnStatus stat = thesession->ReadStream(theName, theIStream);
+  IFSelect_ReturnStatus stat = thesession->ReadStream(theName, theIStream, theProgress);
   thesession->InitTransferReader(4);
   return stat;
 }

@@ -46,7 +46,6 @@
 #include <atomic>
 #include <cstdio>
 #include <istream>
-#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -88,12 +87,30 @@ constexpr size_t THE_LEAST_PART = size_t(4) << 20;
 constexpr std::string_view THE_PART_HEAD = "ISO-10303-21;HEADER;ENDSEC;DATA;\n";
 constexpr std::string_view THE_PART_TAIL = "\nENDSEC;END-ISO-10303-21;\n";
 
-//! Texts read one after another as one stream, where they lie.
+//! What is taken between two asks whether to stop from a stream whose length is known, bytes: a
+//! tenth of a second of a disk of 160 MB/s. A stream that cannot tell its length is taken by
+//! THE_TEXT_PIECE.
+constexpr size_t THE_STREAM_PIECE = size_t(16) << 20;
+
+//! What is parsed, or looked through for the cuts, between two asks whether to stop, bytes: a
+//! quarter of the least part.
+constexpr size_t THE_TEXT_PIECE = size_t(1) << 20;
+
+//! How many records are gone through between two asks whether to stop.
+constexpr int THE_ASK_EVERY = 4096;
+
+//! What StepFile_Read returns when it was stopped.
+constexpr int THE_STOPPED = 2;
+
+//! Texts read one after another as one stream, where they lie. A break of the progress ends the
+//! stream: whoever parses it asks the progress once more, for the end is then no end of the file.
 class TextsBuffer : public std::streambuf
 {
 public:
-  TextsBuffer(const std::array<std::string_view, 3>& theTexts)
-      : myTexts(theTexts)
+  TextsBuffer(const std::array<std::string_view, 3>& theTexts,
+              const Message_ProgressRange&           theProgress)
+      : myTexts(theTexts),
+        myProgress(theProgress)
   {
   }
 
@@ -102,31 +119,42 @@ protected:
   {
     while (gptr() == egptr())
     {
-      if (myNext == myTexts.size())
+      if (myNext == myTexts.size() || myProgress.UserBreak())
       {
         return traits_type::eof();
       }
-      const std::string_view aText  = myTexts[myNext++];
-      char*                  aFirst = const_cast<char*>(aText.data());
-      setg(aFirst, aFirst, aFirst + aText.size());
+      std::string_view& aText  = myTexts[myNext];
+      const size_t      aPiece = std::min(aText.size(), THE_TEXT_PIECE);
+      char*             aFirst = const_cast<char*>(aText.data());
+      setg(aFirst, aFirst, aFirst + aPiece);
+      aText.remove_prefix(aPiece);
+      if (aText.empty())
+      {
+        ++myNext;
+      }
     }
     return traits_type::to_int_type(*gptr());
   }
 
 private:
-  std::array<std::string_view, 3> myTexts;
+  std::array<std::string_view, 3> myTexts; //!< what of each text is not handed out yet
+  const Message_ProgressRange&    myProgress;
   size_t                          myNext = 0;
 };
 
 //! Where the text of a STEP file may be cut for its parts to be read apart: after the ';' of an
 //! entity of the data section followed by the label of the next one, about every thePart bytes.
 //! Quotes and comments are passed over as the scanner passes them over. Empty for a text with a
-//! scope, whose entities stand inside one another, or with a quote or a comment not closed.
-std::vector<size_t> findCuts(const std::string_view theText, const size_t thePart)
+//! scope, whose entities stand inside one another, or with a quote or a comment not closed, and on
+//! a break of theProgress.
+std::vector<size_t> findCuts(const std::string_view       theText,
+                             const size_t                 thePart,
+                             const Message_ProgressRange& theProgress)
 {
   std::vector<size_t> aCuts;
   const size_t        aSize    = theText.size();
   size_t              aNextCut = thePart;
+  size_t              aNextAsk = THE_TEXT_PIECE;
   bool                isInData = false;
   // what the scanner lets stand between the quote that closes a text and what follows it
   const auto skipBlank = [&](size_t thePos) {
@@ -174,6 +202,14 @@ std::vector<size_t> findCuts(const std::string_view theText, const size_t thePar
       case '&':
         return {};
       case ';': {
+        if (aPos >= aNextAsk)
+        {
+          if (theProgress.UserBreak())
+          {
+            return {};
+          }
+          aNextAsk = aPos + THE_TEXT_PIECE;
+        }
         // the scanner reads nothing past the end of the exchange: another file may stand there
         if (aPos >= 16 && theText.substr(aPos - 16, 16) == "END-ISO-10303-21")
         {
@@ -223,9 +259,10 @@ private:
 //! Reads theText by several parsers side by side, each its own part, into theParts: the records of
 //! all of them stand after one another in the first, the others keep the texts. False, and nothing
 //! read, when the text is too short to be worth it, cannot be cut, or any part has an error: such a
-//! text is read whole, so an error is told by its line.
+//! text is read whole, so an error is told by its line. False on a break of theProgress as well.
 bool readInParts(const std::string_view                           theText,
-                 std::vector<std::unique_ptr<StepFile_ReadData>>& theParts)
+                 std::vector<std::unique_ptr<StepFile_ReadData>>& theParts,
+                 const Message_ProgressRange&                     theProgress)
 {
   const size_t aLanes = static_cast<size_t>(std::max(OSD_Parallel::NbLogicalProcessors(), 1));
   const size_t aPart  = std::max(theText.size() / aLanes + 1, THE_LEAST_PART);
@@ -233,7 +270,7 @@ bool readInParts(const std::string_view                           theText,
   {
     return false;
   }
-  std::vector<size_t> aBounds = findCuts(theText, aPart);
+  std::vector<size_t> aBounds = findCuts(theText, aPart, theProgress);
   if (aBounds.empty())
   {
     return false;
@@ -248,7 +285,7 @@ bool readInParts(const std::string_view                           theText,
   }
   std::atomic<bool> isFailed{false};
   OSD_Parallel::For(0, aNbParts, [&](const int theIndex) {
-    if (isFailed)
+    if (isFailed || theProgress.UserBreak())
     {
       return;
     }
@@ -260,7 +297,8 @@ bool readInParts(const std::string_view                           theText,
       TextsBuffer aBuffer(
         {isFirst ? std::string_view() : THE_PART_HEAD,
          theText.substr(aBounds[theIndex], aBounds[theIndex + 1] - aBounds[theIndex]),
-         isLast ? std::string_view() : THE_PART_TAIL});
+         isLast ? std::string_view() : THE_PART_TAIL},
+        theProgress);
       std::istream  aStream(&aBuffer);
       step::scanner aScanner(theParts[theIndex].get(), &aStream);
       aScanner.yyrestart(&aStream);
@@ -276,7 +314,7 @@ bool readInParts(const std::string_view                           theText,
       isFailed = true;
     }
   });
-  if (isFailed)
+  if (isFailed || theProgress.UserBreak())
   {
     theParts.clear();
     return false;
@@ -288,8 +326,8 @@ bool readInParts(const std::string_view                           theText,
   return true;
 }
 
-//! What is left of theStream, from where it stands.
-std::string readRest(std::istream& theStream)
+//! What is left of theStream, from where it stands. A break of theProgress leaves the rest unread.
+std::string readRest(std::istream& theStream, const Message_ProgressRange& theProgress)
 {
   std::string          aText;
   const std::streampos aStart = theStream.tellg();
@@ -298,13 +336,47 @@ std::string readRest(std::istream& theStream)
     const std::streamoff aSize = theStream.tellg() - aStart;
     theStream.seekg(aStart);
     aText.resize(static_cast<size_t>(std::max<std::streamoff>(aSize, 0)));
-    theStream.read(aText.data(), static_cast<std::streamsize>(aText.size()));
-    aText.resize(static_cast<size_t>(theStream.gcount()));
+    size_t aDone = 0;
+    while (aDone < aText.size() && theStream.good() && !theProgress.UserBreak())
+    {
+      const size_t aPiece = std::min(aText.size() - aDone, THE_STREAM_PIECE);
+      theStream.read(aText.data() + aDone, static_cast<std::streamsize>(aPiece));
+      aDone += static_cast<size_t>(theStream.gcount());
+    }
+    aText.resize(aDone);
     return aText;
   }
   theStream.clear();
-  aText.assign(std::istreambuf_iterator<char>(theStream), std::istreambuf_iterator<char>());
+  while (theStream.good() && !theProgress.UserBreak())
+  {
+    const size_t aDone = aText.size();
+    aText.resize(aDone + THE_TEXT_PIECE);
+    theStream.read(aText.data() + aDone, static_cast<std::streamsize>(THE_TEXT_PIECE));
+    aText.resize(aDone + static_cast<size_t>(theStream.gcount()));
+  }
   return aText;
+}
+
+//! Lets go of what a stopped reading made: the entities of the records side by side, for one thread
+//! holds a file of hundreds of megabytes up, then what of them the model took. Returns the status
+//! of a stopped reading.
+int letGo(StepData_StepReaderData& theRecords, StepData_StepModel& theModel)
+{
+  const int aNbRecords  = theRecords.NbRecords();
+  const int aNbPortions = (aNbRecords + THE_ASK_EVERY - 1) / THE_ASK_EVERY;
+  OSD_Parallel::For(
+    0,
+    aNbPortions,
+    [&](const int thePortion) {
+      const int aLast = std::min((thePortion + 1) * THE_ASK_EVERY, aNbRecords);
+      for (int aNum = thePortion * THE_ASK_EVERY + 1; aNum <= aLast; ++aNum)
+      {
+        theRecords.BindEntity(aNum, occ::handle<Standard_Transient>());
+      }
+    },
+    aNbPortions < 2);
+  theModel.Clear();
+  return THE_STOPPED;
 }
 } // namespace
 
@@ -313,7 +385,8 @@ static int StepFile_Read(const char*                                 theName,
                          const occ::handle<StepData_StepModel>&      theStepModel,
                          const occ::handle<StepData_Protocol>&       theProtocol,
                          const occ::handle<StepData_FileRecognizer>& theRecogHeader,
-                         const occ::handle<StepData_FileRecognizer>& theRecogData)
+                         const occ::handle<StepData_FileRecognizer>& theRecogData,
+                         const Message_ProgressRange&                theProgress)
 {
   // if stream is not provided, open file stream here
   std::istream*                 aStreamPtr = theIStream;
@@ -342,16 +415,26 @@ static int StepFile_Read(const char*                                 theName,
   try
   {
     OCC_CATCH_SIGNALS
-    const std::string aText = readRest(*aStreamPtr);
-    if (!readInParts(aText, aParts))
+    const std::string aText = readRest(*aStreamPtr, theProgress);
+    if (!readInParts(aText, aParts, theProgress))
     {
+      if (theProgress.UserBreak())
+      {
+        return THE_STOPPED;
+      }
       aParts.push_back(std::make_unique<StepFile_ReadData>());
-      TextsBuffer   aBuffer({std::string_view(aText), std::string_view(), std::string_view()});
+      TextsBuffer   aBuffer({std::string_view(aText), std::string_view(), std::string_view()},
+                            theProgress);
       std::istream  aWhole(&aBuffer);
       step::scanner aScanner(aParts.front().get(), &aWhole);
       aScanner.yyrestart(&aWhole);
       step::parser aParser(&aScanner);
-      if (aParser.parse() != 0)
+      const int    aParsed = aParser.parse();
+      if (theProgress.UserBreak())
+      {
+        return THE_STOPPED;
+      }
+      if (aParsed != 0)
       {
         StepFile_Interrupt(aParts.front()->GetLastError(), true);
         return 1;
@@ -382,6 +465,10 @@ static int StepFile_Read(const char*                                 theName,
   // clang-format on
   for (int nr = 1; nr <= nbrec; nr++)
   {
+    if (nr % THE_ASK_EVERY == 0 && theProgress.UserBreak())
+    {
+      return THE_STOPPED;
+    }
     int   nbarg;
     char* ident;
     char* typrec = nullptr;
@@ -428,7 +515,11 @@ static int StepFile_Read(const char*                                 theName,
   readtool.SetErrorHandle(true);
 
   readtool.PrepareHeader(theRecogHeader); // Header. reco nul -> pour Protocol
-  readtool.Prepare(theRecogData);         // Data.   reco nul -> pour Protocol
+  // Data.   reco nul -> pour Protocol
+  if (!readtool.Prepare(theRecogData, true, theProgress))
+  {
+    return letGo(*undirec, *theStepModel);
+  }
 
   sout << "      ... Parameters prepared ...\n";
 
@@ -436,7 +527,10 @@ static int StepFile_Read(const char*                                 theName,
   c.Show(sout);
 #endif
 
-  readtool.LoadModel(theStepModel);
+  if (!readtool.LoadModel(theStepModel, theProgress))
+  {
+    return letGo(*undirec, *theStepModel);
+  }
   if (theStepModel->Protocol().IsNull())
   {
     theStepModel->SetProtocol(theProtocol);
@@ -466,8 +560,15 @@ static int StepFile_Read(const char*                                 theName,
 int StepFile_Read(const char*                            theName,
                   std::istream*                          theIStream,
                   const occ::handle<StepData_StepModel>& theStepModel,
-                  const occ::handle<StepData_Protocol>&  theProtocol)
+                  const occ::handle<StepData_Protocol>&  theProtocol,
+                  const Message_ProgressRange&           theProgress)
 {
   occ::handle<StepData_FileRecognizer> aNulRecog;
-  return StepFile_Read(theName, theIStream, theStepModel, theProtocol, aNulRecog, aNulRecog);
+  return StepFile_Read(theName,
+                       theIStream,
+                       theStepModel,
+                       theProtocol,
+                       aNulRecog,
+                       aNulRecog,
+                       theProgress);
 }

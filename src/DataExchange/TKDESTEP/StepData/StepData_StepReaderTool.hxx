@@ -52,14 +52,17 @@ public:
   //! Works only on data entities (skips header)
   //! <optimize> given False allows to test some internal algorithms
   //! which are normally avoided (see also StepReaderData)
-  Standard_EXPORT void Prepare(const bool optimize = true);
+  //! Returns False when a break of theProgress stopped it
+  Standard_EXPORT bool Prepare(const bool                   optimize    = true,
+                               const Message_ProgressRange& theProgress = Message_ProgressRange());
 
   //! Bounds empty entities to records, works with a specific
   //! FileRecognizer, stored and later used in Recognize
   //! Works only on data entities (skips header)
-  //! <optimize : same as above
-  Standard_EXPORT void Prepare(const occ::handle<StepData_FileRecognizer>& reco,
-                               const bool                                  optimize = true);
+  //! <optimize : same as above, and so is the result
+  Standard_EXPORT bool Prepare(const occ::handle<StepData_FileRecognizer>& reco,
+                               const bool                                  optimize = true,
+                               const Message_ProgressRange& theProgress = Message_ProgressRange());
 
   //! recognizes records, by asking either ReaderLib (default) or
   //! FileRecognizer (if defined) to do so. <ach> is to call

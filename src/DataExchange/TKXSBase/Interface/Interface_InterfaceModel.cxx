@@ -26,12 +26,15 @@
 #include <Interface_Protocol.hxx>
 #include <Interface_ReportEntity.hxx>
 #include <Interface_SignType.hxx>
+#include <OSD_Parallel.hxx>
 #include <Standard_Transient.hxx>
 #include <Standard_Type.hxx>
 #include <TCollection_HAsciiString.hxx>
 #include <NCollection_Array1.hxx>
 #include <Standard_Integer.hxx>
 #include <NCollection_DataMap.hxx>
+
+#include <algorithm>
 
 IMPLEMENT_STANDARD_RTTIEXT(Interface_InterfaceModel, Standard_Transient)
 
@@ -148,6 +151,22 @@ void Interface_InterfaceModel::ClearEntities()
     thegtool->ClearEntities(); // smh#14 FRA62479
   }
   isdispatch = false;
+
+  // The keys are let go of by portions, then the map, which hashes none of them on clearing.
+  constexpr int THE_PORTION = 4096;
+  const int     aNbEntities = NbEntities();
+  const int     aNbPortions = (aNbEntities + THE_PORTION - 1) / THE_PORTION;
+  OSD_Parallel::For(
+    0,
+    aNbPortions,
+    [&](const int thePortion) {
+      const int aLast = std::min((thePortion + 1) * THE_PORTION, aNbEntities);
+      for (int aNum = thePortion * THE_PORTION + 1; aNum <= aLast; ++aNum)
+      {
+        const_cast<occ::handle<Standard_Transient>&>(theentities.FindKey(aNum)).Nullify();
+      }
+    },
+    aNbPortions < 2);
   theentities.Clear();
 }
 

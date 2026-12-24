@@ -49,6 +49,9 @@
 // Failure to recover error when reading file,
 // TypeMismatch for detailed error message (important special case)
 
+//! How many records are gone through between two asks whether to stop.
+static constexpr int THE_PORTION = 4096;
+
 //  Manages the loading of a File, previously transformed into FileReaderData
 //  (of the right standard), into a Model
 
@@ -158,14 +161,19 @@ bool Interface_FileReaderTool::ErrorHandle() const
 
 //=================================================================================================
 
-void Interface_FileReaderTool::SetEntities()
+bool Interface_FileReaderTool::SetEntities(const Message_ProgressRange& theProgress)
 {
   int num;
-  thenbreps = 0;
-  thenbrep0 = 0;
+  int aNbSet = 0;
+  thenbreps  = 0;
+  thenbrep0  = 0;
 
   for (num = thereader->FindNextRecord(0); num > 0; num = thereader->FindNextRecord(num))
   {
+    if (++aNbSet % THE_PORTION == 0 && theProgress.UserBreak())
+    {
+      return false;
+    }
     occ::handle<Standard_Transient> newent;
     occ::handle<Interface_Check>    ach = new Interface_Check;
     if (!Recognize(num, ach, newent))
@@ -193,6 +201,7 @@ void Interface_FileReaderTool::SetEntities()
     }
     thereader->BindEntity(num, newent);
   }
+  return true;
 }
 
 //=================================================================================================
@@ -291,14 +300,14 @@ bool Interface_FileReaderTool::IsRecordIndependent(const int,
 
 //=================================================================================================
 
-void Interface_FileReaderTool::analyseRecords()
+bool Interface_FileReaderTool::analyseRecords(const Message_ProgressRange& theProgress)
 {
   myRecordStates.clear();
   myRecordChecks.Clear();
   // The trace of the second level speaks of every record as it is read.
   if (!IsAnalysisParallel() || thetrace >= 2)
   {
-    return;
+    return true;
   }
 
   std::vector<int> aRecords;
@@ -313,15 +322,18 @@ void Interface_FileReaderTool::analyseRecords()
     }
   }
 
-  constexpr int THE_PORTION = 4096;
-  const int     aNbRecords  = static_cast<int>(aRecords.size());
-  const int     aNbPortions = (aNbRecords + THE_PORTION - 1) / THE_PORTION;
-  std::mutex    aChecksMutex;
+  const int         aNbRecords  = static_cast<int>(aRecords.size());
+  const int         aNbPortions = (aNbRecords + THE_PORTION - 1) / THE_PORTION;
+  std::mutex        aChecksMutex;
   myRecordStates.assign(thereader->NbRecords() + 1, RecordState::NotAnalysed);
   OSD_Parallel::For(
     0,
     aNbPortions,
     [&](const int thePortion) {
+      if (theProgress.UserBreak())
+      {
+        return;
+      }
       occ::handle<Interface_Check> aCheck = new Interface_Check();
       const int                    aLast  = std::min((thePortion + 1) * THE_PORTION, aNbRecords);
       for (int anIndex = thePortion * THE_PORTION; anIndex < aLast; ++anIndex)
@@ -357,11 +369,13 @@ void Interface_FileReaderTool::analyseRecords()
       }
     },
     aNbPortions < 2);
+  return !theProgress.UserBreak();
 }
 
 //=================================================================================================
 
-void Interface_FileReaderTool::LoadModel(const occ::handle<Interface_InterfaceModel>& amodel)
+bool Interface_FileReaderTool::LoadModel(const occ::handle<Interface_InterfaceModel>& amodel,
+                                         const Message_ProgressRange&                 theProgress)
 //
 //   General method for reading a file : it is read via a FileReaderData
 //   which must provide access in the most efficient way possible
@@ -402,10 +416,14 @@ void Interface_FileReaderTool::LoadModel(const occ::handle<Interface_InterfaceMo
   //  ..            Reading Entities            ..
 
   amodel->Reservate(thereader->NbEntities());
-  analyseRecords();
+  if (!analyseRecords(theProgress))
+  {
+    return false;
+  }
 
   int num, num0 = thereader->FindNextRecord(0);
-  num = num0;
+  num           = num0;
+  int aNbLoaded = 0;
 
   while (num > 0)
   {
@@ -417,6 +435,10 @@ void Interface_FileReaderTool::LoadModel(const occ::handle<Interface_InterfaceMo
       for (num = num0; num > 0; num = thereader->FindNextRecord(num))
       {
         num0 = num;
+        if (++aNbLoaded % THE_PORTION == 0 && theProgress.UserBreak())
+        {
+          return false;
+        }
 
         //    Reading under crash protection
         //    (also does AddEntity but not SetReportEntity)
@@ -495,7 +517,7 @@ void Interface_FileReaderTool::LoadModel(const occ::handle<Interface_InterfaceMo
           Msg22.Arg(amodel->StringLabel(anent));
           TF->Send(Msg22, Message_Info);
         }
-        return;
+        return true;
       }
 
       if (!ierr)
@@ -603,6 +625,7 @@ void Interface_FileReaderTool::LoadModel(const occ::handle<Interface_InterfaceMo
   {
     EndRead(amodel); // selon la norme
   }
+  return true;
 }
 
 //=================================================================================================

@@ -24,6 +24,7 @@
 #include <TCollection_HAsciiString.hxx>
 #include <NCollection_Array1.hxx>
 #include <NCollection_HArray1.hxx>
+#include <Message_ProgressRange.hxx>
 #include <Standard_Transient.hxx>
 class Interface_InterfaceModel;
 class Interface_Protocol;
@@ -60,13 +61,17 @@ public:
   //! Interface to read a data from the specified stream.
   //! @param model is the resulting Model, which has to be created by this method.
   //!        In case of error, model must be returned Null
-  //! Return value is a status: 0 - OK, 1 - read failure, -1 - stream failure.
+  //! @param theProgress is asked while the data is read; its break stops the reading.
+  //! Return value is a status: 0 - OK, 1 - read failure, 2 - stopped by a break of theProgress,
+  //! -1 - stream failure.
   //!
   //! Default implementation returns 1 (error).
-  Standard_EXPORT virtual int ReadStream(const char* const                      theName,
-                                         std::istream&                          theIStream,
-                                         occ::handle<Interface_InterfaceModel>& model,
-                                         const occ::handle<Interface_Protocol>& protocol) const;
+  Standard_EXPORT virtual int ReadStream(
+    const char* const                      theName,
+    std::istream&                          theIStream,
+    occ::handle<Interface_InterfaceModel>& model,
+    const occ::handle<Interface_Protocol>& protocol,
+    const Message_ProgressRange&           theProgress = Message_ProgressRange()) const;
 
   //! Gives the way to Write a File from a Model.
   //! <ctx> contains all necessary information : the model, the

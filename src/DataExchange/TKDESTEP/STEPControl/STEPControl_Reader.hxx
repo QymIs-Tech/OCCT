@@ -87,19 +87,27 @@ public:
   //! Zero for a Model which compies with the Controller
   Standard_EXPORT IFSelect_ReturnStatus ReadFile(const char* const filename) override;
 
-  //! Loads a file from stream and returns the read status
-  Standard_EXPORT IFSelect_ReturnStatus ReadStream(const char* const theName,
-                                                   std::istream&     theIStream) override;
+  //! Loads a file from stream and returns the read status.
+  //! A break of theProgress gives IFSelect_RetStop, and nothing of this stream is kept: the model
+  //! read before it stays when its text was being read, and there is no model when its graph was.
+  Standard_EXPORT IFSelect_ReturnStatus
+    ReadStream(const char* const            theName,
+               std::istream&                theIStream,
+               const Message_ProgressRange& theProgress = Message_ProgressRange()) override;
 
   //! Loads a file and returns the read status
   //! Zero for a Model which compies with the Controller
   Standard_EXPORT IFSelect_ReturnStatus ReadFile(const char* const        filename,
                                                  const DESTEP_Parameters& theParams);
 
-  //! Loads a file from stream and returns the read status
-  Standard_EXPORT IFSelect_ReturnStatus ReadStream(const char* const        theName,
-                                                   const DESTEP_Parameters& theParams,
-                                                   std::istream&            theIStream);
+  //! Loads a file from stream and returns the read status.
+  //! A break of theProgress gives IFSelect_RetStop, and nothing of this stream is kept: the model
+  //! read before it stays when its text was being read, and there is no model when its graph was.
+  Standard_EXPORT IFSelect_ReturnStatus
+    ReadStream(const char* const            theName,
+               const DESTEP_Parameters&     theParams,
+               std::istream&                theIStream,
+               const Message_ProgressRange& theProgress = Message_ProgressRange());
 
   //! Transfers a root given its rank in the list of candidate roots
   //! Default is the first one

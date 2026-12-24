@@ -204,65 +204,21 @@ IFSelect_ReturnStatus STEPControl_Reader::ReadFile(const char* const        file
 
 //=================================================================================================
 
-IFSelect_ReturnStatus STEPControl_Reader::ReadStream(const char* const theName,
-                                                     std::istream&     theIStream)
+IFSelect_ReturnStatus STEPControl_Reader::ReadStream(const char* const            theName,
+                                                     std::istream&                theIStream,
+                                                     const Message_ProgressRange& theProgress)
 {
-  occ::handle<IFSelect_WorkLibrary> aLibrary  = WS()->WorkLibrary();
-  occ::handle<Interface_Protocol>   aProtocol = WS()->Protocol();
-  if (aLibrary.IsNull())
-  {
-    return IFSelect_RetVoid;
-  }
-  if (aProtocol.IsNull())
-  {
-    return IFSelect_RetVoid;
-  }
-  occ::handle<StepData_StepModel> aStepModel = new StepData_StepModel;
-  aStepModel->InternalParameters.InitFromStatic();
-  aStepModel->SetSourceCodePage(aStepModel->InternalParameters.ReadCodePage);
-  APIHeaderSection_MakeHeader aHeaderMaker;
-  aHeaderMaker.Apply(aStepModel);
-  IFSelect_ReturnStatus status = IFSelect_RetVoid;
-  try
-  {
-    OCC_CATCH_SIGNALS
-    int stat = aLibrary->ReadStream(theName, theIStream, aStepModel, aProtocol);
-    if (stat == 0)
-    {
-      status = IFSelect_RetDone;
-    }
-    else if (stat < 0)
-    {
-      status = IFSelect_RetError;
-    }
-    else
-    {
-      status = IFSelect_RetFail;
-    }
-  }
-  catch (Standard_Failure const& anException)
-  {
-    Message_Messenger::StreamBuffer sout = Message::SendInfo();
-    sout << "    ****    Interruption ReadFile par Exception :   ****\n";
-    sout << anException.what();
-    sout << "\n    Abandon" << '\n';
-    status = IFSelect_RetFail;
-  }
-  if (status != IFSelect_RetDone)
-  {
-    return status;
-  }
-  WS()->SetModel(aStepModel);
-  WS()->SetLoadedFile(theName);
-  WS()->InitTransferReader(4);
-  return status;
+  DESTEP_Parameters aParams;
+  aParams.InitFromStatic();
+  return ReadStream(theName, aParams, theIStream, theProgress);
 }
 
 //=================================================================================================
 
-IFSelect_ReturnStatus STEPControl_Reader::ReadStream(const char* const        theName,
-                                                     const DESTEP_Parameters& theParams,
-                                                     std::istream&            theIStream)
+IFSelect_ReturnStatus STEPControl_Reader::ReadStream(const char* const            theName,
+                                                     const DESTEP_Parameters&     theParams,
+                                                     std::istream&                theIStream,
+                                                     const Message_ProgressRange& theProgress)
 {
   occ::handle<IFSelect_WorkLibrary> aLibrary  = WS()->WorkLibrary();
   occ::handle<Interface_Protocol>   aProtocol = WS()->Protocol();
@@ -283,10 +239,14 @@ IFSelect_ReturnStatus STEPControl_Reader::ReadStream(const char* const        th
   try
   {
     OCC_CATCH_SIGNALS
-    int stat = aLibrary->ReadStream(theName, theIStream, aStepModel, aProtocol);
+    int stat = aLibrary->ReadStream(theName, theIStream, aStepModel, aProtocol, theProgress);
     if (stat == 0)
     {
       status = IFSelect_RetDone;
+    }
+    else if (stat == 2)
+    {
+      status = IFSelect_RetStop;
     }
     else if (stat < 0)
     {
@@ -309,7 +269,10 @@ IFSelect_ReturnStatus STEPControl_Reader::ReadStream(const char* const        th
   {
     return status;
   }
-  WS()->SetModel(aStepModel);
+  if (!WS()->SetModel(aStepModel, true, theProgress))
+  {
+    return IFSelect_RetStop;
+  }
   WS()->SetLoadedFile(theName);
   WS()->InitTransferReader(4);
   return status;

@@ -70,6 +70,9 @@
 
 IMPLEMENT_STANDARD_RTTIEXT(IFSelect_WorkSession, Standard_Transient)
 
+//! After how many entities a loop of one thread asks whether it is to stop.
+static constexpr int THE_ASK_EVERY = 4096;
+
 #define Flag_Incorrect 2
 //  (Bit Map n0 2)
 
@@ -140,8 +143,9 @@ void IFSelect_WorkSession::SetShareOut(const occ::handle<IFSelect_ShareOut>& sha
 
 //=================================================================================================
 
-void IFSelect_WorkSession::SetModel(const occ::handle<Interface_InterfaceModel>& model,
-                                    const bool                                   clearpointed)
+bool IFSelect_WorkSession::SetModel(const occ::handle<Interface_InterfaceModel>& model,
+                                    const bool                                   clearpointed,
+                                    const Message_ProgressRange&                 theProgress)
 {
   if (myModel != model)
   {
@@ -155,8 +159,14 @@ void IFSelect_WorkSession::SetModel(const occ::handle<Interface_InterfaceModel>&
   myModel->SetGTool(thegtool);
 
   thegraph.Nullify();
-  ComputeGraph(); // does something if Protocol present. Otherwise, does nothing
-  ClearData(3);   // Reset CheckList, to be redone
+  // does something if Protocol present. Otherwise, does nothing
+  ComputeGraph(false, theProgress);
+  if (theProgress.UserBreak())
+  {
+    ClearData(1);
+    return false;
+  }
+  ClearData(3); // Reset CheckList, to be redone
   thecheckrun.Clear();
 
   //  UPDATE of SelectPointed  I.E.  clear their content
@@ -165,6 +175,7 @@ void IFSelect_WorkSession::SetModel(const occ::handle<Interface_InterfaceModel>&
     ClearData(4);
   }
   ClearData(0);
+  return true;
 }
 
 //=================================================================================================
@@ -221,8 +232,9 @@ IFSelect_ReturnStatus IFSelect_WorkSession::ReadFile(const char* const filename)
 
 //=================================================================================================
 
-IFSelect_ReturnStatus IFSelect_WorkSession::ReadStream(const char* const theName,
-                                                       std::istream&     theIStream)
+IFSelect_ReturnStatus IFSelect_WorkSession::ReadStream(const char* const            theName,
+                                                       std::istream&                theIStream,
+                                                       const Message_ProgressRange& theProgress)
 {
   if (thelibrary.IsNull())
   {
@@ -237,10 +249,14 @@ IFSelect_ReturnStatus IFSelect_WorkSession::ReadStream(const char* const theName
   try
   {
     OCC_CATCH_SIGNALS
-    int stat = thelibrary->ReadStream(theName, theIStream, model, theprotocol);
+    int stat = thelibrary->ReadStream(theName, theIStream, model, theprotocol, theProgress);
     if (stat == 0)
     {
       status = IFSelect_RetDone;
+    }
+    else if (stat == 2)
+    {
+      status = IFSelect_RetStop;
     }
     else if (stat < 0)
     {
@@ -267,7 +283,10 @@ IFSelect_ReturnStatus IFSelect_WorkSession::ReadStream(const char* const theName
   {
     return IFSelect_RetVoid;
   }
-  SetModel(model);
+  if (!SetModel(model, true, theProgress))
+  {
+    return IFSelect_RetStop;
+  }
   SetLoadedFile(theName);
   return status;
 }
@@ -471,7 +490,8 @@ void IFSelect_WorkSession::ClearData(const int mode)
 
 //=================================================================================================
 
-bool IFSelect_WorkSession::ComputeGraph(const bool enforce)
+bool IFSelect_WorkSession::ComputeGraph(const bool                   enforce,
+                                        const Message_ProgressRange& theProgress)
 {
   if (theprotocol.IsNull())
   {
@@ -498,8 +518,13 @@ bool IFSelect_WorkSession::ComputeGraph(const bool enforce)
     return false;
   }
   //  We must calculate the graph for good
-  thegraph = new Interface_HGraph(myModel, themodelstat);
-  int nb   = myModel->NbEntities();
+  thegraph = new Interface_HGraph(myModel, themodelstat, theProgress);
+  if (theProgress.UserBreak())
+  {
+    thegraph.Nullify();
+    return false;
+  }
+  int nb = myModel->NbEntities();
   if (themodelstat)
   {
     int i; // svv #1
@@ -511,7 +536,12 @@ bool IFSelect_WorkSession::ComputeGraph(const bool enforce)
     bm.AddFlag();
     bm.SetFlagName(Flag_Incorrect, "Incorrect");
   }
-  ComputeCheck();
+  ComputeCheck(false, theProgress);
+  if (theProgress.UserBreak())
+  {
+    thegraph.Nullify();
+    return false;
+  }
   thecheckdone = true;
   if (themodelstat)
   {
@@ -521,6 +551,12 @@ bool IFSelect_WorkSession::ComputeGraph(const bool enforce)
     int                 i = 1;
     for (; i <= nb; i++)
     {
+      if (i % THE_ASK_EVERY == 0 && theProgress.UserBreak())
+      {
+        thegraph.Nullify();
+        thecheckdone = false;
+        return false;
+      }
       myModel->SetCategoryNumber(i, categ.CatNum(myModel->Value(i), sht));
     }
   }
@@ -611,7 +647,8 @@ bool IFSelect_WorkSession::IsLoaded() const
 
 //=================================================================================================
 
-bool IFSelect_WorkSession::ComputeCheck(const bool enforce)
+bool IFSelect_WorkSession::ComputeCheck(const bool                   enforce,
+                                        const Message_ProgressRange& theProgress)
 {
   if (enforce)
   {
@@ -628,7 +665,11 @@ bool IFSelect_WorkSession::ComputeCheck(const bool enforce)
 
   Interface_Graph&        CG = thegraph->CGraph();
   Interface_CheckTool     cht(thegraph);
-  Interface_CheckIterator checklist = cht.VerifyCheckList();
+  Interface_CheckIterator checklist = cht.VerifyCheckList(theProgress);
+  if (theProgress.UserBreak())
+  {
+    return false;
+  }
   myModel->FillSemanticChecks(checklist, false);
   if (themodelstat)
   {

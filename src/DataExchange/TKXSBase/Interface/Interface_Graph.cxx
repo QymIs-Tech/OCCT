@@ -83,7 +83,8 @@ Interface_Graph::Interface_Graph(const occ::handle<Interface_InterfaceModel>& am
 }
 
 Interface_Graph::Interface_Graph(const occ::handle<Interface_InterfaceModel>& amodel,
-                                 bool                                         theModeStat)
+                                 bool                                         theModeStat,
+                                 const Message_ProgressRange&                 theProgress)
     : themodel(amodel),
       thepresents("")
 {
@@ -91,7 +92,7 @@ Interface_Graph::Interface_Graph(const occ::handle<Interface_InterfaceModel>& am
   {
     InitStats();
   }
-  Evaluate();
+  Evaluate(theProgress);
 }
 
 //  ....                Construction from another Graph                ....
@@ -154,7 +155,7 @@ const occ::handle<NCollection_HArray1<NCollection_List<int>>>& Interface_Graph::
   return thesharings;
 }
 
-void Interface_Graph::Evaluate()
+void Interface_Graph::Evaluate(const Message_ProgressRange& theProgress)
 {
   // Evaluation is performed on all entities of the model
   const int anEntityNumber = Size();
@@ -188,6 +189,10 @@ void Interface_Graph::Evaluate()
     0,
     aNbPortions,
     [&](const int thePortion) {
+      if (theProgress.UserBreak())
+      {
+        return;
+      }
       const int aFirst = thePortion * THE_PORTION + 1;
       const int aLast  = std::min((thePortion + 1) * THE_PORTION, anEntityNumber);
       for (int i = aFirst; i <= aLast; ++i)
@@ -199,6 +204,10 @@ void Interface_Graph::Evaluate()
 
   for (const PortionRefs& aPortion : aPortions)
   {
+    if (theProgress.UserBreak())
+    {
+      return;
+    }
     for (const SharedRef& aRef : aPortion.Shared)
     {
       aSharingArrayOfLists(aRef.Shared).Append(aRef.Sharing);

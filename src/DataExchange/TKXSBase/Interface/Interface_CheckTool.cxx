@@ -44,6 +44,9 @@ static int errh = 1;
 
 namespace
 {
+//! How many entities are checked between two asks whether to stop.
+constexpr int THE_PORTION = 4096;
+
 //! A check that has something to say, with the number of its entity in the model.
 struct EntityCheck
 {
@@ -475,10 +478,9 @@ Interface_CheckIterator Interface_CheckTool::AnalyseCheckList()
 
 //=================================================================================================
 
-bool Interface_CheckTool::verifyInParallel(Interface_CheckIterator& theChecks) const
+bool Interface_CheckTool::verifyInParallel(Interface_CheckIterator&     theChecks,
+                                           const Message_ProgressRange& theProgress) const
 {
-  constexpr int THE_PORTION = 4096;
-
   const occ::handle<Interface_InterfaceModel> aModel      = theshare.Model();
   const int                                   aNbEntities = aModel->NbEntities();
   const int         aNbPortions = (aNbEntities + THE_PORTION - 1) / THE_PORTION;
@@ -490,6 +492,10 @@ bool Interface_CheckTool::verifyInParallel(Interface_CheckIterator& theChecks) c
 
   std::vector<std::vector<EntityCheck>> aPortions(aNbPortions);
   OSD_Parallel::For(0, aNbPortions, [&](const int thePortion) {
+    if (theProgress.UserBreak())
+    {
+      return;
+    }
     try
     {
       OCC_CATCH_SIGNALS
@@ -527,6 +533,10 @@ bool Interface_CheckTool::verifyInParallel(Interface_CheckIterator& theChecks) c
       isRaised = true;
     }
   });
+  if (theProgress.UserBreak())
+  {
+    return true;
+  }
   if (isRaised)
   {
     return false;
@@ -543,7 +553,8 @@ bool Interface_CheckTool::verifyInParallel(Interface_CheckIterator& theChecks) c
 
 //=================================================================================================
 
-Interface_CheckIterator Interface_CheckTool::VerifyCheckList()
+Interface_CheckIterator Interface_CheckTool::VerifyCheckList(
+  const Message_ProgressRange& theProgress)
 {
   thestat                                     = 1;
   occ::handle<Interface_InterfaceModel> model = theshare.Model();
@@ -551,7 +562,7 @@ Interface_CheckIterator Interface_CheckTool::VerifyCheckList()
   res.SetModel(model);
   int i = 0, n0 = 1, nb = model->NbEntities();
 
-  if (!model->HasSemanticChecks() && verifyInParallel(res))
+  if (!model->HasSemanticChecks() && verifyInParallel(res, theProgress))
   {
     if (!res.IsEmpty(false))
     {
@@ -570,6 +581,10 @@ Interface_CheckIterator Interface_CheckTool::VerifyCheckList()
       OCC_CATCH_SIGNALS
       for (i = n0; i <= nb; i++)
       {
+        if (i % THE_PORTION == 0 && theProgress.UserBreak())
+        {
+          return res;
+        }
         if (model->IsErrorEntity(i))
         {
           continue;

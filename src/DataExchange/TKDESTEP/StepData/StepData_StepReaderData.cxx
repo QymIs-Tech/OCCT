@@ -2189,8 +2189,12 @@ int StepData_StepReaderData::FindEntityNumber(const int num, const int id) const
 
 //=================================================================================================
 
-void StepData_StepReaderData::SetEntityNumbers(const bool withmap)
+bool StepData_StepReaderData::SetEntityNumbers(const bool                   withmap,
+                                               const Message_ProgressRange& theProgress)
 {
+  // how many records are gone through between two asks whether to stop
+  constexpr int THE_ASK_EVERY = 4096;
+
   Message_Messenger::StreamBuffer sout = Message::SendTrace();
   //   Initial pass: Direct resolution by Map
   //   if everything passes (no collision), OK. Otherwise, other passes to plan
@@ -2210,6 +2214,10 @@ void StepData_StepReaderData::SetEntityNumbers(const bool withmap)
   int num; // svv Jan11 2000 : porting on DEC
   for (num = 1; num <= nbdirec; num++)
   {
+    if (num % THE_ASK_EVERY == 0 && theProgress.UserBreak())
+    {
+      return false;
+    }
     int ident = theidents(num);
     if (ident > 0)
     { // Ident normal -> Map ?
@@ -2232,6 +2240,10 @@ void StepData_StepReaderData::SetEntityNumbers(const bool withmap)
 
   for (num = 1; num <= nbdirec; num++)
   {
+    if (num % THE_ASK_EVERY == 0 && theProgress.UserBreak())
+    {
+      return false;
+    }
     int ident = theidents(num);
     if (ident < -2)
     {
@@ -2295,7 +2307,7 @@ void StepData_StepReaderData::SetEntityNumbers(const bool withmap)
 
   if (!pbmap)
   {
-    return;
+    return true;
   }
   sout << " --  2nd pass required --";
 
@@ -2314,6 +2326,10 @@ void StepData_StepReaderData::SetEntityNumbers(const bool withmap)
   int                       nr = 0;
   for (num = 1; num <= nbdirec; num++)
   {
+    if (num % THE_ASK_EVERY == 0 && theProgress.UserBreak())
+    {
+      return false;
+    }
     int ident = theidents(num);
     if (ident < -2)
     {                     // SUB-LIST (most common case)
@@ -2517,6 +2533,10 @@ void StepData_StepReaderData::SetEntityNumbers(const bool withmap)
 
   for (num = 1; num <= nbdirec; num++)
   {
+    if (num % THE_ASK_EVERY == 0 && theProgress.UserBreak())
+    {
+      return false;
+    }
     nr = indr(num);
     if (nr == 0)
     {
@@ -2722,6 +2742,7 @@ void StepData_StepReaderData::SetEntityNumbers(const bool withmap)
       subpile->SetValue(nbsubpil, num); // Append(num);
     }
   }
+  return true;
 }
 
 //  ##  ##  ##  ##  ##  ##  ##  ##  ##  ##  ##  ##  ##  ##  ##  ##  ##  ##  ##

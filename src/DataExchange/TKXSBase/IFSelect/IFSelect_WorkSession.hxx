@@ -34,6 +34,7 @@
 #include <TCollection_HAsciiString.hxx>
 #include <IFSelect_RemainMode.hxx>
 #include <IFSelect_PrintCount.hxx>
+#include <Message_ProgressRange.hxx>
 class IFSelect_ShareOut;
 class IFSelect_WorkLibrary;
 class Interface_Protocol;
@@ -126,8 +127,11 @@ public:
   //! are cleared, else they must be managed by the caller
   //! Remark : SetModel clears the Graph, recomputes it if a
   //! Protocol is set and if the Model is not empty, of course
-  Standard_EXPORT void SetModel(const occ::handle<Interface_InterfaceModel>& model,
-                                const bool                                   clearpointed = true);
+  //! Returns False when a break of theProgress stopped the Graph: the
+  //! Model is then cleared, and the session has no Model
+  Standard_EXPORT bool SetModel(const occ::handle<Interface_InterfaceModel>& model,
+                                const bool                                   clearpointed = true,
+                                const Message_ProgressRange& theProgress = Message_ProgressRange());
 
   //! Returns the Model of the Work Session (Null Handle if none)
   //! should be C++ : return const &
@@ -150,9 +154,12 @@ public:
   //! Reads a file from stream with the WorkLibrary (sets Model and LoadedFile)
   //! Returns a integer status which can be :
   //! RetDone if OK, RetVoid if no Protocol not defined,
-  //! RetError for file not found, RetFail if fail during read
-  Standard_EXPORT IFSelect_ReturnStatus ReadStream(const char* const theName,
-                                                   std::istream&     theIStream);
+  //! RetError for file not found, RetFail if fail during read,
+  //! RetStop if stopped by a break of theProgress
+  Standard_EXPORT IFSelect_ReturnStatus
+    ReadStream(const char* const            theName,
+               std::istream&                theIStream,
+               const Message_ProgressRange& theProgress = Message_ProgressRange());
 
   //! Returns the count of Entities stored in the Model, or 0
   Standard_EXPORT int NbStartingEntities() const;
@@ -220,8 +227,11 @@ public:
   //! Remark that a call to ClearGraph will cause ComputeGraph to
   //! really compute a new Graph
   //! Returns True if Graph is OK, False else (i.e. if no Protocol
-  //! is set, or if Model is absent or empty).
-  Standard_EXPORT bool ComputeGraph(const bool enforce = false);
+  //! is set, or if Model is absent or empty, or if a break of
+  //! theProgress stopped it: no Graph is then set).
+  Standard_EXPORT bool ComputeGraph(
+    const bool                   enforce     = false,
+    const Message_ProgressRange& theProgress = Message_ProgressRange());
 
   //! Returns the Computed Graph as HGraph (Null Handle if not set)
   Standard_EXPORT occ::handle<Interface_HGraph> HGraph();
@@ -247,11 +257,14 @@ public:
   //! Computes the CheckList for the Model currently loaded
   //! It can then be used for displays, queries ...
   //! Returns True if OK, False else (i.e. no Protocol set, or Model
-  //! absent). If <enforce> is False, works only if not already done
+  //! absent, or stopped by a break of theProgress).
+  //! If <enforce> is False, works only if not already done
   //! or if a new Model has been loaded from last call.
   //! Remark : computation is enforced by every call to
   //! SetModel or RunTransformer
-  Standard_EXPORT bool ComputeCheck(const bool enforce = false);
+  Standard_EXPORT bool ComputeCheck(
+    const bool                   enforce     = false,
+    const Message_ProgressRange& theProgress = Message_ProgressRange());
 
   //! Returns the Check List for the Model currently loaded :
   //! <complete> = True  : complete (syntactic & semantic messages),

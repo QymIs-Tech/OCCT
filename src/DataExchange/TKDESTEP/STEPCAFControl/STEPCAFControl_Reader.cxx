@@ -357,10 +357,11 @@ IFSelect_ReturnStatus STEPCAFControl_Reader::ReadFile(const char* const        t
 
 //=================================================================================================
 
-IFSelect_ReturnStatus STEPCAFControl_Reader::ReadStream(const char* const theName,
-                                                        std::istream&     theIStream)
+IFSelect_ReturnStatus STEPCAFControl_Reader::ReadStream(const char* const            theName,
+                                                        std::istream&                theIStream,
+                                                        const Message_ProgressRange& theProgress)
 {
-  return myReader.ReadStream(theName, theIStream);
+  return myReader.ReadStream(theName, theIStream, theProgress);
 }
 
 //=================================================================================================
@@ -479,6 +480,9 @@ const STEPControl_Reader& STEPCAFControl_Reader::Reader() const
   return myReader;
 }
 
+//! After how many entities a loop asks whether it is to stop.
+static constexpr int THE_ASK_EVERY = 4096;
+
 //=======================================================================
 // function : FillShapesMap
 // purpose  : auxiliary: fill a map by all compounds and their components
@@ -543,7 +547,10 @@ bool STEPCAFControl_Reader::Transfer(STEPControl_Reader&                  reader
     return false;
   }
 
-  Message_ProgressScope aPSRoot(theProgress, nullptr, 2);
+  // the solids take most of the work, the rest is shared by the extern files, the colours, the
+  // names
+  Message_ProgressScope aPSRoot(theProgress, nullptr, 10);
+  const int             aRootsShare = 7;
 
   if (nroot)
   {
@@ -551,11 +558,11 @@ bool STEPCAFControl_Reader::Transfer(STEPControl_Reader&                  reader
     {
       return false;
     }
-    reader.TransferOneRoot(nroot, aPSRoot.Next());
+    reader.TransferOneRoot(nroot, aPSRoot.Next(aRootsShare));
   }
   else
   {
-    Message_ProgressScope aPS(aPSRoot.Next(), nullptr, num);
+    Message_ProgressScope aPS(aPSRoot.Next(aRootsShare), nullptr, num);
     for (i = 1; i <= num && aPS.More(); i++)
     {
       reader.TransferOneRoot(i, aPS.Next());
@@ -599,6 +606,10 @@ bool STEPCAFControl_Reader::Transfer(STEPControl_Reader&                  reader
 
   for (i = 1; i <= nb; i++)
   {
+    if (i % THE_ASK_EVERY == 0 && aPSRoot.UserBreak())
+    {
+      return false;
+    }
     occ::handle<Standard_Transient> enti = aModel->Value(i);
     if (enti->IsKind(STANDARD_TYPE(StepRepr_ProductDefinitionShape)))
     {
@@ -651,6 +662,10 @@ bool STEPCAFControl_Reader::Transfer(STEPControl_Reader&                  reader
   // and fill map SDR -> extern file
   STEPConstruct_ExternRefs ExtRefs(reader.WS());
   ExtRefs.LoadExternRefs();
+  if (aPSRoot.UserBreak())
+  {
+    return false;
+  }
   Message_ProgressScope aPSE(aPSRoot.Next(), nullptr, ExtRefs.NbExternRefs());
   for (i = 1; i <= ExtRefs.NbExternRefs() && aPSE.More(); i++)
   {
@@ -753,77 +768,87 @@ bool STEPCAFControl_Reader::Transfer(STEPControl_Reader&                  reader
   {
     for (i = 1; i <= num; i++)
     {
+      if (aPSRoot.UserBreak())
+      {
+        return false;
+      }
       Lseq.Append(AddShape(reader.Shape(i), STool, NewShapesMap, ShapePDMap, PDFileMap));
     }
   }
 
   // read colors
-  if (GetColorMode())
+  if (GetColorMode() && aPSRoot.More())
   {
-    ReadColors(reader.WS(), doc, aLocalFactors);
+    ReadColors(reader.WS(), doc, aLocalFactors, aPSRoot.Next());
   }
 
   // read names
-  if (GetNameMode())
+  if (GetNameMode() && aPSRoot.More())
   {
-    ReadNames(reader.WS(), doc, PDFileMap);
+    ReadNames(reader.WS(), doc, PDFileMap, aPSRoot.Next());
   }
 
   // read validation props
-  if (GetPropsMode())
+  if (GetPropsMode() && aPSRoot.More())
   {
     ReadValProps(reader.WS(), doc, PDFileMap, aLocalFactors);
   }
 
   // read layers
-  if (GetLayerMode())
+  if (GetLayerMode() && aPSRoot.More())
   {
     ReadLayers(reader.WS(), doc);
   }
 
   // read SHUO entities from STEP model
-  if (GetSHUOMode())
+  if (GetSHUOMode() && aPSRoot.More())
   {
     ReadSHUOs(reader.WS(), doc, PDFileMap);
   }
 
   // read GDT entities from STEP model
-  if (GetGDTMode())
+  if (GetGDTMode() && aPSRoot.More())
   {
     ReadGDTs(reader.WS(), doc, aLocalFactors);
   }
 
   // read Material entities from STEP model
-  if (GetMatMode())
+  if (GetMatMode() && aPSRoot.More())
   {
     ReadMaterials(reader.WS(), doc, SeqPDS, aLocalFactors);
   }
 
   // read View entities from STEP model
-  if (GetViewMode())
+  if (GetViewMode() && aPSRoot.More())
   {
     ReadViews(reader.WS(), doc, aLocalFactors);
   }
 
   // read metadata
-  if (GetMetaMode())
+  if (GetMetaMode() && aPSRoot.More())
   {
     ReadMetadata(reader.WS(), doc, aLocalFactors);
   }
 
   // read product metadata
-  if (GetProductMetaMode())
+  if (GetProductMetaMode() && aPSRoot.More())
   {
     ReadProductMetadata(reader.WS(), doc);
   }
 
   // Expand resulting CAF structure for sub-shapes (optionally with their
   // names) if requested
-  ExpandSubShapes(STool, ShapePDMap);
+  if (aPSRoot.More())
+  {
+    ExpandSubShapes(STool, ShapePDMap);
+  }
 
   // Update assembly compounds
-  STool->UpdateAssemblies();
-  return true;
+  if (aPSRoot.More())
+  {
+    STool->UpdateAssemblies();
+  }
+  return !aPSRoot.UserBreak();
 }
 
 //=================================================================================================
@@ -1484,7 +1509,8 @@ static bool IsOverriden(const Interface_Graph&                    theGraph,
 
 bool STEPCAFControl_Reader::ReadColors(const occ::handle<XSControl_WorkSession>& WS,
                                        const occ::handle<TDocStd_Document>&      Doc,
-                                       const StepData_Factors& theLocalFactors) const
+                                       const StepData_Factors&                   theLocalFactors,
+                                       const Message_ProgressRange&              theProgress) const
 {
   STEPConstruct_Styles Styles(WS);
   if (!Styles.LoadStyles())
@@ -1498,6 +1524,10 @@ bool STEPCAFControl_Reader::ReadColors(const occ::handle<XSControl_WorkSession>&
   occ::handle<NCollection_HSequence<occ::handle<Standard_Transient>>> aHSeqOfInvisStyle =
     new NCollection_HSequence<occ::handle<Standard_Transient>>;
   Styles.LoadInvisStyles(aHSeqOfInvisStyle);
+  if (theProgress.UserBreak())
+  {
+    return false;
+  }
 
   occ::handle<XCAFDoc_ColorTool> CTool = XCAFDoc_DocumentTool::ColorTool(Doc->Main());
   if (CTool.IsNull())
@@ -1519,6 +1549,10 @@ bool STEPCAFControl_Reader::ReadColors(const occ::handle<XSControl_WorkSession>&
   bool anIsRootStyle = true;
   for (int i = 1; i <= nb; i++)
   {
+    if (theProgress.UserBreak())
+    {
+      return false;
+    }
     occ::handle<StepVisual_StyledItem> Style = Styles.RootStyle(i);
     // check that style is overridden by other root style
     if (!IsOverriden(aGraph, Style, anIsRootStyle))
@@ -1532,6 +1566,10 @@ bool STEPCAFControl_Reader::ReadColors(const occ::handle<XSControl_WorkSession>&
   anIsRootStyle = false;
   for (int i = 1; i <= nb; i++)
   {
+    if (theProgress.UserBreak())
+    {
+      return false;
+    }
     occ::handle<StepVisual_StyledItem> Style = Styles.Style(i);
     // check that style is overridden
     if (!IsOverriden(aGraph, Style, anIsRootStyle))
@@ -1644,7 +1682,8 @@ bool STEPCAFControl_Reader::ReadNames(
   const occ::handle<XSControl_WorkSession>&                          WS,
   const occ::handle<TDocStd_Document>&                               Doc,
   const NCollection_DataMap<occ::handle<StepBasic_ProductDefinition>,
-                            occ::handle<STEPCAFControl_ExternFile>>& PDFileMap) const
+                            occ::handle<STEPCAFControl_ExternFile>>& PDFileMap,
+  const Message_ProgressRange&                                       theProgress) const
 {
   // get starting data
   const occ::handle<Interface_InterfaceModel>&  Model = WS->Model();
@@ -1667,6 +1706,10 @@ bool STEPCAFControl_Reader::ReadNames(
   TDF_Label                             L;
   for (int i = 1; i <= nb; i++)
   {
+    if (i % THE_ASK_EVERY == 0 && theProgress.UserBreak())
+    {
+      return false;
+    }
     occ::handle<Standard_Transient> enti = Model->Value(i);
 
     // get description of NAUO

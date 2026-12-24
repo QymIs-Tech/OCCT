@@ -32,6 +32,7 @@
 #include <Standard_Transient.hxx>
 #include <NCollection_Sequence.hxx>
 #include <NCollection_HSequence.hxx>
+#include <Message_ProgressRange.hxx>
 
 #include <vector>
 
@@ -89,9 +90,12 @@ public:
                                   const occ::handle<Interface_GTool>&          gtool,
                                   const bool                                   theModeStats = true);
 
-  //! Same a above but works with the Protocol recorded in the Model
-  Standard_EXPORT Interface_Graph(const occ::handle<Interface_InterfaceModel>& amodel,
-                                  const bool                                   theModeStats = true);
+  //! Same a above but works with the Protocol recorded in the Model.
+  //! A break of theProgress leaves the lists unfinished: the Graph is then only to be let go of
+  Standard_EXPORT Interface_Graph(
+    const occ::handle<Interface_InterfaceModel>& amodel,
+    const bool                                   theModeStats = true,
+    const Message_ProgressRange&                 theProgress  = Message_ProgressRange());
 
   //! Creates a Graph from another one, getting all its data
   //! Remark that status are copied from <agraph>, but the other
@@ -295,7 +299,8 @@ private:
   //! Normally, gtool suffices. But if a Graph is created from a
   //! GeneralLib directly, it cannot be used
   //! If <gtool> is defined, it has priority
-  Standard_EXPORT void Evaluate();
+  //! A break of theProgress leaves it unfinished
+  Standard_EXPORT void Evaluate(const Message_ProgressRange& theProgress = Message_ProgressRange());
 
   Interface_BitMap theflags;
 };

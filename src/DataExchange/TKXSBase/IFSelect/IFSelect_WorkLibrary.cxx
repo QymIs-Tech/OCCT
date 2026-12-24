@@ -118,7 +118,8 @@ const char* IFSelect_WorkLibrary::DumpHelp(const int level) const
 int IFSelect_WorkLibrary::ReadStream(const char* const /*name*/,
                                      std::istream& /*istream*/,
                                      occ::handle<Interface_InterfaceModel>& /*model*/,
-                                     const occ::handle<Interface_Protocol>& /*protocol*/) const
+                                     const occ::handle<Interface_Protocol>& /*protocol*/,
+                                     const Message_ProgressRange& /*theProgress*/) const
 {
   return 1;
 }
