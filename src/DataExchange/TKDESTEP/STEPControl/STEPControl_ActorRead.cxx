@@ -81,6 +81,9 @@
 #include <StepShape_EdgeBasedWireframeShapeRepresentation.hxx>
 #include <StepShape_FaceBasedSurfaceModel.hxx>
 #include <StepShape_FaceSurface.hxx>
+#include <StepShape_FaceBound.hxx>
+#include <StepShape_EdgeLoop.hxx>
+#include <StepGeom_BSplineSurface.hxx>
 #include <StepShape_FacetedBrep.hxx>
 #include <StepShape_FacetedBrepAndBrepWithVoids.hxx>
 #include <StepShape_FacetedBrepShapeRepresentation.hxx>
@@ -425,6 +428,50 @@ occ::handle<Transfer_Binder> STEPControl_ActorRead::Transfer(
 
 //=================================================================================================
 
+//! How much a solid costs to make and to heal, beside the others of its model.
+//!
+//! The unit is an edge of a face of an elementary surface. An edge on a B-spline surface has its
+//! curve projected onto the surface, and costs about 12 of them; the poles of a surface are gone
+//! through as a whole several times, and 30 of them cost one. The numbers were fitted to the times
+//! of 254 solids of an engine: 125 faces, one with a million poles, took longer than 1500 others.
+static double costOfSolid(const occ::handle<StepShape_ManifoldSolidBrep>& theSolid)
+{
+  constexpr double THE_COST_OF_PROJECTION = 12.0;
+  constexpr double THE_COST_OF_POLE       = 1.0 / 30.0;
+
+  double                                         aCost  = 0.0;
+  const occ::handle<StepShape_ConnectedFaceSet>& aShell = theSolid->Outer();
+  for (int aFaceIt = 1; aFaceIt <= aShell->NbCfsFaces(); ++aFaceIt)
+  {
+    const StepShape_FaceSurface* aFace =
+      dynamic_cast<const StepShape_FaceSurface*>(aShell->CfsFacesValue(aFaceIt).get());
+    if (aFace == nullptr)
+    {
+      continue;
+    }
+    double aNbEdges = 0.0;
+    for (int aBoundIt = 1; aBoundIt <= aFace->NbBounds(); ++aBoundIt)
+    {
+      const occ::handle<StepShape_FaceBound> aBound = aFace->BoundsValue(aBoundIt);
+      const StepShape_EdgeLoop*              aLoop =
+        aBound.IsNull() ? nullptr : dynamic_cast<const StepShape_EdgeLoop*>(aBound->Bound().get());
+      aNbEdges += aLoop == nullptr ? 0 : aLoop->NbEdgeList();
+    }
+    aCost += 1.0 + aNbEdges;
+    const StepGeom_BSplineSurface* aSpline =
+      dynamic_cast<const StepGeom_BSplineSurface*>(aFace->FaceGeometry().get());
+    if (aSpline != nullptr)
+    {
+      aCost += THE_COST_OF_PROJECTION * aNbEdges
+               + THE_COST_OF_POLE * aSpline->NbControlPointsListI()
+                   * static_cast<double>(aSpline->NbControlPointsListJ());
+    }
+  }
+  return aCost;
+}
+
+//=================================================================================================
+
 void STEPControl_ActorRead::prepareSolids(const occ::handle<Transfer_TransientProcess>& theTP,
                                           const StepData_Factors&      theLocalFactors,
                                           const Message_ProgressRange& theProgress)
@@ -452,8 +499,7 @@ void STEPControl_ActorRead::prepareSolids(const occ::handle<Transfer_TransientPr
   {
     const occ::handle<StepShape_ShapeRepresentation> aRep =
       occ::down_cast<StepShape_ShapeRepresentation>(aModel->Value(anIndex));
-    if (aRep.IsNull()
-        || aRep->IsKind(STANDARD_TYPE(StepShape_NonManifoldSurfaceShapeRepresentation)))
+    if (aRep->IsKind(STANDARD_TYPE(StepShape_NonManifoldSurfaceShapeRepresentation)))
     {
       continue;
     }
@@ -479,6 +525,7 @@ void STEPControl_ActorRead::prepareSolids(const occ::handle<Transfer_TransientPr
       aPrepared.Precision = myPrecision;
       aPrepared.MaxTol    = myMaxTol;
       aPrepared.NbFaces   = aSolid->Outer()->NbCfsFaces();
+      aPrepared.Cost      = costOfSolid(aSolid);
       myPrepared.push_back(aPrepared);
     }
   }
@@ -492,12 +539,11 @@ void STEPControl_ActorRead::prepareSolids(const occ::handle<Transfer_TransientPr
     return;
   }
 
-  // the largest first, so none of them is left to run alone at the end
-  std::stable_sort(myPrepared.begin(),
-                   myPrepared.end(),
-                   [](const PreparedSolid& theA, const PreparedSolid& theB) {
-                     return theA.NbFaces > theB.NbFaces;
-                   });
+  // the dearest first, so none of them is left to run alone at the end
+  std::stable_sort(
+    myPrepared.begin(),
+    myPrepared.end(),
+    [](const PreparedSolid& theA, const PreparedSolid& theB) { return theA.Cost > theB.Cost; });
   const int aNbSolids = static_cast<int>(myPrepared.size());
   for (int anIndex = 0; anIndex < aNbSolids; ++anIndex)
   {

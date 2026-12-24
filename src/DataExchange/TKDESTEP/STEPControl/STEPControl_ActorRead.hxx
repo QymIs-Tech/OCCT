@@ -252,6 +252,7 @@ private:
     double                                   Precision; //!< the precision it is made with
     double                                   MaxTol;    //!< the largest tolerance it may take
     int                                      NbFaces;   //!< the faces of its outer shell
+    double                                   Cost;      //!< how long it takes beside the others
     occ::handle<Transfer_TransientProcess>   Process;   //!< the bindings of its transfer
     TopoDS_Shape                             Shape;     //!< the healed shape; null when it failed
   };
