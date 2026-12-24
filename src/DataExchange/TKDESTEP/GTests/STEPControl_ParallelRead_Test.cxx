@@ -19,9 +19,12 @@
 #include <Interface_Check.hxx>
 #include <Interface_CheckIterator.hxx>
 #include <Interface_CheckTool.hxx>
+#include <Interface_EntityIterator.hxx>
+#include <Interface_GTool.hxx>
 #include <Interface_Graph.hxx>
 #include <Interface_HGraph.hxx>
 #include <Message_ProgressIndicator.hxx>
+#include <OSD_Parallel.hxx>
 #include <STEPCAFControl_Reader.hxx>
 #include <STEPControl_Reader.hxx>
 #include <STEPControl_Writer.hxx>
@@ -40,6 +43,7 @@
 #include <XSControl_WorkSession.hxx>
 #include <gp_Ax2.hxx>
 
+#include <algorithm>
 #include <atomic>
 #include <sstream>
 #include <string>
@@ -421,5 +425,34 @@ TEST(STEPControl_ParallelReadTest, ADocumentStoppedAnywhereIsNotSaidToHaveCome)
     // the solids are made side by side: the last of the asks may not come
     const bool hasCome = aReader.Transfer(partsDocument(), aStop->Start());
     EXPECT_EQ(hasCome, !aStop->HasStopped()) << "after " << anAfter;
+  }
+}
+
+// The checks of edges and bounds ask what an entity shares, each on a thread of its own, and the
+// table of the types met is empty when they start: every answer is the one a single thread gets.
+TEST(STEPControl_ParallelReadTest, SharedEntitiesAreAskedByManyThreadsAtOnce)
+{
+  STEPControl_Reader                    aReader;
+  const occ::handle<StepData_StepModel> aModel = readText(aReader, boxesFile(2));
+  const Interface_Graph&                aGraph = aReader.WS()->Graph();
+  const int                             aNb    = aModel->NbEntities();
+  std::vector<int>                      anExpected(aNb + 1, 0);
+  for (int aNum = 1; aNum <= aNb; ++aNum)
+  {
+    anExpected[aNum] = aGraph.Shareds(aModel->Value(aNum)).NbEntities();
+  }
+  EXPECT_GT(*std::max_element(anExpected.begin(), anExpected.end()), 2);
+
+  for (int aRound = 0; aRound < 200; ++aRound)
+  {
+    aModel->GTool()->ClearEntities();
+    std::atomic<int> aNbWrong{0};
+    OSD_Parallel::For(1, aNb + 1, [&](const int theNum) {
+      if (aGraph.Shareds(aModel->Value(theNum)).NbEntities() != anExpected[theNum])
+      {
+        ++aNbWrong;
+      }
+    });
+    ASSERT_EQ(aNbWrong, 0) << "round " << aRound;
   }
 }

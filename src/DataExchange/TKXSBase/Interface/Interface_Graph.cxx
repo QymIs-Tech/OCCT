@@ -599,9 +599,11 @@ Interface_EntityIterator Interface_Graph::Shareds(const occ::handle<Standard_Tra
   }
 
   // if (num == 0)  throw Standard_DomainError("Interface : Shareds");
+  // The library is asked and not the tool: the tool keeps a table of the types it has met, and the
+  // checks of a model ask for shared entities from several threads at once.
   occ::handle<Interface_GeneralModule> module;
   int                                  CN;
-  if (themodel->GTool()->Select(aCurEnt, module, CN))
+  if (themodel->GTool()->Lib().Select(aCurEnt, module, CN))
   {
     module->FillShared(themodel, CN, aCurEnt, iter);
   }
