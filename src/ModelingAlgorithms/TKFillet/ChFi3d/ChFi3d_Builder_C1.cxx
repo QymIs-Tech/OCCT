@@ -819,7 +819,7 @@ static occ::handle<Geom_Surface> ChFi3d_WallCarriedOn(const TopOpeBRepDS_DataStr
   if (occ::down_cast<Geom_BoundedCurve>(anOwn).IsNull() || anOwn->IsPeriodic())
   {
     aWall->SetBasisCurve(anOwn);
-    return aWall;
+    return occ::handle<Geom_Surface>(aWall);
   }
   const GeomAPI_ProjectPointOnSurf anOnWall(BRep_Tool::Pnt(theVertex), aPlain);
   if (anOnWall.NbPoints() == 0)
@@ -883,7 +883,7 @@ static occ::handle<Geom_Surface> ChFi3d_WallCarriedOn(const TopOpeBRepDS_DataStr
     return occ::handle<Geom_Surface>();
   }
   aWall->SetBasisCurve(aCurve);
-  return aWall;
+  return occ::handle<Geom_Surface>(aWall);
 }
 
 //! How far from <theVertex>, the corner at the end <theIsFirst> of <theFd>, a wall may be met by
